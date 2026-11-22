@@ -31,6 +31,8 @@ export default function RavnexLocalClip() {
   const [error, setError] = useState('');
   const [resultUrl, setResultUrl] = useState('');
   const [resultBytes, setResultBytes] = useState(0);
+  const [batchResults, setBatchResults] = useState([]);
+  const batchUrlsRef = useRef([]);
   const fileInput = useRef(null);
   const outputUrlRef = useRef('');
   const inputUrlRef = useRef('');
@@ -46,6 +48,7 @@ export default function RavnexLocalClip() {
   useEffect(() => () => {
     if (inputUrlRef.current) URL.revokeObjectURL(inputUrlRef.current);
     if (outputUrlRef.current) URL.revokeObjectURL(outputUrlRef.current);
+    batchUrlsRef.current.forEach(url => URL.revokeObjectURL(url));
   }, []);
 
   const resetResult = () => {
@@ -60,6 +63,9 @@ export default function RavnexLocalClip() {
     if (!picked) return;
     if (runningRef.current) return;
     resetResult();
+    batchUrlsRef.current.forEach(url => URL.revokeObjectURL(url));
+    batchUrlsRef.current = [];
+    setBatchResults([]);
     setFile(null);
     setDuration(0);
     setSubtitleChunks([]);
@@ -128,14 +134,9 @@ export default function RavnexLocalClip() {
     }
   };
 
-  const exportClip = async () => {
-    if (runningRef.current || !canExport) return;
-    resetResult();
-    runningRef.current = true;
-    setBusy(true);
-    setProgress(0);
+  // Render each proposed interval independently; one editor, one MP4 pipeline.
+  const renderClip = async (fromSec, toSec, onProgress = () => {}) => {
     let converter;
-    try {
       if (!('VideoEncoder' in window) || !('VideoDecoder' in window)) {
         throw new Error('Tarayıcın video dışa aktarmayı desteklemiyor. Güncel Chrome dene.');
       }
@@ -172,7 +173,7 @@ export default function RavnexLocalClip() {
           ctx.lineWidth = Math.max(5, width * 0.009);
           ctx.strokeStyle = 'rgba(0,0,0,0.92)';
           ctx.fillStyle = '#fff';
-          const time = Number(start) + Number(sample.timestamp || 0);
+          const time = Number(fromSec) + Number(sample.timestamp || 0);
           const timed = timedSubtitles.find(item => time >= item.start && time < item.end);
           const lineText = caption || timed?.text || '';
           const words = lineText.split(/\s+/).filter(Boolean);
@@ -202,7 +203,7 @@ export default function RavnexLocalClip() {
       }
       converter = await Conversion.init({
         input, output,
-        trim: { start: Number(start), end: Number(end) },
+        trim: { start: Number(fromSec), end: Number(toSec) },
         video: options,
         audio: { codec: 'aac' },
       });
@@ -213,17 +214,60 @@ export default function RavnexLocalClip() {
       const discardedVideo = (converter.discardedTracks || []).some((item) =>
         item.track?.type === 'video' || item.track?.isVideo || /video/i.test(String(item.track?.constructor?.name || '')));
       if (discardedVideo) throw new Error('Çıkış videosu oluşturulamıyor: video kodlayıcı desteklenmiyor.');
-      converter.onProgress = (fraction) => setProgress(Math.max(0, Math.min(100, Math.round(fraction * 100))));
+      converter.onProgress = (fraction) => onProgress(Math.max(0, Math.min(100, Math.round(fraction * 100))));
       await converter.execute();
       const bytes = output.target.buffer;
       if (!bytes || bytes.byteLength < 1024) throw new Error('MP4 oluşturulamadı.');
       const url = URL.createObjectURL(new Blob([bytes], { type: 'video/mp4' }));
-      outputUrlRef.current = url;
-      setResultUrl(url);
-      setResultBytes(bytes.byteLength);
+      return { url, bytes: bytes.byteLength };
+  };
+
+  const exportClip = async () => {
+    if (runningRef.current || !canExport) return;
+    resetResult();
+    runningRef.current = true;
+    setBusy(true);
+    setProgress(0);
+    try {
+      const result = await renderClip(Number(start), Number(end), setProgress);
+      outputUrlRef.current = result.url;
+      setResultUrl(result.url);
+      setResultBytes(result.bytes);
       setProgress(100);
     } catch (e) {
-      setError((e?.message || String(e)).slice(0,500));
+      setError((e?.message || String(e)).slice(0, 500));
+    } finally {
+      runningRef.current = false;
+      setBusy(false);
+    }
+  };
+
+  const exportSuggestedClips = async () => {
+    if (runningRef.current || !clipSuggestions.length) return;
+    resetResult();
+    batchUrlsRef.current.forEach((url) => URL.revokeObjectURL(url));
+    batchUrlsRef.current = [];
+    setBatchResults([]);
+    runningRef.current = true;
+    setBusy(true);
+    setProgress(0);
+    setAiStatus('Önerilen klipler MP4 olarak oluşturuluyor...');
+    try {
+      for (let i = 0; i < clipSuggestions.length; i++) {
+        const clip = clipSuggestions[i];
+        setAiStatus('Klip ' + (i + 1) + '/' + clipSuggestions.length + ' hazırlanıyor');
+        const result = await renderClip(clip.start, clip.end, (p) => {
+          setProgress(Math.round(((i + p / 100) / clipSuggestions.length) * 100));
+        });
+        batchUrlsRef.current.push(result.url);
+        setBatchResults(previous => [...previous, {
+          ...result, index: i + 1, start: clip.start, end: clip.end,
+        }]);
+      }
+      setProgress(100);
+      setAiStatus(clipSuggestions.length + ' klip MP4 olarak hazır.');
+    } catch (e) {
+      setError('Toplu MP4: ' + (e?.message || String(e)).slice(0, 400));
     } finally {
       runningRef.current = false;
       setBusy(false);
@@ -289,6 +333,14 @@ export default function RavnexLocalClip() {
                     <span className="block text-xs text-zinc-400 truncate">{item.text}</span>
                   </button>
                 ))}
+                <button
+                  onClick={exportSuggestedClips}
+                  disabled={busy}
+                  className="w-full rounded-xl p-3 bg-amber-400 hover:bg-amber-300 text-black font-bold disabled:opacity-50"
+                >
+                  {busy ? 'MP4 videolar hazırlanıyor... %' + progress : 'Tüm önerilen klipleri otomatik MP4 oluştur'}
+                </button>
+
               </div>
             )}
           </div>
@@ -347,6 +399,22 @@ export default function RavnexLocalClip() {
         {!!error && <div role="alert" className="flex gap-2 items-start text-sm text-red-300 p-4 rounded-xl border border-red-800 bg-red-950/30">
           <AlertTriangle size={18} className="shrink-0"/> {error}
         </div>}
+
+        {batchResults.length > 0 && (
+          <div className="rounded-2xl border border-amber-400/40 bg-zinc-900 p-4 sm:p-6 space-y-4">
+            <h2 className="text-lg font-bold text-amber-400">Otomatik oluşturulan MP4 klipler</h2>
+            {batchResults.map(item => (
+              <div key={item.index} className="rounded-xl border border-zinc-700 p-3 space-y-2">
+                <p className="text-sm text-zinc-300">Klip {item.index} · {displayTime(item.start)} – {displayTime(item.end)} · {(item.bytes/1048576).toFixed(1)} MB</p>
+                <video src={item.url} controls playsInline preload="metadata" className="w-full max-h-60 rounded-xl bg-black object-contain" />
+                <a href={item.url} download={'ravnex_clip_' + item.index + '.mp4'}
+                  className="bg-amber-400 text-black font-bold flex items-center justify-center gap-2 rounded-xl p-3">
+                  <Download size={18}/> Klip {item.index} indir
+                </a>
+              </div>
+            ))}
+          </div>
+        )}
         {resultUrl && (
           <div className="rounded-2xl border border-emerald-700 bg-zinc-900 p-4 sm:p-6 space-y-4">
             <div className="flex items-center gap-2 text-emerald-400 font-semibold"><CheckCircle2 size={20}/> MP4 hazır · {(resultBytes / 1048576).toFixed(1)} MB</div>
