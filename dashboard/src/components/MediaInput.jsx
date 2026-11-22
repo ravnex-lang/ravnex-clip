@@ -34,6 +34,8 @@ const readVideoDuration = (file) => new Promise((resolve) => {
 
 export default function MediaInput({ onProcess, isProcessing }) {
     const { plan } = useAuth();
+    const [turkishCaptionsEnabled, setTurkishCaptionsEnabled] = useState(false);
+    const [captionLanguage, setCaptionLanguage] = useState('source');
     const [youtubeUrlEnabled, setYoutubeUrlEnabled] = useState(true);
     // File upload is the primary path; the link is secondary.
     const [mode, setMode] = useState('file'); // 'file' | 'url'
@@ -97,6 +99,7 @@ export default function MediaInput({ onProcess, isProcessing }) {
         fetch(getApiUrl('/api/config'))
             .then((r) => r.ok ? r.json() : null)
             .then((cfg) => {
+                setTurkishCaptionsEnabled(cfg?.turkishCaptionsEnabled === true);
                 if (cfg && cfg.youtubeUrlEnabled === false) {
                     setYoutubeUrlEnabled(false);
                     setMode('file');
@@ -124,6 +127,7 @@ export default function MediaInput({ onProcess, isProcessing }) {
         e.preventDefault();
         if (!acknowledged) return;
         const advanced = {
+            captionLanguage: turkishCaptionsEnabled && captionLanguage === 'tr' ? 'tr' : null,
             targetClips: targetClips || null,
             clipMinSeconds: clipMinSeconds || null,
             clipMaxSeconds: clipMaxSeconds || null,
@@ -358,6 +362,19 @@ export default function MediaInput({ onProcess, isProcessing }) {
                                 material doesn't hold them. Leave blank to let it decide.
                                 {plan === 'free' && ` The free plan makes the ${FREE_CLIPS_PER_VIDEO} to ${FREE_CLIPS_QUIET} best clips of each video, fewer while its queue is busy; plans get every clip, up to ${MAX_CLIPS_PER_VIDEO}.`}
                             </p>
+                            {turkishCaptionsEnabled && (
+                                <label className="col-span-1 sm:col-span-3 flex flex-wrap items-center justify-between gap-3 pt-3 sm:pt-1 border-t border-rule">
+                                    <span className="text-xs text-ink2">Caption language</span>
+                                    <select
+                                        value={captionLanguage}
+                                        onChange={(e) => setCaptionLanguage(e.target.value)}
+                                        className="input-field !w-auto text-xs py-1.5"
+                                    >
+                                        <option value="source">Source language</option>
+                                        <option value="tr">Türkçe</option>
+                                    </select>
+                                </label>
+                            )}
                             <div className="col-span-1 sm:col-span-3 flex flex-wrap items-center justify-between gap-3 pt-3 sm:pt-1 border-t border-rule">
                                 <span className="text-xs text-ink2">vertical layout</span>
                                 <select

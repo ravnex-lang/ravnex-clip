@@ -62,6 +62,12 @@ class TestDeliverySize:
         # 4K source: the native crop is already well past the floor, so keep it.
         assert delivery_size(3840, 2160, VERTICAL) == (1216, 2160)
 
+    def test_personal_1080p_override_caps_only_vertical_output(self, monkeypatch):
+        monkeypatch.setenv("VERTICAL_DELIVERY_1080P", "1")
+        assert delivery_size(3840, 2160, VERTICAL) == (1080, 1920)
+        assert delivery_size(2160, 3840, VERTICAL) == (1080, 1920)
+        assert delivery_size(3840, 2160, 1.0) == (2160, 2160)
+
     def test_already_vertical_source_keeps_its_full_height(self):
         assert delivery_size(1080, 1920, VERTICAL) == (1080, 1920)
 

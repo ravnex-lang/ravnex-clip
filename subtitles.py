@@ -178,7 +178,7 @@ def _collect_word_blocks(transcript, clip_start, clip_end, max_chars=20, max_dur
             words.append({
                 'word': cleaned_word,
                 'start': max(0, word_info['start'] - clip_start),
-                'end': max(0, word_info['end'] - clip_start),
+                'end': min(clip_end, word_info['end']) - clip_start,
             })
 
     blocks = []
@@ -374,7 +374,14 @@ def line_width(font_name, final_fontsize, text):
     return (font.getlength(text) / 1000.0 * em + len(text) * bold) * final_fontsize
 
 
-def line_fitter(font_name, final_fontsize, uppercase=False, grow=0.0, padding=0.0):
+def caption_upper(text, language=None):
+    if (language or "").lower().split("-")[0] == "tr":
+        text = text.replace("i", "İ").replace("ı", "I")
+    return text.upper()
+
+
+def line_fitter(font_name, final_fontsize, uppercase=False, grow=0.0, padding=0.0,
+                language=None):
     """fits(words) -> bool: do these words stay on one line of a 9:16 frame?
 
     ``grow`` is how much the active word swells (0.08 for the pop effect: the
@@ -387,7 +394,7 @@ def line_fitter(font_name, final_fontsize, uppercase=False, grow=0.0, padding=0.
     def fits(words):
         if len(words) < 2:
             return True     # a lone word cannot be split; generate_ass narrows it
-        shown = [w.upper() if uppercase else w for w in words]
+        shown = [caption_upper(w, language) if uppercase else w for w in words]
         widest = max(line_width(font_name, final_fontsize, w) for w in shown)
         return line_width(font_name, final_fontsize, " ".join(shown)) + grow * widest <= budget
 
@@ -521,8 +528,9 @@ def generate_ass(transcript, clip_start, clip_end, output_path,
     # text is the active word's own border: glow and box thicken it.
     edge = {"glow": max(3, int(outline_width) + 2), "box": max(4, int(outline_width) + 3),
             "highlight": max(2, round(final_fontsize * 0.12))}.get(effect, int(outline_width))
+    language = transcript.get("language")
     fits = None if max_chars == 1 else line_fitter(
-        font_name, final_fontsize, uppercase=uppercase,
+        font_name, final_fontsize, uppercase=uppercase, language=language,
         grow=0.08 if effect == "pop" else 0.0, padding=edge + shadow)
     blocks = _collect_word_blocks(transcript, clip_start, clip_end, max_chars, max_duration,
                                   fits=fits)
@@ -596,7 +604,7 @@ def generate_ass(transcript, clip_start, clip_end, output_path,
         squeeze = ""
         if fits and len(block) == 1:
             lone = _escape_ass_text(block[0]['word'])
-            wide = line_width(font_name, final_fontsize, lone.upper() if uppercase else lone)
+            wide = line_width(font_name, final_fontsize, caption_upper(lone, language) if uppercase else lone)
             if wide > fits.budget:
                 pct = max(40, int(100 * fits.budget / wide))
                 squeeze = f"{{\\c{highlight_inline}\\fscx{pct}\\fscy{pct}}}"
@@ -612,7 +620,7 @@ def generate_ass(transcript, clip_start, clip_end, output_path,
             for j, other in enumerate(block):
                 text = _escape_ass_text(other['word'])
                 if uppercase:
-                    text = text.upper()
+                    text = caption_upper(text, language)
                 if j == i:
                     parts.append(f"{squeeze or active_prefix}{text}{{\\r}}")
                 elif reveal and j > i:

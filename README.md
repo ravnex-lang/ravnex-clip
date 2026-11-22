@@ -313,6 +313,27 @@ know:
   back to the plain face-tracking crop, and a silent video fails with a
   message that says so. Add a key alongside `LLM_BASE_URL` and you get both.
 
+
+### Personal Turkish clips
+
+Run the app in self-hosted mode and configure a text model capable of Turkish
+translation. The same text endpoint picks clips and translates the timed speech.
+For a native installation, keep the API, dashboard and local model on loopback.
+Set `WHISPER_MODEL` to a local faster-whisper model directory to run without
+model downloads. Set `VERTICAL_DELIVERY_1080P=1` for exact 1080 × 1920 vertical
+output. The self-hosted render keeps the source frame rate.
+
+In **Clip Generator**, upload a video, select **9:16** and open **Advanced
+options**. Set **Caption language** to **Türkçe** and optionally set a clip
+count and length range. The model chooses ranges from the speech it finds.
+Preview and download each result from its clip card. Upload-Post is only
+needed for social publishing.
+
+Turkish speech keeps its original ASR word times. For other source languages,
+the translated captions keep the speech cue bounds and estimate individual
+display word times from the source word timings. The original audio stays in
+the clip.
+
 ## Technical Pipeline
 
 ### Clip Generator

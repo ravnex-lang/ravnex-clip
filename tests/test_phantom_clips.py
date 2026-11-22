@@ -66,6 +66,14 @@ class TestPhantomClips:
         assert kept == []
         assert missing == 1
 
+    def test_turkish_caption_job_does_not_deliver_a_clean_reframe(self, tmp_path):
+        _write(str(tmp_path), "MKG_clip_1.mp4")
+        pending = {**_clip("one"), "caption_pending": True}
+        kept, missing = app._clips_actually_rendered(
+            "caption-job", str(tmp_path), "MKG", [pending])
+        assert kept == []
+        assert missing == 1
+
     def test_a_fully_rendered_job_is_untouched(self, tmp_path):
         job_dir = str(tmp_path)
         _write(job_dir, "MKG_clip_1.mp4")

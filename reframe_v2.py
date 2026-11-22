@@ -51,8 +51,12 @@ def delivery_size(orig_w, orig_h, aspect_ratio):
 
     Picks the largest crop the source allows, then upscales to
     ``DELIVERY_MIN_WIDTH`` if that crop is narrower. Both dimensions come back
-    even (x264/NVENC reject odd ones).
+    even (x264/NVENC reject odd ones). The personal 1080p override also
+    caps larger 9:16 sources.
     """
+    if aspect_ratio == 9 / 16 and os.getenv("VERTICAL_DELIVERY_1080P") == "1":
+        return 1080, 1920
+
     out_h = orig_h
     out_w = int(out_h * aspect_ratio)
     if out_w > orig_w:
