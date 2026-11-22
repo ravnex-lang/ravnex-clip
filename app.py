@@ -7019,6 +7019,78 @@ async def get_source_video(job_id: str, request: Request,
     return FileResponse(source_path, media_type="video/mp4")
 
 
+class RavnexExportRequest(BaseModel):
+    job_id: str
+    clip_index: int
+    resolution: str = "1080p"
+    fps: int = 30
+    interpolate: bool = False
+
+
+@app.post("/api/ravnex/export")
+async def ravnex_export_download(req: RavnexExportRequest, request: Request):
+    """Private self-hosted high-quality export, with ownership and file checks.
+
+    Cloud billing mode stays on its own existing delivery path; otherwise this
+    endpoint would accidentally bypass watermark and managed quota policies.
+    """
+    if BILLING_ENABLED:
+        raise HTTPException(403, "Advanced export is for the private self-hosted app.")
+    if not _JOB_ID_RE.fullmatch(req.job_id):
+        raise HTTPException(400, "Invalid job id.")
+    from ravnex_export import PRESETS, FRAME_RATES, export_video, ExportError
+    if req.resolution not in PRESETS or req.fps not in FRAME_RATES:
+        raise HTTPException(400, "Unsupported export profile.")
+    if req.clip_index < 0:
+        raise HTTPException(400, "Invalid clip index.")
+    await _ensure_job_files(req.job_id, request)
+    if req.job_id in jobs and jobs[req.job_id].get("user_id") is not None:
+        await _assert_job_owner(request, jobs[req.job_id])
+    else:
+        await _assert_disk_job_owner(request, req.job_id)
+    directory = os.path.join(OUTPUT_DIR, req.job_id)
+    metadata = glob.glob(os.path.join(directory, "*_metadata.json"))
+    if not metadata:
+        raise HTTPException(404, "Job media not found.")
+    with open(metadata[0], "r", encoding="utf-8") as handle:
+        original = json.load(handle)
+    shorts = original.get("shorts") or []
+    if req.clip_index >= len(shorts):
+        raise HTTPException(404, "Clip not found.")
+    live = ((jobs.get(req.job_id) or {}).get("result") or {}).get("clips") or []
+    url = (live[req.clip_index].get("video_url") if req.clip_index < len(live) else None)
+    url = url or shorts[req.clip_index].get("video_url")
+    basename = os.path.basename(url.split("?")[0]) if url else None
+    if not basename:
+        prefix = os.path.basename(metadata[0]).replace("_metadata.json", "")
+        basename = _canonical_clip_file(directory, prefix, req.clip_index)
+    if not basename or not basename.lower().endswith(".mp4"):
+        raise HTTPException(404, "Rendered MP4 clip not found.")
+    input_path = os.path.realpath(os.path.join(directory, basename))
+    allowed = os.path.realpath(directory) + os.sep
+    if not input_path.startswith(allowed) or not os.path.isfile(input_path):
+        raise HTTPException(404, "Rendered clip is missing.")
+    output_name = f"ravnex_{req.clip_index + 1}_{req.resolution}_{req.fps}fps_{uuid.uuid4().hex[:8]}.mp4"
+    output_path = os.path.join(directory, output_name)
+    try:
+        await asyncio.to_thread(export_video, input_path, output_path,
+                                req.resolution, req.fps, req.interpolate)
+    except (ValueError, ExportError, subprocess.TimeoutExpired) as exc:
+        raise HTTPException(422, f"Export failed: {str(exc)[:300]}") from exc
+    except Exception as exc:
+        print(f"[ravnex-export] error: {exc}", flush=True)
+        raise HTTPException(500, "Video export could not be completed.") from exc
+
+    def cleanup():
+        with suppress(FileNotFoundError):
+            os.unlink(output_path)
+
+    return FileResponse(
+        output_path, filename=output_name, media_type="video/mp4",
+        background=BackgroundTask(cleanup),
+    )
+
+
 @app.get("/api/jobs/{job_id}/download-all")
 async def download_all_clips(job_id: str, request: Request):
     """Bundle the current version of every clip of a job into one ZIP."""
