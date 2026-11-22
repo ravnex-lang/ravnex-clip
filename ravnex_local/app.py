@@ -120,6 +120,8 @@ async def create_job(background: BackgroundTasks, video: UploadFile = File(...),
         raise HTTPException(422, "Klip sayısı 1-20, süre 5-180 saniye olmalı")
     if source_language not in {"auto", "tr", "en", "es", "de", "fr", "it", "ru", "ar"}:
         raise HTTPException(422, "Desteklenmeyen kaynak dili")
+    if subtitles and subtitles.filename and translate and source_language == "auto":
+        raise HTTPException(422, "SRT çevirisi için kaynak dilini seçin; Türkçe SRT ise Türkçe seçin")
     if not (video.filename or "").lower().endswith((".mp4", ".mov", ".mkv", ".webm", ".m4v")):
         raise HTTPException(422, "MP4/MOV/MKV/WEBM/M4V video yükleyin")
     job_id = uuid.uuid4().hex
