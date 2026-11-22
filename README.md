@@ -1,5 +1,30 @@
-# OpenShorts.app
+# RAVNEX CLIP — private video editor
 
+Built on the MIT-licensed OpenShorts core (attribution retained below).
+
+## RAVNEX private export profiles
+
+After processing a source, open the **Profesyonel MP4 dışa aktar** panel
+in the clips results. Select the clip, resolution and FPS, then tap export.
+
+- Vertical frame sizes: 1080p = 1080x1920; 2K/QHD = 1440x2560;
+  4K/UHD = 2160x3840. Valid encoded dimensions do not magically recover
+  4K detail from a lower-resolution source.
+- Frame rates: 24, 30, 45, 60, 90 and 120 FPS. Higher-than-source rates
+  duplicate frames by default. FFmpeg minterpolate can estimate intermediate
+  frames but can introduce artifacts; it is not native 120 FPS capture.
+- The source's real duration is preserved. The existing clip selection
+  panel supports 5 to 180 second target clips; 10-120 seconds or longer
+  can be requested when the source includes that much continuous footage.
+- H.264/AAC MP4. 4K high-FPS exports require capable host CPU, RAM and disk
+  and may have limited playback compatibility on some phones.
+- This endpoint works only in private self-host mode (BILLING_ENABLED=false).
+  Hosting, authentication, storage and public connectivity are separate
+  from the encoder and are NOT automatically provisioned.
+
+Validation: python -m unittest discover -s tests -p test_ravnex_export.py
+
+---
 **The open-source OpusClip alternative.** Turn long videos into viral 9:16 Shorts, TikToks and Reels. Self-host free (MIT) or use the hosted cloud.
 
 | | OpenShorts | OpusClip | Vizard | Klap |
