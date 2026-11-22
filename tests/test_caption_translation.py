@@ -46,3 +46,21 @@ def test_original_turkish_keeps_acoustic_timestamps():
 def test_incomplete_translation_fails_loudly(translations):
     with pytest.raises(ValueError, match="missing, duplicate or empty"):
         turkish_captions(source_transcript(), lambda *_: {"translations": translations})
+
+
+def test_burned_turkish_captions_keep_dotted_and_dotless_i(tmp_path):
+    from subtitles import generate_ass
+
+    transcript = {
+        "language": "tr",
+        "segments": [{
+            "start": 0.0, "end": 1.0, "text": "iyi ışık",
+            "words": [{"word": " iyi", "start": 0.0, "end": 0.5},
+                      {"word": " ışık", "start": 0.5, "end": 1.0}],
+        }],
+    }
+    ass = tmp_path / "turkish.ass"
+    assert generate_ass(transcript, 0.0, 1.0, ass, uppercase=True)
+    output = ass.read_text(encoding="utf-8-sig")
+    assert "İYİ" in output
+    assert "IŞIK" in output
