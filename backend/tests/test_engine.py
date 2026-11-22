@@ -3,6 +3,7 @@ import os
 import sys
 import time
 import json
+import re
 import subprocess
 import zipfile
 from pathlib import Path
@@ -111,3 +112,28 @@ def test_api_real_upload_and_zip(source,tmp_path,monkeypatch):
     bundle=client.get(f'/jobs/{job_id}/bundle',headers=headers)
     with zipfile.ZipFile(io.BytesIO(bundle.content)) as archive:
         assert archive.namelist()==['clip_01.mp4']
+
+
+def test_moving_subject_tracks_crop_commands(tmp_path):
+    """Synthetic moving subject validates nonconstant automatic crop; not a real face benchmark."""
+    import cv2
+    import numpy as np
+    path = tmp_path / 'moving.mp4'
+    writer = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*'mp4v'), 12, (640, 360))
+    assert writer.isOpened()
+    for i in range(72):
+        frame = np.zeros((360, 640, 3), dtype=np.uint8)
+        x = 55 + round(i * 440 / 71)
+        cv2.rectangle(frame, (x, 125), (x+85, 230), (245,245,245), -1)
+        writer.write(frame)
+    writer.release()
+    movement = engine.get_focus(path, 0, 5, 640, 360)
+    assert len(movement) >= 3
+    assert len({round(x, 2) for _, x in movement}) >= 2, movement
+    meta = engine.probe(path)
+    output = tmp_path / 'moving_vertical.mp4'
+    result = engine.render(path, output, 0, 4, meta, {'resolution':'1080p','fps':24}, [], tmp_path)
+    assert result['width'] == 1080 and result['height'] == 1920
+    command_text = (tmp_path/'focus.txt').read_text('utf8')
+    x_values = re.findall(r'crop@rc x (\d+)', command_text)
+    assert len(set(x_values)) >= 2, command_text

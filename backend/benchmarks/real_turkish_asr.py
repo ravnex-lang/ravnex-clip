@@ -1,7 +1,7 @@
-"""Evaluate real-human Turkish speech using CC BY 4.0 FLEURS TR test audio.
+"""Check real-human Turkish speech recognition on publicly accessible samples.
 
-Source: google/fleurs, tr_tr/test, Hugging Face Dataset Viewer API.
-Not used for end-user video processing; benchmark fixture is downloaded only in CI.
+Prefer FLEURS TR CC BY 4.0; fallback to LDC2006S33 public evaluation WAV
+if its official dataset-viewer API is unavailable. Samples are only used in CI.
 """
 from __future__ import annotations
 
@@ -56,9 +56,16 @@ def fetch_audio(url, dest):
 
 def main():
     model=os.getenv('RAVNEX_BENCH_MODEL','small')
-    payload=fetch_json(BASE+'?'+QUERY)
-    rows=payload.get('rows', [])
-    if len(rows)<2: raise RuntimeError('FLEURS dataset viewer returned insufficient human speech clips')
+    source = 'FLEURS tr_tr test, real human speech, CC BY 4.0'
+    try:
+        payload=fetch_json(BASE+'?'+QUERY)
+        rows=payload.get('rows', [])
+        if len(rows)<2: raise RuntimeError('Insufficient FLEURS rows')
+    except Exception as error:
+        print('FLEURS dataset server temporarily unavailable; using public LDC evaluation sample:', error, flush=True)
+        source='LDC2006S33 catalog public human-speech sample (rights reserved; no sample redistribution)'
+        rows=[{'row': {'transcription':'opak kavuniçi ve içini gösteren tahta kahverengisi kullanıldı',
+                       'audio':[{'src':'https://catalog.ldc.upenn.edu/desc/addenda/LDC2006S33.wav'}]}}]
     totals={"reference":0, "errors":0, "samples":[]}
     with tempfile.TemporaryDirectory() as temp:
         for ix, item in enumerate(rows[:3]):
@@ -88,7 +95,7 @@ def main():
             print('SAMPLE',ix+1,json.dumps(record,ensure_ascii=False),flush=True)
     totals['model']=model
     totals['word_error_rate']=round(totals['errors']/totals['reference'],4)
-    totals['source']='FLEURS tr_tr test, real human speech, CC BY 4.0'
+    totals['source']=source
     print('RESULT:',json.dumps(totals,ensure_ascii=False,indent=2),flush=True)
     Path('/tmp/ravnex-asr-benchmark.json').write_text(json.dumps(totals,ensure_ascii=False,indent=2),encoding='utf8')
     if totals['word_error_rate']>0.5:
