@@ -54,10 +54,8 @@ def turkish_captions(transcript, generate):
     if not segments:
         raise ValueError("Turkish captions require timed speech in the source video.")
 
-    translated = []
-    for offset in range(0, len(segments), 12):
-        batch = segments[offset:offset + 12]
-        items = [{"id": offset + i, "text": segment["text"].strip()}
+    def translate_batch(batch):
+        items = [{"id": i, "text": segment["text"].strip()}
                  for i, segment in enumerate(batch)]
         prompt = (
             "Translate each transcript fragment into concise, natural Turkish subtitles. "
@@ -68,12 +66,19 @@ def turkish_captions(transcript, generate):
         )
         result = TranslationBatch.model_validate(generate(prompt, TranslationBatch))
         texts = {item.id: item.text.strip() for item in result.translations}
-        if (len(result.translations) != len(items)
-                or texts.keys() != {item["id"] for item in items}
-                or not all(texts.values())):
+        if (len(result.translations) == len(items)
+                and texts.keys() == set(range(len(batch)))
+                and all(texts.values())):
+            return [texts[i] for i in range(len(batch))]
+        if len(batch) == 1:
             raise ValueError("The subtitle model returned missing, duplicate or empty translations.")
-        for i, segment in enumerate(batch, offset):
-            text = texts[i]
+        mid = len(batch) // 2
+        return translate_batch(batch[:mid]) + translate_batch(batch[mid:])
+
+    translated = []
+    for offset in range(0, len(segments), 12):
+        batch = segments[offset:offset + 12]
+        for segment, text in zip(batch, translate_batch(batch), strict=True):
             translated.append({**segment, "text": text, "words": _translate_words(segment, text)})
     return {
         "language": "tr",

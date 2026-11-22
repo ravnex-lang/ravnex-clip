@@ -1,3 +1,5 @@
+import json
+
 import pytest
 
 from caption_translation import turkish_captions
@@ -64,3 +66,22 @@ def test_burned_turkish_captions_keep_dotted_and_dotless_i(tmp_path):
     output = ass.read_text(encoding="utf-8-sig")
     assert "İYİ" in output
     assert "IŞIK" in output
+
+
+def test_translation_restarts_ids_for_each_batch_and_splits_incomplete_batches():
+    segment = source_transcript()["segments"][0]
+    source = {"language": "en", "segments": [segment] * 13}
+    calls = []
+
+    def translate(prompt, schema):
+        rows = json.loads(prompt.partition("\n")[2])
+        assert [row["id"] for row in rows] == list(range(len(rows)))
+        calls.append(len(rows))
+        return {"translations": [
+            {"id": index, "text": "İyi sabahlar."}
+            for index in range(len(rows)) if len(rows) < 12
+        ]}
+
+    result = turkish_captions(source, translate)
+    assert calls == [12, 6, 6, 1]
+    assert len(result["segments"]) == 13
