@@ -25,6 +25,7 @@ import TrialUpgradeModal from './components/TrialUpgradeModal';
 import LoginModal from './components/LoginModal';
 import TrialGate from './components/TrialGate';
 import AdvancedBanner from './components/AdvancedBanner';
+import RavnexExportPanel from './components/RavnexExportPanel';
 import HistoryTab from './components/HistoryTab';
 import AutopilotTab from './components/AutopilotTab';
 import ProfileMenu from './components/ProfileMenu';
@@ -2621,6 +2622,11 @@ function App() {
                   </div>
                 )}
 
+                {status === 'complete' && results?.clips?.length > 0 && !billingEnabled && (
+                  <div className="mb-4">
+                    <RavnexExportPanel jobId={jobId} clipCount={results.clips.length} apiFetch={apiFetch} />
+                  </div>
+                )}
                 <div className="flex-1 overflow-y-auto custom-scrollbar p-1">
                   {results && results.clips && results.clips.length > 0 ? (
                     <div className={`grid gap-4 pb-10 ${status === 'complete' ? 'grid-cols-[repeat(auto-fill,minmax(min(100%,600px),1fr))]' : 'grid-cols-1'}`}>
