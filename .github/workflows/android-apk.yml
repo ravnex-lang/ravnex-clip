@@ -27,8 +27,10 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
-      - name: Android SDK
-        uses: android-actions/setup-android@v3
+      - name: Use runner Android SDK
+        run: |
+          echo "ANDROID_HOME=$ANDROID_HOME"
+          test -d "$ANDROID_HOME"
       - name: Dependencies
         run: npm install --legacy-peer-deps --no-audit --no-fund
       - name: Add Capacitor Android
