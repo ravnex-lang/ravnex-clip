@@ -24,6 +24,8 @@ try {
   await page.getByText('Video Kes & MP4 Al').waitFor({ timeout: 20000 });
   await page.locator('input[type=file]').setInputFiles(SOURCE);
   await page.getByText('Kaynak süresi:').waitFor({ timeout: 40000 });
+  // Exercise the caption-compositing pipeline, not just a bare transcode.
+  await page.getByPlaceholder('Örn. Bunu kimse beklemiyordu...').fill('RAVNEX Türkçe altyazı');
   await page.getByText('MP4 oluştur', {exact:true}).click();
   await Promise.race([
     page.getByText('Videoyu indir', {exact:true}).waitFor({timeout: 120000}).then(()=>true),
