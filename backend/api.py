@@ -15,7 +15,8 @@ from urllib.parse import urlparse
 from fastapi import FastAPI, File, Form, Header, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
-from engine import pipeline, probe, SIZES, FPS
+from engine import pipeline, probe, render, SIZES, FPS
+import tempfile
 
 ROOT = Path(os.environ.get('RAVNEX_DATA', './ravnex-data')).resolve()
 ROOT.mkdir(parents=True, exist_ok=True)
@@ -88,7 +89,9 @@ def worker(job_id, link=None):
             candidates = sorted(directory.glob('download.*'))
             if not candidates: raise RuntimeError('Bağlantıdan desteklenen video indirilemedi')
             source = candidates[0]
+            with LOCK: JOBS[job_id]['source'] = str(source)
         result = pipeline(source, directory, record['options'], progress=lambda state,percent:progress(job_id,state,percent))
+        result['source_info'] = result.pop('source')
         with LOCK:
             JOBS[job_id].update(result)
             JOBS[job_id]['state']='ready'; JOBS[job_id]['progress']=100
@@ -197,3 +200,38 @@ def get_bundle(job_id: str, x_api_key: str | None = Header(None)):
             for clip in job['clips']:
                 z.write(directory/clip['name'], clip['name'])
     return FileResponse(output, media_type='application/zip', filename='ravnex-clips.zip')
+
+
+class CaptionCorrection(BaseModel):
+    words: list[str]
+
+
+@app.post('/jobs/{job_id}/clips/{index}/captions')
+def correct_clip(job_id: str, index: int, correction: CaptionCorrection, x_api_key: str | None = Header(None)):
+    """Correct individual word spellings without destroying their ASR time alignment."""
+    guard(x_api_key)
+    with LOCK:
+        job = safe_job(job_id)
+        if not 0 <= index < len(job['clips']):
+            raise HTTPException(404, 'Klip bulunamadı')
+        clip = job['clips'][index]
+        old = clip['captions']
+        if len(old) != len(correction.words):
+            raise HTTPException(422, 'Kelime adedi aynı kalmalı; zamanlama korunuyor')
+        if any(not w.strip() or len(w) > 60 or '\n' in w for w in correction.words):
+            raise HTTPException(422, 'Geçersiz altyazı sözcüğü')
+        updated = [dict(word, text=correction.words[i].strip()) for i,word in enumerate(old)]
+        source = job['source']
+        directory = Path(job['directory'])
+        options = dict(job['options'])
+        start, end = clip['start'],clip['end']
+        info = probe(source)
+        # An update is atomic: only replace the existing MP4 after a valid render.
+        with tempfile.TemporaryDirectory(prefix='ravnex-correction-') as scratch:
+            output = Path(scratch)/'corrected.mp4'
+            render(source, output, start, end, info, options, updated, scratch)
+            os.replace(output, directory / clip['name'])
+        clip['captions'] = updated
+        bundle = directory / 'ravnex-clips.zip'
+        if bundle.exists(): bundle.unlink()
+        return {'ok': True, 'clip': clip}

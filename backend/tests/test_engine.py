@@ -103,6 +103,11 @@ def test_api_real_upload_and_zip(source,tmp_path,monkeypatch):
     assert len(data['clips'])==1
     video=client.get(f'/jobs/{job_id}/clips/0',headers=headers)
     assert video.status_code==200 and len(video.content)>10000
+    old=data['clips'][0]['captions']
+    corrected=[('Düzelttik' if i==0 else x['text']) for i,x in enumerate(old)]
+    correction=client.post(f'/jobs/{job_id}/clips/0/captions',headers=headers,json={'words':corrected})
+    assert correction.status_code==200, correction.text
+    assert correction.json()['clip']['captions'][0]['text']=='Düzelttik'
     bundle=client.get(f'/jobs/{job_id}/bundle',headers=headers)
     with zipfile.ZipFile(io.BytesIO(bundle.content)) as archive:
         assert archive.namelist()==['clip_01.mp4']

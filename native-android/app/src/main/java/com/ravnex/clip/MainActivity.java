@@ -1,6 +1,7 @@
 package com.ravnex.clip;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.Intent;
 import android.database.Cursor;
 import android.graphics.Color;
@@ -79,6 +80,8 @@ public class MainActivity extends Activity {
         browse.setOnClickListener(v -> {Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
             i.addCategory(Intent.CATEGORY_OPENABLE); i.setType("video/*"); startActivityForResult(i, PICK_VIDEO);});
         selected = text(selectedLabel,13,MUTED,false); root.addView(selected);
+        Button clearVideo=button("Seçimi kaldır / bağlantıya geç",false);root.addView(clearVideo);
+        clearVideo.setOnClickListener(v->{selectedVideo=null;selectedLabel="Video seçilmedi";selected.setText(selectedLabel);});
         addSpace(root,10);
         urlInput = field("veya https://youtube.com/watch?v=...", false);
         urlInput.setSingleLine(true); root.addView(urlInput);
@@ -230,17 +233,46 @@ public class MainActivity extends Activity {
         try{
             JSONArray arr=result.getJSONArray("clips");
             status.setText(arr.length()+" klip tamamlandı. MP4 indirilebilir ✓");
+            JSONObject src=result.optJSONObject("source_info");
+            if(src!=null){clips.addView(text("Kaynak: "+String.format(java.util.Locale.US,"%.0f",src.optDouble("duration"))+" sn  ·  "+src.optInt("width")+"×"+src.optInt("height")+"  ·  "+src.optDouble("fps")+" FPS",12,MUTED,false));}
             warning.setText(result.optJSONArray("warnings")!=null?result.optJSONArray("warnings").toString():"");
             for(int i=0;i<arr.length();i++){
                 JSONObject clip=arr.getJSONObject(i);final int index=i;
                 clips.addView(text("Klip "+(i+1)+"  ·  "+String.format(java.util.Locale.US,"%.1f",clip.optDouble("duration"))+" sn  ·  "+clip.optInt("width")+"×"+clip.optInt("height"),14,FG,true));
                 Button download=button("MP4 indir  #"+(i+1),false);clips.addView(download);
                 download.setOnClickListener(v->saveRequest("/jobs/"+activeJobId+"/clips/"+index,"video/mp4","ravnex-clip-"+(index+1)+".mp4"));
+                JSONArray cues=clip.optJSONArray("captions");
+                if(cues!=null && cues.length()>0){Button edit=button("Altyazıyı düzelt  #"+(i+1),false);clips.addView(edit);
+                    edit.setOnClickListener(v->editCaptions(index,cues));}
             }
             Button all=button("TÜMÜNÜ ZIP İNDİR",true);clips.addView(all);
             all.setOnClickListener(v->saveRequest("/jobs/"+activeJobId+"/bundle","application/zip","ravnex-clips.zip"));
         }catch(Exception e){status.setText("Sonuç okuma hatası: "+e.getMessage());}
     });}
+    private void editCaptions(int index,JSONArray cues){
+        try{StringBuilder old=new StringBuilder();
+            for(int k=0;k<cues.length();k++){if(k>0)old.append(' ');old.append(cues.getJSONObject(k).optString("text"));}
+            EditText entry=new EditText(this);entry.setText(old.toString());entry.setTextSize(15);
+            entry.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
+            entry.setMinLines(4);
+            new AlertDialog.Builder(this).setTitle("Altyazı düzeltme").setMessage("Zamanlamayı korumak için kelime sayısını değiştirmeyin.")
+                .setView(entry).setNegativeButton("Vazgeç",null).setPositiveButton("Düzelt ve yeniden işle",(dialog,which)->{
+                    String changed=entry.getText().toString().trim();
+                    String[] words=changed.split("\\s+");
+                    if(words.length!=cues.length()){updateStatus("Kelime sayısı değişmemeli ("+cues.length()+" kelime)");return;}
+                    io.execute(()->{
+                        try{updateStatus("Altyazı düzeltiliyor, MP4 tekrar hazırlanıyor...");
+                            JSONArray values=new JSONArray();for(String word:words)values.put(word);
+                            JSONObject input=new JSONObject();input.put("words",values);
+                            fetch("POST","/jobs/"+activeJobId+"/clips/"+index+"/captions",input.toString(),"application/json");
+                            JSONObject refreshed=new JSONObject(fetch("GET","/jobs/"+activeJobId,null,null));
+                            runOnUiThread(()->clips.removeAllViews());
+                            showClips(refreshed);
+                        }catch(Exception e){updateStatus("Düzeltme hatası: "+e.getMessage());}
+                    });
+                }).show();
+        }catch(Exception e){updateStatus("Altyazı hatası: "+e.getMessage());}
+    }
     private void saveRequest(String path,String mime,String filename){pendingDownload=path;pendingMime=mime;
         Intent i=new Intent(Intent.ACTION_CREATE_DOCUMENT);i.addCategory(Intent.CATEGORY_OPENABLE);
         i.setType(mime);i.putExtra(Intent.EXTRA_TITLE,filename);startActivityForResult(i,SAVE_MEDIA);}
