@@ -18,7 +18,7 @@ input[type=checkbox]{width:auto}button{background:#d53e48;border:0;font-weight:7
 <label>Hazır SRT (isteğe bağlı)</label><input name="subtitles" type="file" accept=".srt">
 <div class="two"><div><label>Klip sayısı</label><input name="count" type="number" min="1" max="20" value="3"></div>
 <div><label>Süre (sn)</label><input name="seconds" type="number" min="5" max="180" value="30"></div></div>
-<label>Kaynak dili</label><select name="source_language"><option value="auto">Otomatik</option><option value="tr">Türkçe</option><option value="en">İngilizce</option><option value="de">Almanca</option><option value="es">İspanyolca</option><option value="fr">Fransızca</option><option value="it">İtalyanca</option><option value="ru">Rusça</option><option value="ar">Arapça</option></select>
+<label>Kaynak dili (SRT yüklediyseniz)</label><select name="source_language"><option value="auto">Otomatik (Whisper)</option><option value="tr" selected>Türkçe</option><option value="en">İngilizce</option><option value="de">Almanca</option><option value="es">İspanyolca</option><option value="fr">Fransızca</option><option value="it">İtalyanca</option><option value="ru">Rusça</option><option value="ar">Arapça</option></select>
 <label><input type="checkbox" name="translate" checked> Türkçe altyazı (yabancı dilde Gemini API anahtarı gerekir)</label>
 <button id="submit">Klipleri üret</button></form>
 <p class="small">SRT yoksa Faster-Whisper kullanılır. İşlemler kendi sunucunuzda yapılır. Çeviri açıksa yalnızca altyazı metinleri Gemini API'ye gönderilir.</p></section>
