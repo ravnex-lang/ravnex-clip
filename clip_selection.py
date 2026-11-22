@@ -5,6 +5,7 @@ Standard-library only so both main.py and gemini_worker.py can import it and
 the logic stays unit-testable without the heavy video dependencies.
 """
 import math
+import re
 
 # USD per 1M tokens (input, output incl. thinking), from ai.google.dev pricing.
 MODEL_PRICES = {
@@ -393,7 +394,7 @@ def build_transcript_windows(transcript_result, video_duration,
     return windows
 
 
-def dedupe_overlapping(shorts, ratio=0.25):
+def dedupe_overlapping(shorts, ratio=0.25, *, distinct_copy=False):
     """Drop clips that overlap an already-kept clip by ``ratio`` of the
     shorter one, keeping the higher ``predicted_score`` (earlier on a tie).
 
@@ -418,9 +419,17 @@ def dedupe_overlapping(shorts, ratio=0.25):
         except (TypeError, ValueError, AttributeError):
             return 0.0, 0.0
 
+    def _signature(clip):
+        fields = (clip.get("video_title_for_youtube_short", ""), clip.get("why", ""))
+        return tuple(" ".join(re.findall(r"\w+", str(value).casefold())) for value in fields)
+
     indexed = list(enumerate(shorts))
     kept = []
+    copy_seen = set()
     for idx, clip in sorted(indexed, key=lambda p: (-_score(p[1]), p[0])):
+        signature = _signature(clip) if distinct_copy else ()
+        if signature and signature in copy_seen:
+            continue
         s, e = _span(clip)
         clash = False
         for _, other in kept:
@@ -432,7 +441,44 @@ def dedupe_overlapping(shorts, ratio=0.25):
                 break
         if not clash:
             kept.append((idx, clip))
+            if signature and all(signature):
+                copy_seen.add(signature)
     return [c for _, c in sorted(kept, key=lambda p: p[0])]
+
+
+def prepare_spoken_clips(proposals, words, duration, min_seconds, max_seconds):
+    """Snap proposals to ASR words and reject unusable ranges before ranking."""
+    valid = []
+    for clip in proposals:
+        start, end = clip["start"], clip["end"]
+        if not (math.isfinite(start) and math.isfinite(end) and 0 <= start < end <= duration + 0.05):
+            continue
+        start_at, end_at = snap_clip_to_words(
+            start, min(end, duration), words, duration,
+            min_duration=min_seconds, max_duration=max_seconds)
+        if min_seconds - 0.001 <= end_at - start_at <= max_seconds + 0.001:
+            valid.append({**clip, "start": start_at, "end": end_at, "proposed": [start, end]})
+    return dedupe_overlapping(valid, distinct_copy=True)
+
+
+def unused_speech_windows(transcript, clips, duration, min_seconds, max_seconds):
+    """Offer untouched speech to the model when the first pass underfills."""
+    windows = []
+    cursor = 0.0
+    for clip in sorted(clips, key=lambda item: item["start"]) + [{"start": duration, "end": duration}]:
+        end = clip["start"]
+        if end - cursor >= min_seconds:
+            segments = [segment for segment in transcript["segments"]
+                        if cursor <= segment["start"] < segment["end"] <= end
+                        and segment.get("text", "").strip()]
+            if segments:
+                for window in build_transcript_windows(
+                        {"segments": segments}, duration, max_seconds, overlap_seconds=0):
+                    if window["end"] - window["start"] >= min_seconds:
+                        window["id"] = f"unused_{len(windows) + 1:03d}"
+                        windows.append(window)
+        cursor = max(cursor, clip["end"])
+    return windows
 
 
 def snap_clip_to_words(start, end, words, video_duration,

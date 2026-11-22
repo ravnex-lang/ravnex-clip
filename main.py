@@ -36,7 +36,7 @@ from clip_selection import (build_transcript_windows, clip_count_targets,
                             clip_duration_bounds, dedupe_overlapping,
                             detail_plan, vision_targets,
                             score_batches, shortlist_target,
-                            snap_clip_to_words, trim_to_best,
+                            prepare_spoken_clips, trim_to_best, unused_speech_windows,
                             vision_segments)
 from ffmpeg_utils import (video_encode_args, audio_encode_args, cut_clip, QUALITY,
                           QUALITY_FAST, METADATA_SCRUB)
@@ -2564,50 +2564,39 @@ def get_viral_clips(transcript_result, video_duration, viewer_clips=None):
         if len(groups) > 1:
             shorts.sort(key=lambda s: float(s.get("start") or 0))
 
-        # The floor lived only in the prompt, and a prompt is not a contract:
-        # the model regularly returned half of it and the job shipped that.
-        # The windows it passed over are the cheap second chance — they are
-        # already the best-scoring ones in the video — so they get one more
-        # call for the missing clips. It may still come back empty, which is
-        # the honest answer for material that does not hold more.
-        if len(shorts) < min_clips:
-            used = {str(s.get("source_window_id") or "") for s in shorts}
-            spare = [w for w in shortlist if w["id"] not in used]
-            if spare:
-                missing = min_clips - len(shorts)
-                print(f"   Detail returned {len(shorts)} clip(s) of {min_clips}; "
-                      f"asking the {len(spare)} unused window(s) for {missing} more.")
-                extra = _run_stage_split(
-                    client, model_name, spare,
-                    _detail_prompt_for(missing, max(missing, len(spare))),
-                    gemini_worker.DetailResponse, "shorts", costs, "detail-floor")
-                if extra:
-                    shorts = sorted(shorts + extra,
-                                    key=lambda s: float(s.get("start") or 0))
-                    print(f"   Recovered {len(extra)} clip(s) from them.")
+        usable = prepare_spoken_clips(shorts, words, video_duration, min_secs, max_secs)
+        if len(usable) < len(shorts):
+            print(f"   Dropped {len(shorts) - len(usable)} repeated or invalid clip proposal(s).")
 
-        if len(shorts) > max_clips:
-            # By score, never by position: the results arrive in transcript
-            # order, so slicing kept the earliest clips and silently dropped
-            # the back half of the video. See trim_to_best.
-            dropped = len(shorts) - max_clips
-            shorts = trim_to_best(shorts, max_clips)
-            print(f"   Kept the {max_clips} best-scoring clip(s) of "
-                  f"{max_clips + dropped}.")
-        # Snap each proposed clip onto real word boundaries (+ a bit of silence).
-        for s in shorts:
-            # Keep the model's raw proposal: it is how boundary accuracy is
-            # measured (distance to the nearest word before the snap; p90 was
-            # 0.4-0.5 s on 8 talks, 21-sep-2026, so the snap reaches it).
-            s["proposed"] = [s.get("start", 0), s.get("end", 0)]
-            ns, ne = snap_clip_to_words(s.get("start", 0), s.get("end", 0), words, video_duration,
-                                        min_duration=min_secs, max_duration=max_secs)
-            s["start"], s["end"] = ns, ne
-        deduped = dedupe_overlapping(shorts)
-        if len(deduped) < len(shorts):
-            print(f"   Dropped {len(shorts) - len(deduped)} clip(s) overlapping a "
-                  f"better-scored one.")
-            shorts = deduped
+        if len(usable) < min_clips:
+            # Retry once using speech outside the clips that survived validation.
+            # A short video may have only one scoring window, so reusing the
+            # whole original window would offer the model the same material.
+            spare = unused_speech_windows(transcript_result, usable, video_duration, min_secs, max_secs)
+            missing = min_clips - len(usable)
+            if spare:
+                print(f"   Asking for {missing} more clip(s) from untouched speech.")
+                used_copy = [{"title": c.get("video_title_for_youtube_short", ""), "why": c.get("why", "")}
+                             for c in usable]
+                build_retry = _detail_prompt_for(missing, missing)
+
+                def retry_prompt(ws):
+                    return (build_retry(ws) + "\nAlready selected moments. Choose different content and copy: "
+                            + json.dumps(used_copy, ensure_ascii=False))
+
+                extra = _run_stage_split(
+                    client, model_name, spare[:target], retry_prompt,
+                    gemini_worker.DetailResponse, "shorts", costs, "detail-floor")
+                extra = prepare_spoken_clips(extra, words, video_duration, min_secs, max_secs)
+                # Keep the original clips covered by the recovery prompt, and
+                # add only distinct candidates from the unused time windows.
+                usable += [clip for clip in extra
+                           if any(w["start"] - 0.5 <= clip["start"] < clip["end"] <= w["end"] + 0.5
+                                  for w in spare)]
+                usable = dedupe_overlapping(usable, distinct_copy=True)
+
+        shorts = trim_to_best(usable, max_clips) if len(usable) > max_clips else usable
+        shorts.sort(key=lambda clip: clip["start"])
 
         # Aggregate cost across both passes.
         cost_analysis = None

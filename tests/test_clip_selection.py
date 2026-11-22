@@ -9,7 +9,9 @@ from clip_selection import (
     dedupe_overlapping,
     score_batches,
     shortlist_target,
+    prepare_spoken_clips,
     snap_clip_to_words,
+    unused_speech_windows,
     compact_words,
     lookup_model_prices,
     trim_to_best,
@@ -255,9 +257,33 @@ class TestDedupeOverlapping:
         a, b = self._clip(10, 40, 80), self._clip(15, 45, 80)
         assert dedupe_overlapping([a, b]) == [a]
 
+    def test_disjoint_copies_are_deduped_in_spoken_selection(self):
+        a = {**self._clip(0, 8, 70), "video_title_for_youtube_short": "The hat",
+             "why": "A hidden clue."}
+        b = {**self._clip(20, 28, 85), "video_title_for_youtube_short": "THE HAT!",
+             "why": "A hidden clue"}
+        assert dedupe_overlapping([a, b], distinct_copy=True) == [b]
+
     def test_disjoint_untouched(self):
         clips = [self._clip(0, 30, 50), self._clip(30, 60, 60), self._clip(100, 130, 40)]
         assert dedupe_overlapping(clips) == clips
+
+
+def test_invalid_short_proposal_cannot_bypass_minimum_duration():
+    words = [_word("near", 15.12, 20.02), _word("Emo", 30.16, 30.72),
+             _word("later", 46.67, 47.23)]
+    proposals = [{"start": 15, "end": 20.5}, {"start": 30.16, "end": 30.72}]
+    clips = prepare_spoken_clips(proposals, words, 47.5, 5, 10)
+    assert len(clips) == 1
+    assert clips[0]["end"] - clips[0]["start"] >= 5
+
+
+def test_recovery_windows_only_offer_unselected_speech():
+    transcript = {"segments": [_seg(0, 3, "first"), _seg(3, 8, "selected"),
+                               _seg(8, 11, "new topic"), _seg(11, 14, "continues"),
+                               _seg(24, 25, "isolated")]}
+    windows = unused_speech_windows(transcript, [{"start": 3, "end": 8}], 25, 5, 10)
+    assert [(w["id"], w["start"], w["end"]) for w in windows] == [("unused_001", 8, 14)]
 
 
 class TestScoreBatches:
