@@ -79,8 +79,9 @@ export default function RavnexLocalClip() {
       if (!track) throw new Error('Dosyada okunabilir video kanalı bulunamadı.');
       const total = await input.computeDuration();
       if (!Number.isFinite(total) || total <= 0) throw new Error('Video süresi okunamadı.');
-      const width = await track.getDisplayWidth();
-      const height = await track.getDisplayHeight();
+      const width = typeof track.getDisplayWidth === 'function' ? await track.getDisplayWidth() : track.displayWidth;
+      const height = typeof track.getDisplayHeight === 'function' ? await track.getDisplayHeight() : track.displayHeight;
+      if (!Number.isFinite(width) || !Number.isFinite(height)) throw new Error('Videonun görüntü boyutları okunamadı.');
       setSourceSize(width + ' × ' + height);
       setDuration(total);
       setStart(0);
