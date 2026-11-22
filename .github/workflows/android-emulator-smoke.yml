@@ -43,10 +43,8 @@ jobs:
             sleep 5
             adb shell dumpsys activity activities | grep -F 'com.ravnex.clip' > /tmp/ravnex-activity.txt
             adb exec-out screencap -p > /tmp/ravnex-clip-emulator.png
-            if adb logcat -d -s AndroidRuntime:E | grep -q 'FATAL EXCEPTION'; then
-              adb logcat -d -s AndroidRuntime:E | tail -100
-              exit 1
-            fi
+            adb logcat -d -s AndroidRuntime:E > /tmp/ravnex-logcat.txt
+            ! grep -q 'FATAL EXCEPTION' /tmp/ravnex-logcat.txt
             test -s /tmp/ravnex-activity.txt
             test -s /tmp/ravnex-clip-emulator.png
       - name: Upload emulator UI screenshot
