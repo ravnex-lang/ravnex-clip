@@ -367,6 +367,9 @@ def build_transcript_windows(transcript_result, video_duration,
             "start": round(w_start, 3),
             "end": round(w_end, 3),
             "text": " ".join(seg[2] for seg in segments[i:j + 1]),
+            "timed_text": "\n".join(
+                f"[{start:.2f}–{end:.2f}] {text}" for start, end, text in segments[i:j + 1]
+            ),
         })
         window_index += 1
 

@@ -36,6 +36,12 @@ class TestBuildTranscriptWindows:
             assert w["start"] in segment_edges
             assert w["end"] in segment_edges
 
+    def test_windows_keep_absolute_cues_for_detail_selection(self):
+        transcript = {"segments": [_seg(3.5, 5.0, "First"), _seg(8.0, 10.5, "Second")]}
+        window, = build_transcript_windows(transcript, 20)
+        assert window["text"] == "First Second"
+        assert window["timed_text"] == "[3.50–5.00] First\n[8.00–10.50] Second"
+
     def test_windows_overlap(self):
         transcript = {"segments": [_seg(i * 10, (i + 1) * 10, f"s{i}") for i in range(30)]}
         windows = build_transcript_windows(transcript, 300, window_seconds=90, overlap_seconds=30)
