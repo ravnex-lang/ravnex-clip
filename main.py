@@ -3195,6 +3195,10 @@ if __name__ == '__main__':
                   f"switching to visual analysis.")
             transcript = None
 
+        turkish = os.environ.get("CAPTION_LANGUAGE") == "tr"
+        if turkish and transcript is None:
+            raise RuntimeError("Turkish captions require speech in the source video.")
+
         # 4. Gemini Analysis (transcript-driven, or vision for silent videos)
         early_clips = (early_state or {}).get("clips") if early_state else None
         if (transcript is not None and early_clips
@@ -3217,7 +3221,24 @@ if __name__ == '__main__':
 
             # Save metadata. Silent videos have no transcript → no subtitles,
             # which is correct (there's no speech to caption).
-            clips_data['transcript'] = transcript or {"language": "none", "segments": []}
+            caption_transcript = transcript
+            if turkish:
+                from caption_translation import turkish_captions
+
+                def translate_captions(prompt, schema):
+                    local = llm_backend.active()
+                    client = None if local else genai.Client(api_key=os.environ.get("GEMINI_API_KEY"))
+                    model = (llm_backend.model_name() if local else
+                             os.environ.get("GEMINI_MODEL") or "gemini-3.1-flash-lite")
+                    print("💬 Translating timed speech into Turkish captions...", flush=True)
+                    return _run_gemini_stage(client, model, prompt, schema)[0]
+
+                caption_transcript = turkish_captions(transcript, translate_captions)
+                for clip in clips_data['shorts']:
+                    clip['caption_pending'] = True
+                if caption_transcript is not transcript:
+                    clips_data['source_transcript'] = transcript
+            clips_data['transcript'] = caption_transcript or {"language": "none", "segments": []}
             # The clip editor's re-render path needs to find the source video
             # again and reproduce the render settings, so record both. The
             # basename is enough — the file sits in the job dir (URL jobs with
@@ -3280,8 +3301,8 @@ if __name__ == '__main__':
                     # Pro mode replaces the file the hook and the captions go
                     # on, and the timeline they are laid on (its cuts); the
                     # canonical reframe stays, it is the clip's normal mode.
-                    base_path, words, w_start, w_end = clip_final_path, transcript, start, end
-                    pro = pro_clip(clip_final_path, clip, transcript) if success else None
+                    base_path, words, w_start, w_end = clip_final_path, caption_transcript, start, end
+                    pro = pro_clip(clip_final_path, clip, caption_transcript) if success else None
                     cap_style = None
                     if pro:
                         deliver_path = base_path = pro[0]
@@ -3308,6 +3329,10 @@ if __name__ == '__main__':
                                 split_ranges=split_ranges,
                                 mark=os.environ.get("WATERMARK") == "1",
                                 style=cap_style)
+                        if turkish and not captioned:
+                            raise RuntimeError("Could not burn Turkish captions for the selected range.")
+                        if turkish:
+                            clip.pop('caption_pending', None)
                         served = captioned or deliver_path
                         if os.environ.get("WATERMARK") == "1":
                             served = mark_delivery(served)
@@ -3368,7 +3393,7 @@ if __name__ == '__main__':
 
             # Persist per-clip render results added by the workers (auto_hook)
             # so the editor can see what is already burned into each clip.
-            if any('auto_hook' in c or 'hook_grounding' in c or 'pro_suggested' in c
+            if turkish or any('auto_hook' in c or 'hook_grounding' in c or 'pro_suggested' in c
                    for c in shorts):
                 # Atomic: the dashboard is already reading this file for the
                 # clips announced above (CLIP_READY).

@@ -21,7 +21,7 @@ import signal
 import socket
 from datetime import datetime, timezone, timedelta
 from dotenv import load_dotenv
-from typing import Any, Dict, Optional, List
+from typing import Annotated, Any, Dict, Optional, List
 from contextlib import asynccontextmanager, suppress
 from fastapi import FastAPI, UploadFile, File, Form, HTTPException, Request, Header, BackgroundTasks, Response
 from fastapi.middleware.cors import CORSMiddleware
@@ -1573,6 +1573,8 @@ def _clips_actually_rendered(job_id, output_dir, base_name, clips):
     ready_files = (jobs.get(job_id) or {}).get('ready_files') or {}
     kept = []
     for i, clip in enumerate(clips):
+        if clip.get('caption_pending') and i not in ready_files:
+            continue
         clip_filename = (ready_files.get(i)
                          or _canonical_clip_file(output_dir, base_name, i))
         clip_path = os.path.join(output_dir, clip_filename)
@@ -1893,12 +1895,17 @@ def _recover_jobs_from_disk():
             with open(json_files[0], 'r') as f:
                 data = json.load(f)
             base_name = os.path.basename(json_files[0]).replace('_metadata.json', '')
-            clips = data.get('shorts', [])
-            for i, clip in enumerate(clips):
+            clips = []
+            for i, clip in enumerate(data.get('shorts', [])):
+                if clip.get('caption_pending'):
+                    continue
+                clips.append(clip)
                 if not clip.get('video_url'):
                     clip['video_url'] = (
                         f"/videos/{job_id}/"
                         f"{_canonical_clip_file(job_path, base_name, i)}")
+            if not clips and any(clip.get('caption_pending') for clip in data.get('shorts', [])):
+                continue
             owner = None
             owner_path = os.path.join(job_path, ".owner")
             if os.path.exists(owner_path):
@@ -5250,6 +5257,8 @@ def _remote_eligible(job_id, priority) -> bool:
     job = jobs.get(job_id)
     if not job or job.get('status') != 'queued' or job.get('env') is None:
         return False
+    if job['env'].get('CAPTION_LANGUAGE') == 'tr':
+        return False  # the personal caption model is configured on this host
     if priority < _queue_mode.FREE_PRIORITY or job.get('auto_retries'):
         return False
     if job_id in _running_jobs or job_id in _admitting:
@@ -5737,6 +5746,7 @@ async def get_config(response: Response):
     return {
         "youtubeUrlEnabled": not DISABLE_YOUTUBE_URL,
         "billingEnabled": BILLING_ENABLED,
+        "turkishCaptionsEnabled": not BILLING_ENABLED,
         "googleAuthEnabled": bool(BILLING_ENABLED and cloud.settings.google_auth_enabled),
         "jobRetentionSeconds": JOB_RETENTION_SECONDS,
         # Self-host only: tells the dashboard the Gemini key is optional
@@ -6151,6 +6161,7 @@ async def process_endpoint(
     max_minutes: Optional[str] = Form(None),
     source_start: Optional[str] = Form(None),
     source_end: Optional[str] = Form(None),
+    caption_language: Annotated[Optional[str], Form()] = None,
 ):
     api_key = await resolve_gemini(request)
     if not api_key and not (llm_backend.active() and not BILLING_ENABLED):
@@ -6185,6 +6196,15 @@ async def process_endpoint(
         max_minutes = body.get("max_minutes")
         source_start = body.get("source_start")
         source_end = body.get("source_end")
+        caption_language = body.get("caption_language")
+
+    if caption_language not in (None, "source", "tr"):
+        raise HTTPException(status_code=400, detail="Caption language must be source or tr.")
+    if caption_language == "tr":
+        if BILLING_ENABLED:
+            raise HTTPException(status_code=400, detail="Turkish caption translation is available in personal mode.")
+        if str(captions).lower() in ("0", "false", "no"):
+            raise HTTPException(status_code=400, detail="Enable captions to request Turkish translation.")
 
     # Normalize output format (auto = keep pipeline default).
     if output_format not in ("vertical", "horizontal", "square"):
@@ -6328,6 +6348,12 @@ async def process_endpoint(
         env["CLIP_MAX_SECONDS"] = str(max_secs)
     if n_clips is not None or min_secs is not None or max_secs is not None:
         print(f"[gen-controls] job={job_id} clips={n_clips} band={min_secs}-{max_secs}")
+
+    if caption_language == "tr":
+        env["CAPTION_LANGUAGE"] = "tr"
+        env["AUTO_CAPTIONS"] = "1"
+    else:
+        env.pop("CAPTION_LANGUAGE", None)
 
     # captions=false: the source already carries burned-in subtitles (or the
     # caller adds its own later), so skip the free auto-caption pass instead
@@ -7019,6 +7045,8 @@ async def download_all_clips(job_id: str, request: Request):
 
     files = []
     for i, clip in enumerate(data.get('shorts', [])):
+        if clip.get('caption_pending'):
+            continue
         url = None
         if i < len(mem_clips):
             url = (mem_clips[i] or {}).get('video_url')
