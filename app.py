@@ -7565,7 +7565,7 @@ async def get_clip_transcript(job_id: str, clip_index: int, request: Request):
                 captions.append({
                     "text": word_info.get('word', '').strip(),
                     "startMs": int((max(0, word_info['start'] - clip_start)) * 1000),
-                    "endMs": int((max(0, word_info['end'] - clip_start)) * 1000),
+                    "endMs": int((min(clip_end, word_info['end']) - clip_start) * 1000),
                 })
 
     duration_sec = clip_end - clip_start

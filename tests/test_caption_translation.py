@@ -85,3 +85,18 @@ def test_translation_restarts_ids_for_each_batch_and_splits_incomplete_batches()
     result = turkish_captions(source, translate)
     assert calls == [12, 6, 6, 1]
     assert len(result["segments"]) == 13
+
+
+def test_translated_word_crossing_cut_ends_at_clip_boundary(tmp_path):
+    from subtitles import generate_ass
+
+    source = {
+        "language": "tr",
+        "segments": [{"start": 1.0, "end": 2.0, "text": "merhaba",
+                      "words": [{"word": " merhaba", "start": 1.0, "end": 2.0}]}],
+    }
+    ass = tmp_path / "cut.ass"
+    assert generate_ass(source, 1.0, 1.5, ass)
+    dialogue = next(line for line in ass.read_text(encoding="utf-8-sig").splitlines()
+                    if line.startswith("Dialogue:"))
+    assert dialogue.split(",")[1:3] == ["0:00:00.00", "0:00:00.50"]

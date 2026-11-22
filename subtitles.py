@@ -178,7 +178,7 @@ def _collect_word_blocks(transcript, clip_start, clip_end, max_chars=20, max_dur
             words.append({
                 'word': cleaned_word,
                 'start': max(0, word_info['start'] - clip_start),
-                'end': max(0, word_info['end'] - clip_start),
+                'end': min(clip_end, word_info['end']) - clip_start,
             })
 
     blocks = []
