@@ -55,6 +55,7 @@ public class MainActivity extends Activity {
 
     @Override public void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        activeJobId = getPreferences(0).getString("lastJobId", "");
         getWindow().setStatusBarColor(BG); getWindow().setNavigationBarColor(BG);
         ScrollView scroll = new ScrollView(this); scroll.setFillViewport(true); scroll.setBackgroundColor(BG);
         LinearLayout root = new LinearLayout(this); root.setOrientation(LinearLayout.VERTICAL);
@@ -102,6 +103,19 @@ public class MainActivity extends Activity {
         generate.setOnClickListener(v -> start());
         addSpace(root,12);
         status = text("Sunucu adresini girin ve bir video seçin.",14,FG,false); root.addView(status);
+        Button resume = button("SON İŞLEMİ YENİDEN KONTROL ET", false); root.addView(resume);
+        resume.setOnClickListener(v -> {
+            String last = getPreferences(0).getString("lastJobId", "");
+            if(last.isEmpty()){updateStatus("Kaydedilmiş işlem yok.");return;}
+            if(busy){updateStatus("Mevcut işlem tamamlanmalı.");return;}
+            busy=true;generate.setEnabled(false);
+            clips.removeAllViews();
+            io.execute(() -> {
+                try{updateStatus("Son işlem yeniden kontrol ediliyor...");activeJobId=last;poll(last);}
+                catch(Exception e){updateStatus("İşlem geri yüklenemedi: "+e.getMessage());}
+                finally{busy=false;runOnUiThread(()->generate.setEnabled(true));}
+            });
+        });
         warning = text("",12,MUTED,false); root.addView(warning);
         addSpace(root,16);
         root.addView(label("ÜRETİLEN KLİPLER"));
@@ -182,7 +196,9 @@ public class MainActivity extends Activity {
             updateStatus("Video gönderiliyor...");
             io.execute(()->{
                 try{String response=useFile?upload(options):fetch("POST","/jobs/url",new JSONObject().put("url",url).put("settings",options).toString(),"application/json");
-                    JSONObject job=new JSONObject(response);activeJobId=job.getString("id");poll(activeJobId);
+                    JSONObject job=new JSONObject(response);activeJobId=job.getString("id");
+                    getPreferences(0).edit().putString("lastJobId",activeJobId).apply();
+                    poll(activeJobId);
                 }catch(Exception e){updateStatus("Üretim hatası: "+e.getMessage());}
                 finally{busy=false;main.post(()->generate.setEnabled(true));}
             });

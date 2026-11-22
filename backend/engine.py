@@ -212,13 +212,25 @@ def render(path, output, start, end, meta, opts, words, work):
     commands = Path(work) / "focus.txt"
     max_x = max(0, w-cw)
     max_y = max(0, h-ch)
+    # Interpolate 1 Hz face/motion samples at 4 Hz to avoid 1-second crop jumps.
+    # Manual focus remains constant. All FFmpeg crop coordinates are even.
+    duration = max(0., end - start)
     lines = []
-    for time, fx in track:
+    if not track: track = [(0., .5)]
+    sample_index = 0
+    for frame in range(int(math.ceil(duration * 4)) + 1):
+        time = min(duration, frame / 4.)
+        while sample_index + 1 < len(track) and track[sample_index + 1][0] <= time:
+            sample_index += 1
+        s, fx = track[sample_index]
+        if sample_index + 1 < len(track):
+            next_t, next_x = track[sample_index + 1]
+            frac = max(0., min(1., (time - s) / max(.001, next_t - s)))
+            fx = fx * (1. - frac) + next_x * frac
         x = int(max(0, min(max_x, fx * w - cw / 2))) // 2 * 2
         y = max_y // 2
         lines.append(f"{time:.3f} crop@rc x {x};")
-        lines.append(f"{time:.3f} crop@rc y {y};")
-    if not lines: lines = ["0.000 crop@rc x 0;"]
+        if frame == 0: lines.append(f"{time:.3f} crop@rc y {y};")
     commands.write_text("\n".join(lines) + "\n")
     ass = Path(work) / "subtitles.ass"
     write_ass(ass, words, start, end, ow, oh, opts.get("caption_style", "bold"), opts.get("caption_position", "bottom"))

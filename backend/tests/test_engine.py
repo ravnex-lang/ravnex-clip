@@ -137,6 +137,7 @@ def test_moving_subject_tracks_crop_commands(tmp_path):
     command_text = (tmp_path/'focus.txt').read_text('utf8')
     x_values = re.findall(r'crop@rc x (\d+)', command_text)
     assert len(set(x_values)) >= 2, command_text
+    assert len(x_values) >= 16, "Crop commands must be interpolated at least 4Hz"
 
 
 def test_caption_style_position_options(tmp_path):
