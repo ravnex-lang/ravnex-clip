@@ -137,3 +137,16 @@ def test_moving_subject_tracks_crop_commands(tmp_path):
     command_text = (tmp_path/'focus.txt').read_text('utf8')
     x_values = re.findall(r'crop@rc x (\d+)', command_text)
     assert len(set(x_values)) >= 2, command_text
+
+
+def test_caption_style_position_options(tmp_path):
+    for position, expected in (("bottom", "2"), ("middle", "5"), ("top", "8")):
+        ass = tmp_path / f"captions_{position}.ass"
+        engine.write_ass(ass, WORDS, 0, 3, style="yellow", position=position)
+        style = next(line for line in ass.read_text("utf8").splitlines() if line.startswith("Style: Base,"))
+        fields = style.split(',')
+        assert fields[3] == '&H0000FFFF'
+        assert fields[18] == expected, (style, fields)
+    assert api.validate_options({'caption_style':'box','caption_position':'middle'})['caption_position']=='middle'
+    with pytest.raises(Exception):
+        api.validate_options({'caption_position':'invalid'})

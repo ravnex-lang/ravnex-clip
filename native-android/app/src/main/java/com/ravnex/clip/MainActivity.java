@@ -47,7 +47,7 @@ public class MainActivity extends Activity {
     private String selectedLabel = "Video seçilmedi", activeJobId;
     private String pendingDownload, pendingMime;
     private EditText serverInput, keyInput, urlInput, focusInput;
-    private Spinner resolution, fps, duration, count, caption;
+    private Spinner resolution, fps, duration, count, caption, captionPosition;
     private TextView status, selected, warning;
     private LinearLayout clips;
     private Button generate;
@@ -90,9 +90,10 @@ public class MainActivity extends Activity {
         root.addView(label("ÇIKTI AYARLARI"));
         resolution = spinner(new String[]{"1080p","2K","4K"}); root.addView(pair("Çözünürlük",resolution));
         fps = spinner(new String[]{"24","30","45","60","90","120"}); fps.setSelection(1); root.addView(pair("FPS",fps));
-        duration = spinner(new String[]{"10","15","30","45","60","90","120","180"}); duration.setSelection(2); root.addView(pair("Hedef süre (sn)",duration));
+        duration = spinner(new String[]{"10","15","30","45","60","90","120","180","240","300","600"}); duration.setSelection(2); root.addView(pair("Hedef süre (sn)",duration));
         count = spinner(new String[]{"1","2","3","4","5","6","8","10","12"}); count.setSelection(2); root.addView(pair("Klip adedi",count));
-        caption = spinner(new String[]{"Kalın modern","Küçük modern"}); root.addView(pair("Altyazı stili",caption));
+        caption = spinner(new String[]{"Kalın modern","Küçük modern","Sarı vurgu","Arka plan kutusu"}); root.addView(pair("Altyazı stili",caption));
+        captionPosition = spinner(new String[]{"Altta","Ortada","Üstte"}); root.addView(pair("Altyazı konumu",captionPosition));
         focusInput = field("İsteğe bağlı manuel kadraj: 0.0 (sol) – 1.0 (sağ)",false);
         focusInput.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL);
         root.addView(focusInput);
@@ -142,7 +143,8 @@ public class MainActivity extends Activity {
         o.put("resolution",resolution.getSelectedItem().toString());o.put("fps",Integer.parseInt(fps.getSelectedItem().toString()));
         o.put("duration",Integer.parseInt(duration.getSelectedItem().toString()));
         o.put("count",Integer.parseInt(count.getSelectedItem().toString()));
-        o.put("caption_style",caption.getSelectedItemPosition()==0?"bold":"small");
+        o.put("caption_style",new String[]{"bold","small","yellow","box"}[caption.getSelectedItemPosition()]);
+        o.put("caption_position",new String[]{"bottom","middle","top"}[captionPosition.getSelectedItemPosition()]);
         String f=focusInput.getText().toString().trim();if(!f.isEmpty()){double n=Double.parseDouble(f);
             if(n<0||n>1)throw new IllegalArgumentException("Kadraj 0–1 arasında olmalı");o.put("focus_x",n);}return o;}
 

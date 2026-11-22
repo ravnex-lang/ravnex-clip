@@ -46,11 +46,13 @@ def validate_options(value):
         'resolution': str(value.get('resolution', '1080p')),
         'fps': int(value.get('fps', 30)),
         'caption_style': str(value.get('caption_style', 'bold')),
+        'caption_position': str(value.get('caption_position', 'bottom')),
     }
     if opts['duration'] < 10 or opts['duration'] > 600: raise HTTPException(422, 'Süre 10–600 saniye arasında olmalı')
     if opts['count'] < 1 or opts['count'] > 12: raise HTTPException(422, 'Klip sayısı 1–12 arasında olmalı')
     if opts['resolution'] not in SIZES or opts['fps'] not in FPS: raise HTTPException(422, 'Geçersiz kalite/FPS seçimi')
-    if opts['caption_style'] not in ('bold','small'): raise HTTPException(422, 'Geçersiz altyazı stili')
+    if opts['caption_style'] not in ('bold','small','yellow','box'): raise HTTPException(422, 'Geçersiz altyazı stili')
+    if opts['caption_position'] not in ('bottom','middle','top'): raise HTTPException(422, 'Geçersiz altyazı konumu')
     if 'focus_x' in value and value['focus_x'] is not None:
         try: opts['focus_x'] = float(value['focus_x'])
         except (ValueError, TypeError): raise HTTPException(422, 'Geçersiz kadraj')

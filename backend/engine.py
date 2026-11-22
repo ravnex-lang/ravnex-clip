@@ -159,10 +159,15 @@ def ass_escape(value):
     return str(value).replace("\\", "\\\\").replace("{", "\\{").replace("}", "\\}").replace("\n", " ")
 
 
-def write_ass(path, words, start, end, width=1080, height=1920, style="bold"):
+def write_ass(path, words, start, end, width=1080, height=1920, style="bold", position="bottom"):
     # Bottom-safe margin; captions never cover the full frame.
     font_size = round(width * (.057 if style == "small" else .069))
     margin_v = round(height * .145)
+    alignment = {"bottom": 2, "middle": 5, "top": 8}[position]
+    foreground = "&H0000FFFF" if style == "yellow" else "&H00FFFFFF"
+    background = "&H95000000" if style == "box" else "&H80000000"
+    border_style = 3 if style == "box" else 1
+    outline = 3 if style == "box" else 5
     title = f"""[Script Info]
 ScriptType: v4.00+
 PlayResX: {width}
@@ -171,7 +176,7 @@ WrapStyle: 0
 ScaledBorderAndShadow: yes
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Base,Noto Sans,{font_size},&H00FFFFFF,&H0000FFFF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,5,1,2,90,90,{margin_v},1
+Style: Base,Noto Sans,{font_size},{foreground},&H0000FFFF,&H00000000,{background},-1,0,0,0,100,100,0,0,{border_style},{outline},1,{alignment},90,90,{margin_v},1
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 """
@@ -216,7 +221,7 @@ def render(path, output, start, end, meta, opts, words, work):
     if not lines: lines = ["0.000 crop@rc x 0;"]
     commands.write_text("\n".join(lines) + "\n")
     ass = Path(work) / "subtitles.ass"
-    write_ass(ass, words, start, end, ow, oh, opts.get("caption_style", "bold"))
+    write_ass(ass, words, start, end, ow, oh, opts.get("caption_style", "bold"), opts.get("caption_position", "bottom"))
     # FFmpeg draw & ASR are completely local. No external paid API.
     vf = f"setpts=PTS-STARTPTS,sendcmd=f={commands},crop@rc={cw}:{ch}:0:0,scale={ow}:{oh}:flags=lanczos,setsar=1,ass={ass}"
     args = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-ss", str(start), "-i", str(path),
