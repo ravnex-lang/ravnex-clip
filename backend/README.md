@@ -27,7 +27,9 @@ uvicorn api:app --host 0.0.0.0 --port 8765
 - `GET /jobs/{id}/clips/{index}` MP4 dosyası.
 - `GET /jobs/{id}/bundle` tüm MP4'leri ZIP olarak indirme.
 
-Tüm iş API'lerinde `X-Api-Key` üstbilgisi kullanılır. Ayarlar `duration=10..600`, `count=1..12`, `resolution=1080p|2K|4K`, `fps=24|30|45|60|90|120`, `caption_style=bold|small`, isteğe bağlı `focus_x=0..1`. İş sonuçları `RAVNEX_DATA` dizininde tutulur. Güvenli saklama/temizlik/cihaz kapasitesi yönetimi kullanıcıya aittir.
+Tüm iş API'lerinde `X-Api-Key` üstbilgisi kullanılır. Ayarlar `duration=10..600`, `count=1..12`, `resolution=1080p|2K|4K`, `fps=24|30|45|60|90|120`, `caption_style=bold|small|yellow|box`, `caption_position=bottom|middle|top`, isteğe bağlı `focus_x=0..1`. İş sonuçları `RAVNEX_DATA` dizininde tutulur. Güvenli saklama/temizlik/cihaz kapasitesi yönetimi kullanıcıya aittir.
+
+Android uygulamasında son iş kimliği cihazda saklanır; uygulama yeniden açıldığında **Son işlemi yeniden kontrol et** düğmesiyle aynı sunucu çalıştığı sürece durum sorgulanabilir.
 
 ## Teknik sınırlamalar
 
