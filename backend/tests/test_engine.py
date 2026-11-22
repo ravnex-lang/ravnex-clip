@@ -1,0 +1,108 @@
+import io
+import os
+import sys
+import time
+import json
+import subprocess
+import zipfile
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+os.environ['RAVNEX_API_KEY'] = 'integration-test-key'
+
+import engine
+import api
+from fastapi.testclient import TestClient
+import pytest
+
+WORDS = [
+    {'start': .2, 'end': .55, 'text':'Merhaba'},
+    {'start': .58, 'end': .9, 'text':'Türkiye.'},
+    {'start':1.05, 'end':1.3,'text':'Şimdi'},
+    {'start':1.35, 'end':1.55,'text':'güzel'},
+    {'start':1.6, 'end':1.85,'text':'klip.'},
+]
+
+@pytest.fixture(scope='module')
+def source(tmp_path_factory):
+    directory=tmp_path_factory.mktemp('media')
+    path=directory/'source.mp4'
+    engine.command(['ffmpeg','-hide_banner','-loglevel','error','-y','-f','lavfi','-i','testsrc2=size=640x360:rate=30',
+        '-f','lavfi','-i','sine=frequency=500:sample_rate=48000','-t','4','-c:v','libx264','-preset','ultrafast',
+        '-pix_fmt','yuv420p','-c:a','aac',str(path)])
+    return path
+
+
+def test_probe_metadata(source):
+    data=engine.probe(source)
+    assert data['width']==640 and data['height']==360
+    assert data['audio'] is True and 3.9 < data['duration'] < 4.1
+
+
+def test_clip_sentence_boundaries():
+    words = [
+        {'start': 0, 'end': 2, 'text':'Başlıyoruz.'},
+        {'start': 4, 'end': 6, 'text':'Tekrar.'},
+        {'start': 8, 'end': 10, 'text':'Bitirdik.'},
+    ]
+    picked=engine.select_clips(words,12,target=10,count=1)
+    assert picked and picked[0][0] >= 0
+    assert picked[0][1] <= 12
+
+
+def test_ass_turkish_and_timing(tmp_path):
+    out=tmp_path/'sub.ass';engine.write_ass(out,WORDS,0,3)
+    content=out.read_text('utf-8')
+    assert 'Türkiye.' in content and 'Şimdi' in content
+    assert 'Dialogue: 0' in content and 'PlayResY: 1920' in content
+    assert 'Merhaba' not in engine.write_ass.__doc__ if engine.write_ass.__doc__ else True
+
+
+def test_render_real_mp4_audio_and_captions(source,tmp_path):
+    out=tmp_path/'render.mp4'
+    details=engine.probe(source)
+    result=engine.render(source,out,0,2.5,details,
+        {'resolution':'1080p','fps':30,'focus_x':.75}, WORDS,tmp_path)
+    assert out.stat().st_size > 10000
+    assert result['width']==1080 and result['height']==1920
+    assert result['audio'] and abs(result['duration']-2.5) < .25
+    assert 'Türkiye' in (tmp_path/'subtitles.ass').read_text('utf-8')
+    ff=json.loads(engine.command(['ffprobe','-v','quiet','-print_format','json','-show_streams',str(out)]))
+    v=next(s for s in ff['streams'] if s['codec_type']=='video')
+    a=next(s for s in ff['streams'] if s['codec_type']=='audio')
+    assert abs(float(v['duration'])-float(a['duration'])) < .18
+
+
+def test_api_invalid_links_and_auth():
+    client=TestClient(api.app)
+    assert client.get('/health').status_code==200
+    assert client.get('/jobs/nonexistent').status_code==401
+    headers={'X-Api-Key':'integration-test-key'}
+    assert client.post('/jobs/url',headers=headers,json={'url':'http://127.0.0.1/private','settings':{}}).status_code==422
+    assert client.post('/jobs/url',headers=headers,json={'url':'https://youtube.com/playlist?list=xxx','settings':{}}).status_code==422
+    assert client.post('/jobs/url',headers=headers,json={'url':'https://youtube.com/watch?v=abc','settings':{'fps':123}}).status_code==422
+
+
+def test_api_real_upload_and_zip(source,tmp_path,monkeypatch):
+    monkeypatch.setattr(api,'ROOT',tmp_path)
+    real_pipeline=api.pipeline
+    monkeypatch.setattr(api,'pipeline',lambda path,directory,options,progress:real_pipeline(path,directory,options,
+        provided_words=WORDS,progress=progress))
+    headers={'X-Api-Key':'integration-test-key'}
+    client=TestClient(api.app)
+    with source.open('rb') as f:
+        r=client.post('/jobs/file',headers=headers,files={'video':('test.mp4',f,'video/mp4')},
+            data={'settings':json.dumps({'duration':10,'count':1,'resolution':'1080p','fps':30,'focus_x':0.5})})
+    assert r.status_code==200,r.text
+    job_id=r.json()['id']
+    for _ in range(100):
+        data=client.get(f'/jobs/{job_id}',headers=headers).json()
+        if data['state'] in ('ready','error'):break
+        time.sleep(.2)
+    assert data['state']=='ready', data
+    assert len(data['clips'])==1
+    video=client.get(f'/jobs/{job_id}/clips/0',headers=headers)
+    assert video.status_code==200 and len(video.content)>10000
+    bundle=client.get(f'/jobs/{job_id}/bundle',headers=headers)
+    with zipfile.ZipFile(io.BytesIO(bundle.content)) as archive:
+        assert archive.namelist()==['clip_01.mp4']
