@@ -109,7 +109,12 @@ def get_focus(path, start, end, width, height, focus_x=None):
     try:
         import cv2
         video = cv2.VideoCapture(str(path))
-        cascade = cv2.CascadeClassifier(cv2.data.haarcascades + "haarcascade_frontalface_default.xml")
+        # OpenCV builds without objdetect/CascadeClassifier can still follow motion.
+        cascade = None
+        if hasattr(cv2, 'CascadeClassifier') and hasattr(cv2, 'data'):
+            possible = cv2.CascadeClassifier(cv2.data.haarcascades + "haarcascade_frontalface_default.xml")
+            if not possible.empty():
+                cascade = possible
         if not video.isOpened(): return [(0., .5)]
         results, previous = [], None
         t = start
@@ -120,7 +125,7 @@ def get_focus(path, start, end, width, height, focus_x=None):
             ratio = min(1., 640. / max(frame.shape[0], frame.shape[1]))
             small = cv2.resize(frame, None, fx=ratio, fy=ratio)
             gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
-            faces = cascade.detectMultiScale(gray, scaleFactor=1.12, minNeighbors=4, minSize=(25, 25))
+            faces = cascade.detectMultiScale(gray, scaleFactor=1.12, minNeighbors=4, minSize=(25, 25)) if cascade is not None else []
             if len(faces):
                 faces = sorted(faces, key=lambda f: f[2] * f[3], reverse=True)[:2]
                 center = sum((x + w / 2) * w * h for x, y, w, h in faces) / sum(w*h for x,y,w,h in faces)
