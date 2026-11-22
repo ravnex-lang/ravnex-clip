@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ALL_FORMATS, BlobSource, BufferTarget, Conversion, Input, Mp4OutputFormat, Output, Quality } from 'mediabunny';
-import { Download, Scissors, Upload, AlertTriangle, CheckCircle2, Loader2 } from 'lucide-react';
+import { Download, Scissors, Upload, AlertTriangle, CheckCircle2, Loader2, Sparkles } from 'lucide-react';
+import { transcribeVideoLocally, suggestClips } from '../lib/ravnexLocalAI';
 
 const presets = {
   '1080p': [1080, 1920],
@@ -19,6 +20,12 @@ export default function RavnexLocalClip() {
   const [resolution, setResolution] = useState('1080p');
   const [fps, setFps] = useState(30);
   const [textOverlay, setTextOverlay] = useState('');
+  const [subtitleChunks, setSubtitleChunks] = useState([]);
+  const [clipSuggestions, setClipSuggestions] = useState([]);
+  const [transcript, setTranscript] = useState('');
+  const [aiStatus, setAiStatus] = useState('');
+  const [autoCaption, setAutoCaption] = useState(true);
+  const [analyzedSeconds, setAnalyzedSeconds] = useState(0);
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState(0);
   const [error, setError] = useState('');
@@ -55,6 +62,11 @@ export default function RavnexLocalClip() {
     resetResult();
     setFile(null);
     setDuration(0);
+    setSubtitleChunks([]);
+    setClipSuggestions([]);
+    setTranscript('');
+    setAiStatus('');
+    setAnalyzedSeconds(0);
     if (inputUrlRef.current) URL.revokeObjectURL(inputUrlRef.current);
     inputUrlRef.current = '';
     setPreview('');
@@ -86,6 +98,35 @@ export default function RavnexLocalClip() {
     && Number(start) >= 0 && Number(end) <= duration + 0.05
     && Number(end) > Number(start), [file, selectedLength, start, end, duration]);
 
+  const analyze = async () => {
+    if (!file || runningRef.current) return;
+    runningRef.current = true;
+    setBusy(true);
+    setError('');
+    setAiStatus('Türkçe konuşma çözümleme hazırlanıyor...');
+    try {
+      const data = await transcribeVideoLocally(file, duration, (message) => setAiStatus(message));
+      setSubtitleChunks(data.chunks);
+      setTranscript(data.text);
+      setAnalyzedSeconds(data.analyzedSeconds);
+      const suggestions = suggestClips(data.chunks, duration, 5, Math.min(60, duration));
+      setClipSuggestions(suggestions);
+      if (suggestions.length) {
+        setStart(suggestions[0].start);
+        setEnd(suggestions[0].end);
+      }
+      setAiStatus(data.chunks.length
+        ? data.chunks.length + ' altyazı bölümü hazır · ' + suggestions.length + ' klip adayı'
+        : 'Konuşma tespit edilemedi.');
+    } catch (e) {
+      setAiStatus('');
+      setError('Türkçe altyazı: ' + (e?.message || String(e)));
+    } finally {
+      setBusy(false);
+      runningRef.current = false;
+    }
+  };
+
   const exportClip = async () => {
     if (runningRef.current || !canExport) return;
     resetResult();
@@ -106,12 +147,13 @@ export default function RavnexLocalClip() {
         target: new BufferTarget(),
       });
       const caption = textOverlay.trim();
+      const timedSubtitles = autoCaption && !caption ? subtitleChunks : [];
       const options = {
         width, height, fit: 'cover', frameRate: Number(fps),
         codec: 'avc', quality: new Quality('high'),
         keyFrameInterval: 2,
       };
-      if (caption) {
+      if (caption || timedSubtitles.length) {
         let canvas;
         let ctx;
         options.process = (sample) => {
@@ -129,7 +171,10 @@ export default function RavnexLocalClip() {
           ctx.lineWidth = Math.max(5, width * 0.009);
           ctx.strokeStyle = 'rgba(0,0,0,0.92)';
           ctx.fillStyle = '#fff';
-          const words = caption.split(/\s+/);
+          const time = Number(start) + Number(sample.timestamp || 0);
+          const timed = timedSubtitles.find(item => time >= item.start && time < item.end);
+          const lineText = caption || timed?.text || '';
+          const words = lineText.split(/\s+/).filter(Boolean);
           const rows = [];
           let row = '';
           for (const word of words) {
@@ -205,6 +250,48 @@ export default function RavnexLocalClip() {
         <input ref={fileInput} type="file" accept="video/*,.mkv,.webm" className="hidden"
           onChange={(e) => selectFile(e.target.files?.[0])} />
 
+        {file && (
+          <div className="rounded-2xl border border-amber-400/30 bg-zinc-900 p-4 sm:p-6 space-y-3">
+            <div className="flex gap-2 items-center text-amber-400 font-bold">
+              <Sparkles size={20}/> AI Türkçe Altyazı + Otomatik Klip
+            </div>
+            <p className="text-xs text-zinc-400">
+              İlk 180 saniyedeki konuşmayı Whisper ile telefonda çözümle, zamanlı altyazı ve klip önerileri hazırla.
+              İlk çalıştırmada dil modeli internetten indirilir; video internete yüklenmez.
+              İşlem hızı telefonuna bağlıdır.
+            </p>
+            <button onClick={analyze} disabled={busy}
+              className="bg-zinc-800 hover:bg-zinc-700 border border-zinc-600 text-white font-bold rounded-xl p-3 w-full disabled:opacity-50 flex justify-center items-center gap-2">
+              {busy ? <Loader2 size={18} className="animate-spin"/> : <Sparkles size={18}/>}
+              {busy ? 'AI çalışıyor...' : 'AI ile Türkçe altyazı + klip öner'}
+            </button>
+            {aiStatus && <p role="status" className="text-sm text-amber-200">{aiStatus}</p>}
+            {!!subtitleChunks.length && (
+              <>
+                <label className="text-sm flex items-center gap-2">
+                  <input type="checkbox" checked={autoCaption} onChange={e => setAutoCaption(e.target.checked)}/>
+                  Zamanlı Türkçe altyazıları videoya işle
+                </label>
+                <p className="text-xs text-zinc-400">Çözümlenen ses: {displayTime(analyzedSeconds)}</p>
+                <div className="max-h-28 overflow-y-auto text-sm text-zinc-300 rounded-lg bg-zinc-950 p-3">
+                  {transcript}
+                </div>
+              </>
+            )}
+            {!!clipSuggestions.length && (
+              <div className="space-y-2">
+                <p className="text-sm text-zinc-300">Klip önerileri (konuşma yoğunluğu / ifadeler)</p>
+                {clipSuggestions.map((item,i)=>(
+                  <button key={i} onClick={()=>{setStart(item.start);setEnd(item.end);resetResult();}}
+                    className="w-full rounded-lg bg-zinc-950 border border-zinc-700 hover:border-amber-400 text-left px-3 py-2 text-sm">
+                    <strong>{i+1}. {displayTime(item.start)} - {displayTime(item.end)}</strong>
+                    <span className="block text-xs text-zinc-400 truncate">{item.text}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
         {preview && (
           <div className="space-y-5 rounded-2xl bg-zinc-900 p-4 sm:p-6 border border-zinc-800">
             <video controls playsInline preload="metadata" src={preview}
@@ -244,7 +331,7 @@ export default function RavnexLocalClip() {
             </label>
             <p className="text-xs text-zinc-400">
               2K/4K ve 90/120 FPS işlemleri cihazına bağlıdır; yapay büyütme görüntüye gerçek ayrıntı katmaz.
-              Bu mod otomatik AI altyazı veya sahne seçimi yapmaz.
+              AI altyazı ve klip önerisi için önce yukarıdaki AI düğmesini çalıştır. Klip önerileri konuşma verisine dayanır; otomatik profesyonel kurgu değildir.
             </p>
             <button onClick={exportClip} disabled={!canExport || busy}
               className="w-full py-4 px-4 rounded-xl bg-amber-400 hover:bg-amber-300 text-black font-bold flex items-center justify-center gap-2 disabled:opacity-50">
