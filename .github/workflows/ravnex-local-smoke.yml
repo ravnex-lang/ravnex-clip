@@ -1,0 +1,19 @@
+name: RAVNEX CLIP smoke (real MP4)
+on:
+  pull_request:
+    paths: ["ravnex_local/**", "tests/test_ravnex_local.py", "docker-compose.ravnex.yml", ".github/workflows/ravnex-local-smoke.yml"]
+  workflow_dispatch:
+jobs:
+  mp4-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: FFmpeg and Turkish glyph fonts
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg fonts-dejavu-core
+      - name: Install API/test dependencies (no model download)
+        run: pip install fastapi uvicorn python-multipart httpx pytest
+      - name: Execute private API and real video tests
+        run: pytest -q tests/test_ravnex_local.py

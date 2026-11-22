@@ -1,0 +1,22 @@
+services:
+  ravnex-clip:
+    build:
+      context: .
+      dockerfile: ravnex_local/Dockerfile
+    ports:
+      # Loopback only. For mobile access, use an HTTPS reverse proxy or a private VPN.
+      - "127.0.0.1:8765:8765"
+    environment:
+      RAVNEX_CLIP_USERNAME: ${RAVNEX_CLIP_USERNAME:-ravnex}
+      RAVNEX_CLIP_PASSWORD: ${RAVNEX_CLIP_PASSWORD:?Set RAVNEX_CLIP_PASSWORD in .env before starting}
+      RAVNEX_DATA_DIR: /data
+      WHISPER_MODEL: ${WHISPER_MODEL:-base}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      RAVNEX_GEMINI_MODEL: ${RAVNEX_GEMINI_MODEL:-gemini-2.5-flash-lite}
+    volumes:
+      - ravnex_data:/data
+      - whisper_cache:/root/.cache/huggingface
+    restart: unless-stopped
+volumes:
+  ravnex_data:
+  whisper_cache:
