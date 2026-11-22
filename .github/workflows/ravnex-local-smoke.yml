@@ -1,7 +1,5 @@
 name: RAVNEX CLIP smoke (real MP4)
 on:
-  push:
-    paths: ["ravnex_local/**", "tests/test_ravnex_local.py", "docker-compose.ravnex.yml", ".github/workflows/ravnex-local-smoke.yml"]
   pull_request:
     paths: ["ravnex_local/**", "tests/test_ravnex_local.py", "docker-compose.ravnex.yml", ".github/workflows/ravnex-local-smoke.yml"]
   workflow_dispatch:
