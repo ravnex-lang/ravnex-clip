@@ -165,7 +165,8 @@ export default function RavnexLocalClip() {
             if (!ctx) throw new Error('Video çizimi bu tarayıcıda desteklenmiyor.');
           }
           ctx.clearRect(0, 0, width, height);
-          sample.draw(ctx, 0, 0);
+          // Preserve a full-frame 9:16 crop when captions are composited.
+          sample.drawWithFit(ctx, { fit: 'cover' });
           ctx.save();
           ctx.textAlign = 'center';
           ctx.textBaseline = 'middle';
