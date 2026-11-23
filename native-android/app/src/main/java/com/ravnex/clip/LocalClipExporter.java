@@ -51,13 +51,15 @@ public final class LocalClipExporter {
         callback = cb;
         cancelled = false;
         finished.clear();
-        try (MediaMetadataRetriever retriever = new MediaMetadataRetriever()) {
+        MediaMetadataRetriever retriever = new MediaMetadataRetriever();
+        try {
             retriever.setDataSource(activity, input);
             String duration = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION);
             if (duration == null) throw new IllegalArgumentException("Video süresi okunamadı");
             totalMs = Long.parseLong(duration);
             if (totalMs < 1000) throw new IllegalArgumentException("Kaynak video çok kısa");
         } catch (Exception e) { cb.failed("Video açılamadı: " + e.getMessage()); return; }
+        finally { retriever.release(); }
         targetMs = Math.max(1000, seconds * 1000);
         count = Math.max(1, Math.min(requestedCount, (int)Math.max(1, totalMs / targetMs)));
         outHeight = "4K".equals(quality) ? 3840 : "2K".equals(quality) ? 2560 : 1920;

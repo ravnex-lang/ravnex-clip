@@ -73,23 +73,14 @@ public class MainActivity extends Activity {
         TextView title = text("CLIP",37,ACCENT,true); root.addView(title);
         root.addView(text("Özel video üretim stüdyosu  •  Telefon + kendi motorun",13,MUTED,false));
         addSpace(root,18);
-        root.addView(label("SUNUCU BAĞLANTISI"));
-        serverInput = field("https://sunucum.example veya http://192.168.1.10:8765",false);
-        serverInput.setSingleLine(true);
-        serverInput.setText(getPreferences(0).getString("endpoint", "")); root.addView(serverInput);
-        keyInput = field("Kişisel API anahtarı",true);
-        keyInput.setText(getPreferences(0).getString("apikey", "")); root.addView(keyInput);
-        Button check = button("Bağlantıyı kaydet ve denetle", false); root.addView(check);
-        check.setOnClickListener(v -> {saveSettings(); io.execute(() -> {
-            try { JSONObject r = new JSONObject(fetch("GET","/health",null,null)); updateStatus(r.optBoolean("ok") ? "Sunucu hazır ✓" : "FFmpeg bulunamadı"); }
-            catch(Exception e) { updateStatus("Bağlantı hatası: " + e.getMessage()); }
-        });});
-        addSpace(root,12);
         root.addView(label("KAYNAK VİDEO"));
         Button browse = button("Galeriden MP4 / video seç", true); root.addView(browse);
         browse.setOnClickListener(v -> {Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
             i.addCategory(Intent.CATEGORY_OPENABLE); i.setType("video/*"); startActivityForResult(i, PICK_VIDEO);});
         selected = text(selectedLabel,13,MUTED,false); root.addView(selected);
+        Button quickLocal = button("TELEFONDA 9:16 KLİP OLUŞTUR",true); root.addView(quickLocal);
+        quickLocal.setOnClickListener(v -> runLocal());
+        root.addView(text("Sunucu gerekmez. Varsayılan: 1080p, 30 sn, 3 klip. AI altyazı ve yüz takibi bu modda yoktur.",12,MUTED,false));
         Button clearVideo=button("Seçimi kaldır / bağlantıya geç",false);root.addView(clearVideo);
         clearVideo.setOnClickListener(v->{selectedVideo=null;selectedLabel="Video seçilmedi";selected.setText(selectedLabel);});
         addSpace(root,10);
@@ -108,12 +99,24 @@ public class MainActivity extends Activity {
         focusInput.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL);
         root.addView(focusInput);
         addSpace(root,16);
-        generate = button("OTOMATİK KLİPLERİ OLUŞTUR",true); root.addView(generate);
-        generate.setOnClickListener(v -> start());
-        Button local = button("TELEFONDA 9:16 KLİP OLUŞTUR (AI DEĞİL)",false); root.addView(local);
-        local.setOnClickListener(v -> runLocal());
+        root.addView(text("Telefon modu, kaynak videonun kare hızını korur; üstteki FPS ayarı yalnızca AI sunucu moduna uygulanır.",12,MUTED,false));
+        addSpace(root,18);
+        root.addView(label("AI SUNUCUSU · İSTEĞE BAĞLI"));
+        serverInput = field("https://sunucum.example veya http://192.168.1.10:8765",false);
+        serverInput.setSingleLine(true);
+        serverInput.setText(getPreferences(0).getString("endpoint", "")); root.addView(serverInput);
+        keyInput = field("Kişisel API anahtarı",true);
+        keyInput.setText(getPreferences(0).getString("apikey", "")); root.addView(keyInput);
+        Button check = button("Bağlantıyı kaydet ve denetle", false); root.addView(check);
+        check.setOnClickListener(v -> {saveSettings(); io.execute(() -> {
+            try { JSONObject r = new JSONObject(fetch("GET","/health",null,null)); updateStatus(r.optBoolean("ok") ? "Sunucu hazır ✓" : "FFmpeg bulunamadı"); }
+            catch(Exception e) { updateStatus("Bağlantı hatası: " + e.getMessage()); }
+        });});
         addSpace(root,12);
-        status = text("Sunucu adresini girin ve bir video seçin.",14,FG,false); root.addView(status);
+        generate = button("AI KLİPLERİ OLUŞTUR (SUNUCU)",false); root.addView(generate);
+        generate.setOnClickListener(v -> start());
+        addSpace(root,12);
+        status = text("Video seçin; telefonda klip üretimi sunucusuz çalışır.",14,FG,false); root.addView(status);
         Button resume = button("SON İŞLEMİ YENİDEN KONTROL ET", false); root.addView(resume);
         resume.setOnClickListener(v -> {
             String last = getPreferences(0).getString("lastJobId", "");
