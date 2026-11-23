@@ -11,7 +11,25 @@ test "$(git -C "$cache/whisper.cpp" rev-parse HEAD)" = "$whisper_revision"
 
 download() {
     local url="$1" file="$2"
-    curl --fail --silent --show-error --location --retry 3 --proto '=https' --proto-redir '=https' "$url" -o "$file"
+    rm -f "$file"
+    curl --fail --silent --show-error --location --retry 3 --retry-all-errors \
+         --connect-timeout 20 --max-time 900 --proto '=https' --proto-redir '=https' "$url" -o "$file"
+}
+
+# Fetch weights from the publisher first; if the Hugging Face CDN returns 403,
+# try a public HTTPS mirror. Checksums always come from the OFFICIAL Hub API,
+# and are verified before any mirrored bytes are packaged into the Android APK.
+download_model() {
+    local repo="$1" revision="$2" path="$3" dest="$4"
+    local primary="https://huggingface.co/$repo/resolve/$revision/$path"
+    if download "$primary" "$dest"; then return 0; fi
+    local mirror="${RAVNEX_HF_MIRROR:-https://hf-mirror.com}"
+    if [[ ! "$mirror" =~ ^https://[a-zA-Z0-9.-]+$ ]] || [[ "$mirror" == "https://huggingface.co" ]]; then
+        echo "Model indirilemedi; geçerli bir HTTPS model yansısı belirlenmedi: $repo/$path" >&2
+        return 1
+    fi
+    echo "Resmî model CDN'i erişilemedi; SHA doğrulamalı alternatif kaynak deneniyor: $repo/$path" >&2
+    download "$mirror/$repo/resolve/$revision/$path" "$dest"
 }
 
 # The Hub API provides the LFS SHA-256 and Git blob ID for a single resolved revision.
@@ -36,7 +54,7 @@ hub_files() {
             fi
         }
         if [[ ! -f "$cache/assets/$name" ]] || ! valid "$cache/assets/$name"; then
-            download "https://huggingface.co/$repo/resolve/$revision/$path" "$cache/assets/$name.part"
+            download_model "$repo" "$revision" "$path" "$cache/assets/$name.part"
             valid "$cache/assets/$name.part"
             mv "$cache/assets/$name.part" "$cache/assets/$name"
         fi
