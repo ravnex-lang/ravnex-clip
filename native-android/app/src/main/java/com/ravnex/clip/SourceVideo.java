@@ -68,7 +68,13 @@ record SourceVideo(int width, int height, long durationMs, double fps, boolean a
         return value == null ? 0 : Integer.parseInt(value);
     }
 
+    int portraitHeight() {
+        long pixels = Math.min(height, width * 16L / 9);
+        return (int)(Math.min(3840, pixels) / 32 * 32);
+    }
+
     String unsupported(Profile profile) {
+        if (profile.height() <= 0) return "Kaynak 9:16 üretim için çok küçük.";
         if (width < profile.width() || height < profile.height()) {
             return "Kaynak 9:16 kadrajda " + profile.width() + "×" + profile.height() + " piksel sağlamıyor.";
         }

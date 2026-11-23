@@ -48,7 +48,7 @@ import java.util.zip.ZipOutputStream;
 public final class StudioActivity extends Activity {
     private static final int PICK = 10, SAVE = 11;
     private static final int BG = 0xff10151e, PANEL = 0xff1b2330, TEXT = 0xffedf0f5, ACCENT = 0xff97eaca;
-    private static final int[] HEIGHTS = {1920, 2560, 3840};
+    private static final int[] HEIGHTS = {1920, 2560, 3840, 0};
     private static final int[] FPS = {24, 30, 45, 60, 90, 120};
     private static final int[] LENGTHS = {10, 15, 30, 45, 60, 90, 120, 180, 240, 300, 600};
     private static final int[] COUNTS = {1, 2, 3, 4, 5, 6, 8, 10, 12};
@@ -115,7 +115,7 @@ public final class StudioActivity extends Activity {
         }));
 
         LinearLayout options = section(root, "Klip ayarları");
-        quality = option(options, "Çözünürlük", new String[] {"1080p · 1080×1920", "2K · 1440×2560", "4K · 2160×3840"}, 0);
+        quality = option(options, "Çözünürlük", new String[] {"1080p · 1080×1920", "2K · 1440×2560", "4K · 2160×3840", "Kaynak boyutu"}, 0);
         fps = option(options, "Kare hızı", numbers(FPS), 1);
         length = option(options, "En uzun klip (saniye)", numbers(LENGTHS), 2);
         count = option(options, "En fazla klip", numbers(COUNTS), 2);
@@ -168,10 +168,12 @@ public final class StudioActivity extends Activity {
             sourceInfo.setText(String.format(Locale.forLanguageTag("tr"), "%s\n%d×%d · %.1f FPS · %.1f sn",
                     project.name, data.width(), data.height(), data.fps(), data.durationMs() / 1000d));
             if (settings && project.profile != null) {
+                quality.setSelection(HEIGHTS.length - 1);
                 set(quality, HEIGHTS, project.profile.height());
                 set(fps, FPS, project.profile.fps());
-            } else if (changed && data.fps() < 29.5) {
-                fps.setSelection(0);
+            } else if (changed) {
+                if (data.fps() < 29.5) fps.setSelection(0);
+                quality.setSelection(data.portraitHeight() < 1920 ? HEIGHTS.length - 1 : 0);
             }
             renderList();
         } catch (Exception error) {
@@ -197,6 +199,7 @@ public final class StudioActivity extends Activity {
         configure.apply(intent);
         try {
             starting = true;
+            ClipService.message = "";
             status.setText("İşlem başlatılıyor…");
             updateControls();
             startForegroundService(intent);
@@ -485,7 +488,9 @@ public final class StudioActivity extends Activity {
     }); }
     private void report(String value) { runOnUiThread(() -> status.setText(value)); }
     private SourceVideo.Profile profile() {
-        return new SourceVideo.Profile(HEIGHTS[quality.getSelectedItemPosition()], FPS[fps.getSelectedItemPosition()]);
+        int height = HEIGHTS[quality.getSelectedItemPosition()];
+        if (height == 0 && project != null) height = project.source.portraitHeight();
+        return new SourceVideo.Profile(height, FPS[fps.getSelectedItemPosition()]);
     }
     private void addProfile(Intent intent) { intent.putExtra("height", profile().height()).putExtra("fps", profile().fps()); }
     private static double decimal(EditText input) { return Double.parseDouble(input.getText().toString().trim().replace(',', '.')); }

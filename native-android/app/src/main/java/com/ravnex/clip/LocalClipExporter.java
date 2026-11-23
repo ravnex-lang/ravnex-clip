@@ -2,14 +2,18 @@ package com.ravnex.clip;
 
 import android.app.Activity;
 import android.media.MediaMetadataRetriever;
+import android.media.metrics.LogSessionId;
 import android.net.Uri;
 import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
+import androidx.media3.common.Format;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.MimeTypes;
 import androidx.media3.effect.Presentation;
+import androidx.media3.transformer.Codec;
 import androidx.media3.transformer.Composition;
+import androidx.media3.transformer.DefaultEncoderFactory;
 import androidx.media3.transformer.EditedMediaItem;
 import androidx.media3.transformer.Effects;
 import androidx.media3.transformer.ExportException;
@@ -148,14 +152,13 @@ public final class LocalClipExporter {
                         .setClippingConfiguration(new MediaItem.ClippingConfiguration.Builder()
                                 .setStartPositionMs(clip.startMs).setEndPositionMs(clip.endMs).build())
                         .build();
-                EditedMediaItem edited = new EditedMediaItem.Builder(item).setFrameRate(profile.fps())
+                EditedMediaItem edited = new EditedMediaItem.Builder(item)
                         .setEffects(new Effects(Collections.emptyList(),
                                 PortraitEffects.forClip(project.source, profile, clip))).build();
                 Transformer transformer = new Transformer.Builder(context)
                         .setVideoMimeType(MimeTypes.VIDEO_H264).setAudioMimeType(MimeTypes.AUDIO_AAC)
                         .setEnsureFileStartsOnVideoFrameEnabled(true)
-                        .setEncoderFactory(new androidx.media3.transformer.DefaultEncoderFactory.Builder(context)
-                                .setEnableFallback(false).build())
+                        .setEncoderFactory(profileEncoder(context, profile))
                         .addListener(new Transformer.Listener() {
                             @Override public void onCompleted(Composition composition, ExportResult result) {
                                 finished.countDown();
@@ -201,6 +204,18 @@ public final class LocalClipExporter {
         } finally {
             temporary.delete();
         }
+    }
+
+    private static Codec.EncoderFactory profileEncoder(android.content.Context context, SourceVideo.Profile profile) {
+        DefaultEncoderFactory delegate = new DefaultEncoderFactory.Builder(context).setEnableFallback(false).build();
+        return new Codec.EncoderFactory() {
+            @Override public Codec createForAudioEncoding(Format format, LogSessionId session) throws ExportException {
+                return delegate.createForAudioEncoding(format, session);
+            }
+            @Override public Codec createForVideoEncoding(Format format, LogSessionId session) throws ExportException {
+                return delegate.createForVideoEncoding(format.buildUpon().setFrameRate(profile.fps()).build(), session);
+            }
+        };
     }
 
     private static void validate(android.content.Context context, File file, SourceVideo.Profile profile, long duration)

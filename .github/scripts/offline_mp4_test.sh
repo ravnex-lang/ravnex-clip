@@ -11,8 +11,7 @@ trap collect_log EXIT
 adb shell wm dismiss-keyguard
 adb install -r native-android/app/build/outputs/apk/debug/app-debug.apk
 adb install -r native-android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
-adb push /tmp/ravnex-source.mp4 /sdcard/Download/ravnex-source.mp4
-adb shell am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file:///sdcard/Download/ravnex-source.mp4
+adb push /tmp/ravnex-source.mp4 /data/local/tmp/ravnex-source.mp4
 adb shell am instrument -w -r -e class com.ravnex.clip.StudioFlowTest#galleryProductionAndOutputControls \
     "$package.test/androidx.test.runner.AndroidJUnitRunner" | tee "$evidence/gallery.txt"
 grep -Fq 'OK (1 test)' "$evidence/gallery.txt"

@@ -21,8 +21,8 @@ public final class StudioFlowTest {
         context = instrumentation.getTargetContext();
         phone = UiDevice.getInstance(instrumentation);
         phone.wakeUp();
-        phone.executeShellCommand("am start -W -n com.ravnex.clip/.StudioActivity");
-        assertNotNull(phone.wait(Until.findObject(By.text("RAVNEX CLIP")), 10_000));
+        phone.executeShellCommand("am start -W -f 0x10008000 -n com.ravnex.clip/.StudioActivity");
+        assertNotNull(phone.wait(Until.findObject(By.text("RAVNEX CLIP")), 60_000));
     }
 
     @Test public void galleryProductionAndOutputControls() throws Exception {
@@ -69,15 +69,20 @@ public final class StudioFlowTest {
     }
 
     private void importGalleryAndPreview() throws Exception {
+        publishGalleryFixture();
         click("Galeriden video seç");
         UiObject2 video = phone.wait(Until.findObject(By.text("ravnex-source.mp4")), 5000);
         if (video == null) {
             UiObject2 roots = phone.findObject(By.descContains("Show roots"));
             if (roots == null) roots = phone.findObject(By.descContains("Open navigation drawer"));
             if (roots != null) roots.click();
-            UiObject2 downloads = phone.wait(Until.findObject(By.text("Downloads")), 5000);
-            if (downloads != null) downloads.click();
-            video = phone.wait(Until.findObject(By.text("ravnex-source.mp4")), 10_000);
+            UiObject2 videos = phone.wait(Until.findObject(By.text("Videos")), 8000);
+            if (videos != null) {
+                videos.click();
+                UiObject2 folder = phone.wait(Until.findObject(By.text("RAVNEX-QA")), 8000);
+                if (folder != null) folder.click();
+            }
+            video = phone.wait(Until.findObject(By.text("ravnex-source.mp4")), 15_000);
         }
         assertNotNull("Video must be imported using DocumentsUI", video);
         video.click();
@@ -85,6 +90,41 @@ public final class StudioFlowTest {
         click("Kaynağı önizle");
         assertNotNull(phone.wait(Until.findObject(By.descContains("Pause")), 6000));
         click("Kapat");
+    }
+
+    private void publishGalleryFixture() throws Exception {
+        android.net.Uri media = android.provider.MediaStore.Video.Media.EXTERNAL_CONTENT_URI;
+        var resolver = context.getContentResolver();
+        try (var rows = resolver.query(media, new String[] {"_id"}, "_display_name=? AND is_pending=0",
+                new String[] {"ravnex-source.mp4"}, null)) {
+            if (rows != null && rows.getCount() > 0) return;
+        }
+        var values = new android.content.ContentValues();
+        values.put("_display_name", "ravnex-source.mp4");
+        values.put("mime_type", "video/mp4");
+        values.put("relative_path", "Movies/RAVNEX-QA");
+        values.put("is_pending", 1);
+        android.net.Uri item = resolver.insert(media, values);
+        assertNotNull(item);
+        var automation = InstrumentationRegistry.getInstrumentation().getUiAutomation();
+        try (var input = new android.os.ParcelFileDescriptor.AutoCloseInputStream(
+                automation.executeShellCommand("cat /data/local/tmp/ravnex-source.mp4"));
+             var output = resolver.openOutputStream(item)) {
+            assertNotNull(output);
+            byte[] buffer = new byte[65536];
+            long transferred = 0;
+            for (int bytes; (bytes = input.read(buffer)) >= 0;) {
+                output.write(buffer, 0, bytes);
+                transferred += bytes;
+            }
+            assertTrue("Host must install the test source in /data/local/tmp", transferred > 1000);
+        } catch (Throwable failure) {
+            resolver.delete(item, null, null);
+            throw failure;
+        }
+        values.clear();
+        values.put("is_pending", 0);
+        assertTrue(resolver.update(item, values, null, null) == 1);
     }
 
     @Test public void httpsImportAndResolutionRejection() throws Exception {

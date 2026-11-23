@@ -17,8 +17,9 @@ Proje ve uygulama verileriniz için eski kurulumu koruyun.
    bağlantısı seçin. YouTube sayfası gibi bağlantılar telefon modunda açılmaz.
 2. Süre, klip sayısı, çözünürlük ve FPS seçin. Kaynak 9:16 kadrajda istenen
    piksel sayısına ve kare hızına yetmelidir. Örneğin 1920×1080 yatay kayıt,
-   kırpıldıktan sonra 1080×1920 yerel piksel sağlayamaz. Boyut desteği ayrıca
-   telefonun H.264 kodlayıcısına bağlıdır.
+   kırpıldıktan sonra 1080×1920 yerel piksel sağlayamaz. Bu tür kaynaklar için
+   **Kaynak boyutu** seçeneği, ölçek büyütmeden 9:16 çıktı boyutu hesaplar.
+   Boyut desteği ayrıca telefonun H.264 kodlayıcısına bağlıdır.
 3. **Telefonda otomatik klip üret** ile konuşma analizi, farklı kliplerin
    seçimi, hareketli kadraj ve gömülü altyazı çalışır. Yeterli farklı bölüm
    bulunmadığında sonuç adedi düşer.
