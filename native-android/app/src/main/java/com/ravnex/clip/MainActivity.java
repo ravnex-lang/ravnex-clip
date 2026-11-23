@@ -26,6 +26,12 @@ import android.widget.TextView;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -46,6 +52,9 @@ public class MainActivity extends Activity {
     private Uri selectedVideo;
     private String selectedLabel = "Video seçilmedi", activeJobId;
     private String pendingDownload, pendingMime;
+    private File pendingLocalFile;
+    private LocalClipExporter localExporter;
+    private final ArrayList<File> localClips = new ArrayList<>();
     private EditText serverInput, keyInput, urlInput, focusInput;
     private Spinner resolution, fps, duration, count, caption, captionPosition;
     private TextView status, selected, warning;
@@ -101,6 +110,8 @@ public class MainActivity extends Activity {
         addSpace(root,16);
         generate = button("OTOMATİK KLİPLERİ OLUŞTUR",true); root.addView(generate);
         generate.setOnClickListener(v -> start());
+        Button local = button("TELEFONDA 9:16 KLİP OLUŞTUR (AI DEĞİL)",false); root.addView(local);
+        local.setOnClickListener(v -> runLocal());
         addSpace(root,12);
         status = text("Sunucu adresini girin ve bir video seçin.",14,FG,false); root.addView(status);
         Button resume = button("SON İŞLEMİ YENİDEN KONTROL ET", false); root.addView(resume);
@@ -120,8 +131,19 @@ public class MainActivity extends Activity {
         addSpace(root,16);
         root.addView(label("ÜRETİLEN KLİPLER"));
         clips = new LinearLayout(this); clips.setOrientation(LinearLayout.VERTICAL); root.addView(clips);
-        root.addView(text("İşleme bilgisayar/sunucuda çalışır. Telefon tek başına Whisper veya FFmpeg çalıştırmaz. 4K ve 120 FPS kaynak kalitesinin ötesinde ayrıntı üretmez.",12,MUTED,false));
+        root.addView(text("Telefon modu: internet ve sunucu olmadan 9:16 MP4 klip. Akıllı sahne seçimi, yüz takibi ve otomatik altyazı için özel sunucu modu gerekir. Cihazın desteklemediği 2K/4K kodlama başarısız olabilir.",12,MUTED,false));
         setContentView(scroll);
+        localExporter = new LocalClipExporter(this);
+        if (getIntent().getBooleanExtra("ravnex_local_smoke", false)
+                && (getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0) {
+            File fixture = new File(getExternalFilesDir(android.os.Environment.DIRECTORY_MOVIES), "ravnex-fixture.mp4");
+            if (fixture.isFile()) {
+                selectedVideo = Uri.fromFile(fixture);
+                selectedLabel = fixture.getName();
+                selected.setText(selectedLabel);
+                main.postDelayed(() -> runLocal(), 500);
+            }
+        }
     }
 
     private int dp(int v){return (int)(getResources().getDisplayMetrics().density*v+.5f);}
@@ -176,16 +198,92 @@ public class MainActivity extends Activity {
                 selectedLabel += "\n"+(Long.parseLong(ms)/1000)+" sn · "+w+"×"+h;
                 m.release();}catch(Exception ignored){}
             selected.setText(selectedLabel);
-        }else if(requestCode==SAVE_MEDIA){Uri target=data.getData();if(target!=null && pendingDownload!=null){
-            String path=pendingDownload;io.execute(()->{updateStatus("Dosya indiriliyor...");
-                try{HttpURLConnection c=open("GET",path,null);
-                    if(c.getResponseCode()!=200)throw new IOException("HTTP "+c.getResponseCode());
-                    try(InputStream in=c.getInputStream();OutputStream out=getContentResolver().openOutputStream(target)){
-                        if(out==null)throw new IOException("Dosya kaydedilemiyor");byte[] chunk=new byte[65536];int n;
-                        while((n=in.read(chunk))!=-1)out.write(chunk,0,n);
-                    }finally{c.disconnect();}updateStatus("Dosya telefona kaydedildi ✓");
-                }catch(Exception e){updateStatus("İndirme hatası: "+e.getMessage());}
-            });}}
+            try { getContentResolver().takePersistableUriPermission(selectedVideo, Intent.FLAG_GRANT_READ_URI_PERMISSION); }
+            catch (SecurityException ignored) {}
+        }else if(requestCode==SAVE_MEDIA){
+            Uri target=data.getData();
+            if(target==null) return;
+            if(pendingLocalFile != null){
+                File source = pendingLocalFile;
+                pendingLocalFile = null;
+                io.execute(()->{ updateStatus("Dosya kaydediliyor...");
+                    try(InputStream in=new FileInputStream(source);
+                        OutputStream out=getContentResolver().openOutputStream(target)){
+                        if(out==null) throw new IOException("Hedef dosya açılamadı");
+                        byte[] buffer=new byte[65536]; int n;
+                        while((n=in.read(buffer))!=-1) out.write(buffer,0,n);
+                        updateStatus("MP4/ZIP kaydedildi ✓");
+                    }catch(Exception e){updateStatus("Kaydetme hatası: "+e.getMessage());}
+                });
+            }else if(pendingDownload!=null){
+                String path=pendingDownload;
+                io.execute(()->{updateStatus("Dosya indiriliyor...");
+                    try{HttpURLConnection c=open("GET",path,null);
+                        if(c.getResponseCode()!=200)throw new IOException("HTTP "+c.getResponseCode());
+                        try(InputStream in=c.getInputStream();OutputStream out=getContentResolver().openOutputStream(target)){
+                            if(out==null)throw new IOException("Dosya kaydedilemiyor");byte[] chunk=new byte[65536];int n;
+                            while((n=in.read(chunk))!=-1)out.write(chunk,0,n);
+                        }finally{c.disconnect();}updateStatus("Dosya telefona kaydedildi ✓");
+                    }catch(Exception e){updateStatus("İndirme hatası: "+e.getMessage());}
+                });
+            }
+        }
+    }
+
+    private void runLocal(){
+        if(busy){updateStatus("Önce devam eden işlemi tamamlayın");return;}
+        if(selectedVideo == null){updateStatus("Önce galeriden bir video seçin");return;}
+        if(localExporter == null){updateStatus("Yerel motor yüklenmedi");return;}
+        int seconds=Integer.parseInt(duration.getSelectedItem().toString());
+        int requested=Integer.parseInt(count.getSelectedItem().toString());
+        String quality=resolution.getSelectedItem().toString();
+        busy=true;generate.setEnabled(false);clips.removeAllViews();
+        warning.setText("Yerel mod sahne veya konuşma analizi yapmaz; videodan zamana göre parçalar seçer. Türkçe altyazı eklemez.");
+        localExporter.start(selectedVideo, seconds, requested, quality, new LocalClipExporter.Callback(){
+            @Override public void progress(String message){updateStatus(message);}
+            @Override public void failed(String message){
+                busy=false;updateStatus("Yerel işlem hatası: "+message);
+                main.post(()->generate.setEnabled(true));
+            }
+            @Override public void completed(List<File> files){
+                busy=false;localClips.clear();localClips.addAll(files);
+                main.post(()->{
+                    generate.setEnabled(true);
+                    clips.removeAllViews();
+                    updateStatus(files.size()+" yerel MP4 klip oluşturuldu ✓");
+                    for(int i=0;i<files.size();i++){
+                        File video=files.get(i);
+                        clips.addView(text("Yerel Klip "+(i+1)+"  •  "+(video.length()/1024/1024)+" MB",14,FG,true));
+                        Button save=button("KLİP "+(i+1)+" MP4 KAYDET",false);clips.addView(save);
+                        save.setOnClickListener(v->saveLocal(video,"video/mp4"));
+                    }
+                    Button all=button("TÜM YEREL KLİPLERİ ZIP KAYDET",true);clips.addView(all);
+                    all.setOnClickListener(v->io.execute(()->{
+                        try{
+                            File zip=new File(getCacheDir(),"ravnex-local-clips.zip");
+                            try(ZipOutputStream out=new ZipOutputStream(new java.io.FileOutputStream(zip))){
+                                byte[] chunk=new byte[65536];
+                                for(File input:files){
+                                    out.putNextEntry(new ZipEntry(input.getName()));
+                                    try(InputStream in=new FileInputStream(input)){int n;while((n=in.read(chunk))!=-1)out.write(chunk,0,n);}
+                                    out.closeEntry();
+                                }
+                            }
+                            main.post(()->saveLocal(zip,"application/zip"));
+                        }catch(Exception e){updateStatus("ZIP hatası: "+e.getMessage());}
+                    }));
+                });
+            }
+        });
+    }
+    private void saveLocal(File file,String mime){
+        pendingDownload=null;
+        pendingLocalFile=file;
+        Intent intent=new Intent(Intent.ACTION_CREATE_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType(mime);
+        intent.putExtra(Intent.EXTRA_TITLE,file.getName());
+        startActivityForResult(intent,SAVE_MEDIA);
     }
 
     private void start(){if(busy)return;
@@ -294,5 +392,8 @@ public class MainActivity extends Activity {
     private void saveRequest(String path,String mime,String filename){pendingDownload=path;pendingMime=mime;
         Intent i=new Intent(Intent.ACTION_CREATE_DOCUMENT);i.addCategory(Intent.CATEGORY_OPENABLE);
         i.setType(mime);i.putExtra(Intent.EXTRA_TITLE,filename);startActivityForResult(i,SAVE_MEDIA);}
-    @Override protected void onDestroy(){io.shutdownNow();super.onDestroy();}
+    @Override protected void onDestroy(){
+        if(localExporter != null && busy) localExporter.cancel();
+        io.shutdownNow(); super.onDestroy();
+    }
 }
