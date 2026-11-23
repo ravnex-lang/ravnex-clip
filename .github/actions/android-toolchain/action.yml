@@ -12,11 +12,13 @@ runs:
         gradle-version: '8.11.1'
     - shell: bash
       run: |
-        sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+        sdkmanager="$(command -v sdkmanager || true)"
+        if [[ -z "$sdkmanager" ]]; then sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"; fi
         "$sdkmanager" --install 'platforms;android-36' 'build-tools;35.0.0' 'ndk;27.3.13750724' 'cmake;3.22.1'
     - uses: actions/cache@v4
       with:
         path: native-android/.offline
-        key: android-offline-${{ hashFiles('native-android/prepare-offline.sh') }}
+        key: android-offline-v2-${{ hashFiles('native-android/prepare-offline.sh') }}
+        restore-keys: android-offline-v2-
     - shell: bash
       run: bash native-android/prepare-offline.sh

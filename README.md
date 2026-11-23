@@ -9,6 +9,7 @@ sırasında indirilecek bir model gerektirmez.
 
 GitHub Actions'ta **RAVNEX CLIP Native Android APK** koşusunun
 `RAVNEX-CLIP-Native-Android-APK` artefaktını indirip `app-debug.apk` dosyasını açın.
+İş akışı, aynı APK ile Android dışa aktarma testleri geçince paketi yayımlar.
 Bu özel APK'yı indirmek için depo erişimi gerekir. GitHub Actions debug imzası
 önceki APK ile eşleşmiyorsa Android, uygulama üzerine kuruluma izin vermeyebilir.
 Proje ve uygulama verileriniz için eski kurulumu koruyun.
@@ -37,7 +38,10 @@ test raporundan kontrol edilmelidir.
 Android SDK 36, Build Tools 35.0.0, NDK 27.3.13750724, CMake 3.22.1,
 JDK 17 ve Gradle 8.11.1 kullanılır. Model boyutları nedeniyle ilk derleme
 birkaç yüz MB indirir. `prepare-offline.sh` model dosyalarını ve sürüm
-bilgilerini hazırlar. APK ile model manifesti birlikte saklanır.
+bilgilerini hazırlar. Resmî sürüm bilgileri ve hash'ler derleme önbelleğinde
+saklanır. Önbellekteki dosyalar doğrulamadan geçerse derleme tekrar ağ
+isteği yapmadan devam eder. APK'nın içindeki model baytları ve dosya
+imzası da yüklemeden önce doğrulanır.
 
 ```sh
 cd native-android

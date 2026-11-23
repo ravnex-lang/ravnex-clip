@@ -43,11 +43,36 @@ dependencies {
 if (providers.gradleProperty('requireOfflineAssets').isPresent()) {
     def verifyOfflineAssets = tasks.register('verifyOfflineAssets') {
         doLast {
-            ['whisper-small-q5_1.bin', 'e5-small-int8.onnx', 'e5-tokenizer.json',
-             'face-landmarker.task', 'model-versions.txt'].each { name ->
-                def model = rootProject.file(".offline/assets/${name}")
-                if (!model.isFile() || model.length() == 0) {
-                    throw new GradleException("Missing offline asset: ${name}. Run prepare-offline.sh.")
+            def assets = rootProject.file('.offline/assets')
+            def names = ['whisper-small-q5_1.bin', 'e5-small-int8.onnx', 'e5-tokenizer.json', 'face-landmarker.task']
+            def provenance = new File(assets, 'model-versions.txt')
+            def manifest = new File(assets, 'model-checksums.txt')
+            if (!provenance.isFile() || provenance.length() == 0 || !manifest.isFile()) {
+                throw new GradleException('Missing verified offline asset manifests. Run prepare-offline.sh.')
+            }
+            def checksums = [:]
+            manifest.eachLine { line ->
+                def fields = line.split('  ', 2)
+                if (fields.length != 2 || !(fields[0] ==~ /[0-9a-f]{64}/)
+                        || !names.contains(fields[1]) || checksums.put(fields[1], fields[0]) != null) {
+                    throw new GradleException('Invalid offline asset checksum manifest. Run prepare-offline.sh.')
+                }
+            }
+            names.each { name ->
+                def file = new File(assets, name)
+                if (!file.isFile() || file.length() == 0 || !checksums.containsKey(name)) {
+                    throw new GradleException("Missing verified offline asset: ${name}. Run prepare-offline.sh.")
+                }
+                def digest = java.security.MessageDigest.getInstance('SHA-256')
+                file.withInputStream { input ->
+                    byte[] buffer = new byte[65536]
+                    for (int count = input.read(buffer); count != -1; count = input.read(buffer)) {
+                        digest.update(buffer, 0, count)
+                    }
+                }
+                def actual = java.util.HexFormat.of().formatHex(digest.digest())
+                if (actual != checksums[name]) {
+                    throw new GradleException("Offline asset checksum mismatch: ${name}. Run prepare-offline.sh.")
                 }
             }
         }

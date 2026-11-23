@@ -1,21 +1,22 @@
 name: RAVNEX CLIP Android Offline MP4 Test
 on:
   workflow_dispatch:
-  push:
-    branches: [main, ravnex/android-offline-ship]
-    paths:
-      - 'native-android/**'
-      - '.github/actions/android-toolchain/**'
-      - '.github/scripts/**'
-      - '.github/workflows/android-local-video.yml'
+  workflow_call:
+    inputs:
+      publish_apk:
+        description: Publish the tested APK to the private Actions run
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
   mp4:
     runs-on: ubuntu-latest
-    timeout-minutes: 50
+    timeout-minutes: 55
     steps:
       - uses: actions/checkout@v4
+      - name: Test model transport and integrity checks
+        run: python .github/scripts/test_offline_model_prep.py
       - uses: ./.github/actions/android-toolchain
       - name: Enable KVM access
         run: |
@@ -27,9 +28,21 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq ffmpeg
           python .github/scripts/android_speech_fixture.py
-      - name: Build app and Android UI tests
+      - name: Build and unit-test the APK and its Android UI tests
         working-directory: native-android
-        run: gradle :app:assembleDebug :app:assembleDebugAndroidTest -PrequireOfflineAssets --no-daemon
+        run: gradle :app:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest -PrequireOfflineAssets --no-daemon
+      - name: Verify the APK signature and packaged model bytes
+        working-directory: native-android
+        run: |
+          apk=app/build/outputs/apk/debug/app-debug.apk
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs "$apk"
+          "$ANDROID_HOME/build-tools/35.0.0/zipalign" -c -P 16 4 "$apk"
+          while read -r expected name; do
+            actual="$(unzip -p "$apk" "assets/$name" | sha256sum | cut -d ' ' -f1)"
+            test "$actual" = "$expected" || { echo "APK asset checksum mismatch: $name" >&2; exit 1; }
+          done < .offline/assets/model-checksums.txt
+          sha256sum "$apk" | sed 's@  .*/@  @' > "$apk.sha256"
+          cp .offline/assets/model-versions.txt "$(dirname "$apk")"
       - name: Run gallery-to-MP4 and HTTPS import on Android
         uses: reactivecircus/android-emulator-runner@v2
         with:
@@ -51,3 +64,14 @@ jobs:
             /tmp/ravnex-android-evidence/*.txt
           if-no-files-found: warn
           retention-days: 14
+      - name: Upload the verified installable APK
+        if: ${{ success() && inputs.publish_apk }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: RAVNEX-CLIP-Native-Android-APK
+          path: |
+            native-android/app/build/outputs/apk/debug/app-debug.apk
+            native-android/app/build/outputs/apk/debug/app-debug.apk.sha256
+            native-android/app/build/outputs/apk/debug/model-versions.txt
+          if-no-files-found: error
+          retention-days: 30

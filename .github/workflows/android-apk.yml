@@ -6,39 +6,16 @@ on:
     paths:
       - 'native-android/**'
       - '.github/actions/android-toolchain/**'
+      - '.github/scripts/**'
       - '.github/workflows/android-apk.yml'
-  pull_request:
-    branches: [main]
-    paths:
-      - 'native-android/**'
-      - '.github/actions/android-toolchain/**'
-      - '.github/workflows/android-apk.yml'
+      - '.github/workflows/android-local-video.yml'
 permissions:
   contents: read
+concurrency:
+  group: android-apk-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
-  apk:
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@v4
-      - uses: ./.github/actions/android-toolchain
-      - name: Build and test Android APK with verified offline models
-        working-directory: native-android
-        run: gradle :app:testDebugUnitTest :app:assembleDebug -PrequireOfflineAssets --no-daemon --stacktrace
-      - name: Verify signature and record hashes
-        run: |
-          cd native-android/app/build/outputs/apk/debug
-          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs app-debug.apk
-          "$ANDROID_HOME/build-tools/35.0.0/zipalign" -c -P 16 4 app-debug.apk
-          sha256sum app-debug.apk > app-debug.apk.sha256
-          cp ../../../../../.offline/assets/model-versions.txt .
-      - name: Upload private installable APK
-        uses: actions/upload-artifact@v4
-        with:
-          name: RAVNEX-CLIP-Native-Android-APK
-          path: |
-            native-android/app/build/outputs/apk/debug/app-debug.apk
-            native-android/app/build/outputs/apk/debug/app-debug.apk.sha256
-            native-android/app/build/outputs/apk/debug/model-versions.txt
-          if-no-files-found: error
-          retention-days: 30
+  verified-apk:
+    uses: ./.github/workflows/android-local-video.yml
+    with:
+      publish_apk: true
