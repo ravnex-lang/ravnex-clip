@@ -48,30 +48,7 @@ jobs:
           ram-size: 3072M
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
-          script: |
-            adb install -r native-android/app/build/outputs/apk/debug/app-debug.apk
-            adb shell mkdir -p /sdcard/Android/data/com.ravnex.clip/files/Movies
-            adb push /tmp/ravnex-fixture.mp4 /sdcard/Android/data/com.ravnex.clip/files/Movies/ravnex-fixture.mp4
-            adb shell am force-stop com.ravnex.clip || true
-            adb shell am start -W -n com.ravnex.clip/.MainActivity --ez ravnex_local_smoke true
-            success=0
-            for i in $(seq 1 90); do
-              remote=$(adb shell find /sdcard/Android/data/com.ravnex.clip/files/Movies/RAVNEX_CLIP -name '*.mp4' -size +100k 2>/dev/null | tr -d '\r' | head -1)
-              if [ -n "$remote" ]; then
-                adb pull "$remote" /tmp/ravnex-android-output.mp4
-                success=1
-                break
-              fi
-              sleep 4
-            done
-            adb exec-out screencap -p > /tmp/ravnex-local-emulator.png
-            adb logcat -d -s AndroidRuntime:E > /tmp/ravnex-local-logcat.txt
-            if grep -q 'FATAL EXCEPTION' /tmp/ravnex-local-logcat.txt; then tail -100 /tmp/ravnex-local-logcat.txt; exit 1; fi
-            test "$success" = 1
-            test -s /tmp/ravnex-android-output.mp4
-            ffprobe -v error -select_streams v:0 -show_entries stream=codec_name,width,height -of default=nw=1 /tmp/ravnex-android-output.mp4
-            ffprobe -v error -select_streams a:0 -show_entries stream=codec_name -of default=nw=1 /tmp/ravnex-android-output.mp4
-            ffprobe -v error -select_streams v:0 -show_entries stream=width,height -of csv=p=0 /tmp/ravnex-android-output.mp4 | grep -x '1080,1920'
+          script: bash .github/scripts/offline_mp4_test.sh
       - name: Upload real encoded MP4 and screenshot
         if: always()
         uses: actions/upload-artifact@v4
