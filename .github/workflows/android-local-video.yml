@@ -32,6 +32,10 @@ jobs:
           sudo apt-get install -y -qq ffmpeg
           ffmpeg -hide_banner -loglevel error -y -f lavfi -i testsrc2=size=320x180:rate=24 -f lavfi -i sine=frequency=440:sample_rate=48000 -t 5 -c:v libx264 -preset ultrafast -pix_fmt yuv420p -c:a aac /tmp/ravnex-fixture.mp4
           ffprobe -v error -show_entries format=duration -of default=nw=1 /tmp/ravnex-fixture.mp4
+      - name: Install Android API 36 for Media3
+        run: |
+          SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager | head -1)"
+          "$SDKMANAGER" --install "platforms;android-36" "build-tools;36.0.0"
       - name: Build actual offline-capable Android app
         working-directory: native-android
         run: gradle :app:assembleDebug --no-daemon --stacktrace
