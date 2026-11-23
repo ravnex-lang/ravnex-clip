@@ -119,6 +119,10 @@ public final class StudioActivity extends Activity {
         fps = option(options, "Kare hızı", numbers(FPS), 1);
         length = option(options, "En uzun klip (saniye)", numbers(LENGTHS), 2);
         count = option(options, "En fazla klip", numbers(COUNTS), 2);
+        inputs.add(quality);
+        inputs.add(fps);
+        inputs.add(length);
+        inputs.add(count);
         availability = label("", 14, ACCENT, false);
         options.addView(availability);
         AdapterView.OnItemSelectedListener change = new AdapterView.OnItemSelectedListener() {
@@ -311,7 +315,8 @@ public final class StudioActivity extends Activity {
                     List<ClipProject.Caption> combined = new ArrayList<>();
                     combined.addAll(ClipProject.captions(project.words, from, Math.min(to, clip.startMs)));
                     for (ClipProject.Caption cue : clip.captions) {
-                        if (cue.startMs() < to && cue.endMs() > from) combined.add(cue);
+                        ClipProject.Caption cropped = cue.within(from, to);
+                        if (cropped != null) combined.add(cropped);
                     }
                     combined.addAll(ClipProject.captions(project.words, Math.max(from, clip.endMs), to));
                     clip.captions = combined;
@@ -520,7 +525,6 @@ public final class StudioActivity extends Activity {
         field.setContentDescription(name);
         field.setMinimumHeight(dp(48));
         target.addView(field);
-        inputs.add(field);
         return field;
     }
     private EditText entered(LinearLayout parent, String hint, String value, int type) {

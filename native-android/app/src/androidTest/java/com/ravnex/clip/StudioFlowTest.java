@@ -26,22 +26,7 @@ public final class StudioFlowTest {
     }
 
     @Test public void galleryProductionAndOutputControls() throws Exception {
-        click("Galeriden video seç");
-        UiObject2 video = phone.wait(Until.findObject(By.text("ravnex-source.mp4")), 5000);
-        if (video == null) {
-            UiObject2 roots = phone.findObject(By.descContains("Show roots"));
-            if (roots == null) roots = phone.findObject(By.descContains("Open navigation drawer"));
-            if (roots != null) roots.click();
-            UiObject2 downloads = phone.wait(Until.findObject(By.text("Downloads")), 5000);
-            if (downloads != null) downloads.click();
-            video = phone.wait(Until.findObject(By.text("ravnex-source.mp4")), 10_000);
-        }
-        assertNotNull("Video must be imported using DocumentsUI", video);
-        video.click();
-        waitMessage("Kaynak video hazır.", 30_000);
-        click("Kaynağı önizle");
-        assertNotNull(phone.wait(Until.findObject(By.descContains("Pause")), 6000));
-        click("Kapat");
+        importGalleryAndPreview();
         click("Telefonda otomatik klip üret");
         waitMessage("MP4 hazır.", 1_200_000);
 
@@ -73,6 +58,33 @@ public final class StudioFlowTest {
         UiObject2 save = phone.wait(Until.findObject(By.text("Save")), 20_000);
         assertNotNull("ZIP save picker must appear", save);
         save.click();
+    }
+
+    @Test public void galleryPreviewAndSourceCapability() throws Exception {
+        importGalleryAndPreview();
+        ClipProject project = ClipProject.restore(context);
+        assertTrue(project.source.durationMs() >= 10_000);
+        assertTrue(project.source.audio());
+        assertNotNull(project.source.unsupported(new SourceVideo.Profile(3840, 120)));
+    }
+
+    private void importGalleryAndPreview() throws Exception {
+        click("Galeriden video seç");
+        UiObject2 video = phone.wait(Until.findObject(By.text("ravnex-source.mp4")), 5000);
+        if (video == null) {
+            UiObject2 roots = phone.findObject(By.descContains("Show roots"));
+            if (roots == null) roots = phone.findObject(By.descContains("Open navigation drawer"));
+            if (roots != null) roots.click();
+            UiObject2 downloads = phone.wait(Until.findObject(By.text("Downloads")), 5000);
+            if (downloads != null) downloads.click();
+            video = phone.wait(Until.findObject(By.text("ravnex-source.mp4")), 10_000);
+        }
+        assertNotNull("Video must be imported using DocumentsUI", video);
+        video.click();
+        waitMessage("Kaynak video hazır.", 30_000);
+        click("Kaynağı önizle");
+        assertNotNull(phone.wait(Until.findObject(By.descContains("Pause")), 6000));
+        click("Kapat");
     }
 
     @Test public void httpsImportAndResolutionRejection() throws Exception {

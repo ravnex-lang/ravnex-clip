@@ -27,6 +27,17 @@ final class ClipProject {
             return text.toString();
         }
 
+        Caption within(long from, long to) {
+            List<TimedWord> kept = new ArrayList<>();
+            for (TimedWord word : words) {
+                long start = Math.max(from, word.startMs());
+                long end = Math.min(to, word.endMs());
+                if (end > start) kept.add(new TimedWord(word.text(), start, end));
+            }
+            if (kept.isEmpty()) return null;
+            return new Caption(kept.get(0).startMs(), kept.get(kept.size() - 1).endMs(), kept);
+        }
+
         Caption edit(String replacement) {
             if (replacement.equals(text())) return this;
             String[] values = replacement.trim().split("\\s+");
@@ -92,6 +103,7 @@ final class ClipProject {
 
     static List<Caption> captions(List<OfflineSpeech.Word> words, long startMs, long endMs) {
         List<Caption> captions = new ArrayList<>();
+        if (endMs <= startMs) return captions;
         List<TimedWord> group = new ArrayList<>();
         int length = 0;
         for (OfflineSpeech.Word word : words) {
