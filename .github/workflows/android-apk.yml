@@ -2,9 +2,16 @@ name: RAVNEX CLIP Native Android APK
 on:
   workflow_dispatch:
   push:
+    branches: [main, ravnex/android-offline-ship]
+    paths:
+      - 'native-android/**'
+      - '.github/actions/android-toolchain/**'
+      - '.github/workflows/android-apk.yml'
+  pull_request:
     branches: [main]
     paths:
       - 'native-android/**'
+      - '.github/actions/android-toolchain/**'
       - '.github/workflows/android-apk.yml'
 permissions:
   contents: read
@@ -13,30 +20,24 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-      - name: JDK 17
-        uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
-      - name: Use preinstalled Android SDK
-        run: |
-          echo "ANDROID_HOME=$ANDROID_HOME"
-          test -d "$ANDROID_HOME"
-          ls "$ANDROID_HOME/platforms"
-          test -d "$ANDROID_HOME/platforms/android-36" || { SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager | head -1)"; "$SDKMANAGER" --install "platforms;android-36" "build-tools;36.0.0"; }
-      - name: Gradle 8.11.1
-        uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.11.1'
-      - name: Build new native app, not existing web wrapper
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/android-toolchain
+      - name: Build and test Android APK with verified offline models
         working-directory: native-android
-        run: gradle :app:assembleDebug --no-daemon --stacktrace
-      - name: Publish installable APK
+        run: gradle :app:testDebugUnitTest :app:assembleDebug -PrequireOfflineAssets --no-daemon --stacktrace
+      - name: Verify signature and record hashes
+        run: |
+          cd native-android/app/build/outputs/apk/debug
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs app-debug.apk
+          sha256sum app-debug.apk > app-debug.apk.sha256
+          cp ../../../../../.offline/assets/model-versions.txt .
+      - name: Upload private installable APK
         uses: actions/upload-artifact@v4
         with:
           name: RAVNEX-CLIP-Native-Android-APK
-          path: native-android/app/build/outputs/apk/debug/app-debug.apk
+          path: |
+            native-android/app/build/outputs/apk/debug/app-debug.apk
+            native-android/app/build/outputs/apk/debug/app-debug.apk.sha256
+            native-android/app/build/outputs/apk/debug/model-versions.txt
           if-no-files-found: error
           retention-days: 30

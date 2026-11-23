@@ -2,12 +2,24 @@ plugins { id 'com.android.application' }
 android {
     namespace 'com.ravnex.clip'
     compileSdk 36
+    ndkVersion '27.3.13750724'
+    sourceSets.main.assets.srcDir rootProject.file('.offline/assets')
+    androidResources { noCompress += ['onnx', 'bin', 'task'] }
+    externalNativeBuild { cmake { path 'src/main/cpp/CMakeLists.txt'; version '3.22.1' } }
     defaultConfig {
         applicationId 'com.ravnex.clip'
         minSdk 26
-        targetSdk 28
-        versionCode 4
-        versionName '0.3.1'
+        targetSdk 35
+        versionCode 5
+        versionName '0.4.0'
+        testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
+        ndk { abiFilters 'arm64-v8a', 'x86_64' }
+        externalNativeBuild {
+            cmake {
+                arguments '-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON',
+                    "-DWHISPER_SOURCE_DIR=${rootProject.file('.offline/whisper.cpp').absolutePath}"
+            }
+        }
     }
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17
@@ -19,4 +31,26 @@ dependencies {
     implementation 'androidx.media3:media3-transformer:1.11.1'
     implementation 'androidx.media3:media3-effect:1.11.1'
     implementation 'androidx.media3:media3-common:1.11.1'
+    implementation 'androidx.media3:media3-exoplayer:1.11.1'
+    implementation 'androidx.media3:media3-ui:1.11.1'
+    implementation 'androidx.core:core:1.15.0'
+    implementation 'com.microsoft.onnxruntime:onnxruntime-android:1.20.0'
+    implementation 'com.google.mediapipe:tasks-vision:0.10.29'
+    testImplementation 'junit:junit:4.13.2'
+    androidTestImplementation 'androidx.test:runner:1.6.2'
+    androidTestImplementation 'androidx.test.uiautomator:uiautomator:2.3.0'
+}
+if (providers.gradleProperty('requireOfflineAssets').isPresent()) {
+    def verifyOfflineAssets = tasks.register('verifyOfflineAssets') {
+        doLast {
+            ['whisper-small-q5_1.bin', 'e5-small-int8.onnx', 'e5-tokenizer.json',
+             'face-landmarker.task', 'model-versions.txt'].each { name ->
+                def model = rootProject.file(".offline/assets/${name}")
+                if (!model.isFile() || model.length() == 0) {
+                    throw new GradleException("Missing offline asset: ${name}. Run prepare-offline.sh.")
+                }
+            }
+        }
+    }
+    tasks.named('preBuild').configure { dependsOn verifyOfflineAssets }
 }

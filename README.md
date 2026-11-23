@@ -1,17 +1,57 @@
-# RAVNEX CLIP — Private Android video production
+# RAVNEX CLIP
 
-**Android native Java client** with two genuinely different processing modes:
+Android telefonda Türkçe konuşma içeren videolardan 9:16 klipler üretir. Uygulama Whisper,
+çok dilli E5 ve MediaPipe modellerini APK içinde taşır. Telefon akışı, galeri içe
+aktarmadan MP4 kaydetmeye kadar ücretli bir hizmet, API anahtarı veya çalışma
+sırasında indirilecek bir model gerektirmez.
 
-1. **Offline on-device 9:16 MP4 clipping** (Media3 Transformer; no server required). Clips are time-distributed, **NOT** selected by AI. Uses Android hardware/software video codecs, so supported output formats depend on the device. Does not generate captions or track faces. User can save each MP4 or all clips as ZIP.
-2. **Private AI-assisted server mode** (FastAPI + FFmpeg + faster-whisper + motion/face framing). Needs an independently reachable running server and `RAVNEX_API_KEY` configured; a compiled APK does not provide cloud processing. Auto-transcription, word-timed embedded subtitles, heuristic sentence-aware segments and tracking run in this separate backend.
+## APK ve kullanım
 
-## Android APK
+GitHub Actions'ta **RAVNEX CLIP Native Android APK** koşusunun
+`RAVNEX-CLIP-Native-Android-APK` artefaktını indirip `app-debug.apk` dosyasını açın.
+Bu özel APK'yı indirmek için depo erişimi gerekir. GitHub Actions debug imzası
+önceki APK ile eşleşmiyorsa Android, uygulama üzerine kuruluma izin vermeyebilir.
+Proje ve uygulama verileriniz için eski kurulumu koruyun.
 
-Go to GitHub Actions → **RAVNEX CLIP Native Android APK** → latest successful build → artifact `RAVNEX-CLIP-Native-Android-APK` → unzip `app-debug.apk`. This debug APK is intended for private use; it is not a Play Store release. Installing over a differently signed version can require uninstalling the old app.
+1. Galeriden video veya hakkınız olan, herkese erişilebilir doğrudan HTTPS MP4
+   bağlantısı seçin. YouTube sayfası gibi bağlantılar telefon modunda açılmaz.
+2. Süre, klip sayısı, çözünürlük ve FPS seçin. Kaynak 9:16 kadrajda istenen
+   piksel sayısına ve kare hızına yetmelidir. Örneğin 1920×1080 yatay kayıt,
+   kırpıldıktan sonra 1080×1920 yerel piksel sağlayamaz. Boyut desteği ayrıca
+   telefonun H.264 kodlayıcısına bağlıdır.
+3. **Telefonda otomatik klip üret** ile konuşma analizi, farklı kliplerin
+   seçimi, hareketli kadraj ve gömülü altyazı çalışır. Yeterli farklı bölüm
+   bulunmadığında sonuç adedi düşer.
+4. MP4'ü oynatın, Galeri'ye kaydedin veya klipleri ZIP olarak indirin.
+   Altyazı, kadraj veya süre düzenlemesinden sonra **Yeniden dışa aktar** ile
+   güncel MP4 oluşturun.
 
-The `TELEFONDA 9:16 KLİP OLUŞTUR (AI DEĞİL)` button works without an endpoint. Select a gallery video and start processing. On-device processing **does not use the requested fps selector** (it preserves decoder-appropriate timing). Quality is 1080p/2K/4K based on chosen height subject to encoder capability. A high requested resolution may fail and must not be represented as an upscale quality improvement.
+Kaynak videonun 10 saniye ile 90 dakika arasında olması gerekir. Bağlantı
+indirme sınırı 6 GB ve ayrılabilir telefon depolamasıdır. Bunlar güvenlik
+sınırlarıdır. Cihaz başına doğrulanmış azami video boyutu ve işlem süresi
+test raporundan kontrol edilmelidir.
 
-## Backend (AI mode)
+## Geliştirme ve doğrulama
+
+Android SDK 36, Build Tools 35.0.0, NDK 27.3.13750724, CMake 3.22.1,
+JDK 17 ve Gradle 8.11.1 kullanılır. Model boyutları nedeniyle ilk derleme
+birkaç yüz MB indirir. `prepare-offline.sh` model dosyalarını ve sürüm
+bilgilerini hazırlar. APK ile model manifesti birlikte saklanır.
+
+```sh
+cd native-android
+bash prepare-offline.sh
+gradle :app:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest -PrequireOfflineAssets
+```
+
+**RAVNEX CLIP Android Offline MP4 Test** akışı, emülatörde galeri seçiciyi,
+Türkçe insan sesi ve hareketli görüntüyle klip üretimini, önizlemeyi,
+kaydetmeyi ve HTTPS içe aktarmayı çalıştırır. MP4'ün çözünürlüğü, FPS'si,
+ses izi ve altyazı pikselleri artefaktlarla incelenir. Gerçek konuşan yüz
+ve fiziksel cihaz uyumluluğu için ayrıca bu koşullarda test gerekir.
+Geçmiş sonuçlar `verification/TEST_REPORT.md` içinde durur.
+
+## İsteğe bağlı mevcut özel sunucu
 
 Requires Linux or macOS/Windows with Python 3.11+, FFmpeg+ffprobe installed and reachable, enough free storage and CPU/RAM for offline Whisper. On some hosts, faster-whisper `small` model can require multiple GB RAM; large models need more. It is not deployed simply by compiling an APK.
 
@@ -36,13 +76,3 @@ docker compose --env-file .env up --build -d
 ```
 
 Server is at `http://<host-LAN-ip>:8765`, accessible from the app when on the same trusted network. For the public internet, put a TLS reverse proxy/tunnel in front of it; **do not expose the API key over HTTP**. Docker is not installed by this APK, and no hosted server has been provisioned.
-
-## Actual verification
-
-- `.github/workflows/native-engine-ci.yml`: backend integration tests with real rendered MP4 and API operations.
-- `.github/workflows/asr-human-benchmark.yml`: 1 real human Turkish speech sample; WER 25% on `small` (not a quality guarantee; larger diverse benchmark required).
-- `.github/workflows/android-local-video.yml`: Android emulator encodes actual source fixture to portrait MP4 and validates video/audio streams; **consult the workflow run status for evidence**.
-- `.github/workflows/android-emulator-smoke.yml`: UI launch screenshot check.
-- `verification/TEST_REPORT.md`: limitations.
-
-This project is **not marketed as a completed AI-auto-clip SaaS**: automatic selection is heuristic and model-based quality/face tracking is not validated against a broad dataset. Device codec limits and required self-hosted compute remain.

@@ -2,61 +2,52 @@ name: RAVNEX CLIP Android Offline MP4 Test
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [main, ravnex/android-offline-ship]
     paths:
       - 'native-android/**'
+      - '.github/actions/android-toolchain/**'
+      - '.github/scripts/**'
       - '.github/workflows/android-local-video.yml'
 permissions:
   contents: read
 jobs:
   mp4:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
-      - uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.11.1'
-      - name: KVM permission
+      - uses: ./.github/actions/android-toolchain
+      - name: Enable KVM access
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
-      - name: Make a real H264 AAC MP4 source
+      - name: Fetch licensed Turkish speech and prepare video fixture
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq ffmpeg
-          ffmpeg -hide_banner -loglevel error -y -f lavfi -i testsrc2=size=320x180:rate=24 -f lavfi -i sine=frequency=440:sample_rate=48000 -t 5 -c:v libx264 -preset ultrafast -pix_fmt yuv420p -c:a aac /tmp/ravnex-fixture.mp4
-          ffprobe -v error -show_entries format=duration -of default=nw=1 /tmp/ravnex-fixture.mp4
-      - name: Install Android API 36 for Media3
-        run: |
-          SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager | head -1)"
-          "$SDKMANAGER" --install "platforms;android-36" "build-tools;36.0.0"
-      - name: Build actual offline-capable Android app
+          python .github/scripts/android_speech_fixture.py
+      - name: Build app and Android UI tests
         working-directory: native-android
-        run: gradle :app:assembleDebug --no-daemon --stacktrace
-      - name: Emulator MP4 input to vertical output, with sound
+        run: gradle :app:assembleDebug :app:assembleDebugAndroidTest -PrequireOfflineAssets --no-daemon
+      - name: Run gallery-to-MP4 and HTTPS import on Android
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 29
           arch: x86_64
           target: google_apis
-          ram-size: 3072M
+          ram-size: 4096M
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
           script: bash .github/scripts/offline_mp4_test.sh
-      - name: Upload real encoded MP4 and screenshot
+      - uses: actions/upload-artifact@v4
         if: always()
-        uses: actions/upload-artifact@v4
         with:
-          name: RAVNEX-CLIP-Android-Offline-Test-Video
+          name: RAVNEX-CLIP-Android-Offline-Evidence
           path: |
-            /tmp/ravnex-android-output.mp4
-            /tmp/ravnex-local-emulator.png
-            /tmp/ravnex-local-logcat.txt
+            /tmp/ravnex-android-evidence/*.mp4
+            /tmp/ravnex-android-evidence/*.json
+            /tmp/ravnex-android-evidence/*.png
+            /tmp/ravnex-android-evidence/*.txt
           if-no-files-found: warn
           retention-days: 14

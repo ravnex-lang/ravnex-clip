@@ -52,3 +52,10 @@ CLAUDE.local.md
 
 # Rust build output
 osrender/target/
+
+# Prepared Android SDK build inputs
+/native-android/.offline/
+/native-android/.gradle/
+/native-android/local.properties
+/native-android/**/.cxx/
+/native-android/**/build/

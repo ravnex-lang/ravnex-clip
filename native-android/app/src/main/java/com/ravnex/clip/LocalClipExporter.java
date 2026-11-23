@@ -127,6 +127,119 @@ public final class LocalClipExporter {
         }
     }
 
+    /** Runs one project clip on the Media3 looper, with publication after track validation. */
+    static void render(android.content.Context context, ClipProject project, ClipProject.Clip clip,
+            java.util.concurrent.atomic.AtomicBoolean cancel, java.util.function.IntConsumer progress) throws Exception {
+        SourceVideo.Profile profile = project.profile;
+        File output = project.output(context, clip);
+        File temporary = new File(output.getParentFile(), clip.id + ".part");
+        if (temporary.exists() && !temporary.delete()) throw new java.io.IOException("Geçici dosya temizlenemedi.");
+        Handler looper = new Handler(Looper.getMainLooper());
+        java.util.concurrent.CountDownLatch finished = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.atomic.AtomicReference<Exception> error = new java.util.concurrent.atomic.AtomicReference<>();
+        java.util.concurrent.atomic.AtomicReference<Transformer> current = new java.util.concurrent.atomic.AtomicReference<>();
+        looper.post(() -> {
+            try {
+                if (cancel.get()) {
+                    finished.countDown();
+                    return;
+                }
+                MediaItem item = new MediaItem.Builder().setUri(project.input)
+                        .setClippingConfiguration(new MediaItem.ClippingConfiguration.Builder()
+                                .setStartPositionMs(clip.startMs).setEndPositionMs(clip.endMs).build())
+                        .build();
+                EditedMediaItem edited = new EditedMediaItem.Builder(item).setFrameRate(profile.fps())
+                        .setEffects(new Effects(Collections.emptyList(),
+                                PortraitEffects.forClip(project.source, profile, clip))).build();
+                Transformer transformer = new Transformer.Builder(context)
+                        .setVideoMimeType(MimeTypes.VIDEO_H264).setAudioMimeType(MimeTypes.AUDIO_AAC)
+                        .setEnsureFileStartsOnVideoFrameEnabled(true)
+                        .setEncoderFactory(new androidx.media3.transformer.DefaultEncoderFactory.Builder(context)
+                                .setEnableFallback(false).build())
+                        .addListener(new Transformer.Listener() {
+                            @Override public void onCompleted(Composition composition, ExportResult result) {
+                                finished.countDown();
+                            }
+                            @Override public void onError(Composition composition, ExportResult result,
+                                    ExportException failure) {
+                                error.set(failure);
+                                finished.countDown();
+                            }
+                        }).build();
+                current.set(transformer);
+                transformer.start(edited, temporary.getAbsolutePath());
+            } catch (Exception failure) {
+                error.set(failure);
+                finished.countDown();
+            }
+        });
+        try {
+            while (!finished.await(1, java.util.concurrent.TimeUnit.SECONDS)) {
+                if (cancel.get()) {
+                    looper.post(() -> {
+                        try { if (current.get() != null) current.get().cancel(); }
+                        finally { finished.countDown(); }
+                    });
+                    finished.await();
+                    break;
+                }
+                looper.post(() -> {
+                    Transformer transformer = current.get();
+                    if (transformer != null && finished.getCount() != 0) {
+                        androidx.media3.transformer.ProgressHolder value = new androidx.media3.transformer.ProgressHolder();
+                        if (transformer.getProgress(value) == Transformer.PROGRESS_STATE_AVAILABLE) {
+                            progress.accept(value.progress);
+                        }
+                    }
+                });
+            }
+            if (cancel.get()) throw new java.util.concurrent.CancellationException();
+            if (error.get() != null) throw new java.io.IOException(
+                    "Kodlayıcı " + profile.label() + " üretimini tamamlayamadı.", error.get());
+            validate(context, temporary, profile, clip.endMs - clip.startMs);
+            android.system.Os.rename(temporary.getPath(), output.getPath());
+        } finally {
+            temporary.delete();
+        }
+    }
+
+    private static void validate(android.content.Context context, File file, SourceVideo.Profile profile, long duration)
+            throws Exception {
+        SourceVideo decoded = SourceVideo.read(context, Uri.fromFile(file));
+        if (decoded.width() != profile.width() || decoded.height() != profile.height()
+                || !decoded.audio() || Math.abs(decoded.durationMs() - duration) > 250) {
+            throw new java.io.IOException("MP4 boyutu, ses izi veya süresi beklenen çıktıyla eşleşmiyor.");
+        }
+        android.media.MediaExtractor media = new android.media.MediaExtractor();
+        try {
+            media.setDataSource(file.getAbsolutePath());
+            int video = -1, audio = -1;
+            for (int i = 0; i < media.getTrackCount(); i++) {
+                String mime = media.getTrackFormat(i).getString(android.media.MediaFormat.KEY_MIME);
+                if (MimeTypes.VIDEO_H264.equals(mime)) video = i;
+                if (MimeTypes.AUDIO_AAC.equals(mime)) audio = i;
+            }
+            if (video < 0 || audio < 0) throw new java.io.IOException("Çıktı H.264/AAC değil.");
+            media.selectTrack(video);
+            long first = Long.MAX_VALUE, last = Long.MIN_VALUE;
+            int count = 0;
+            while (media.getSampleTime() >= 0) {
+                long time = media.getSampleTime();
+                first = Math.min(first, time);
+                last = Math.max(last, time);
+                count++;
+                media.advance();
+            }
+            double actual = last > first ? (count - 1) * 1_000_000d / (last - first) : 0;
+            if (Math.abs(actual - profile.fps()) > 0.35 || Math.abs(decoded.fps() - profile.fps()) > 0.5) {
+                throw new java.io.IOException("MP4 " + profile.fps()
+                        + " FPS olarak doğrulanamadı. Kaynağın daha düşük kare hızını seçin.");
+            }
+        } finally {
+            media.release();
+        }
+    }
+
     public void cancel() {
         handler.post(() -> {
             cancelled = true;
