@@ -41,3 +41,34 @@ Only say FULLY COMPLETE if all user-visible requirements are verified end-to-end
 
 ## Execution instruction
 Start implementation now. Do not stop at writing a plan or ask routine engineering questions. Do not delete branches, project data or repositories. Commit working fixes as you proceed. Keep a short final report in Turkish with actual artifact links, not claims without evidence.
+
+
+## Additional explicit user-facing acceptance criteria
+
+These are requirements, not optional future marketing items. Implement and test where technically feasible; if blocked, explicitly report it rather than hiding it.
+
+### Import and project flow
+- The app is one cohesive Android product, not a set of unrelated apps, demos or external SaaS dashboards.
+- Gallery upload and supported URL import must both have clear UI paths, meaningful progress, errors and user-visible result state; test them separately.
+- Preview the source and each generated clip, allowing the user to select, delete, rename, adjust start/end boundaries and re-export clips without repeating the entire upload.
+- Support longer input videos subject to realistic on-device RAM/storage/thermal/runtime limits. Report actual maximum tested input length and failure behavior rather than promising infinite input duration.
+
+### Subtitle controls and accuracy
+- Default language Turkish; auto recognition must be benchmarked with actual human Turkish voices, including noisy/music-overlaid speech if possible. No duplicated or invented phrases silently passing into final exports.
+- Provide at least readable, modern 9:16 subtitle presets with adjustable position, text size and correction/editing, and avoid covering faces or important scene content.
+- Word/phrase timing must remain synchronized after cropping, re-timing and clip trim; preview and exported MP4 must agree.
+- Explain local vs server transcription limits openly. Never silently switch to an unrelated paid ASR endpoint.
+
+### Framing and output controls
+- 9:16 is the core output. Track speaking/moving subject across time with gentle transitions, avoid cutoff faces, jumpy camera and bad crops; provide a manual correction control.
+- Expose the explicit FPS options 24, 30, 45, 60, 90 and 120 and resolution 1080p, 2K, 4K, with supported/unsupported statuses for the target device. Verify metadata of the **exported file** rather than treating selector presence as implementation.
+- Provide clip durations from 10 to 120 seconds (10/15/30/45/60/90/120 options) and longer if possible. Allow auto-discovered meaningful durations within chosen bounds.
+- Preserve original audio without unintended muting or timing shifts; H.264/AAC MP4 is the interoperability baseline. Exports can be saved to Android gallery and shared; multiple MP4s can be downloaded individually and in bulk.
+- No fake AI-generated frames/4K detail/fps claims or watermark from unrelated third-party products. Correct codec/quality limitations in UI.
+
+### Release proof and failure transparency
+- A user can install the deliverable APK and complete a real gallery-to-final-video workflow on Android without managing a developer console or secret key. If this is not possible for advanced AI mode, the release is **NOT** fully complete even if local time-based clipping works.
+- Provide evidence for BOTH actual caption overlay AND dynamic reframing in the exported MP4, not merely screenshots or green build jobs.
+- Use a feature-by-feature PASS/FAIL/BLOCKED matrix: gallery ingest, URL ingest, highlight quality, Turkish ASR, subtitle timing, dynamic crop, output resolution/FPS, duration controls, APK install, MP4 save, bulk export, cost/no quota.
+- No claim of completely unlimited free AI cloud processing without an actually operating independently funded server. Explain offline limits, processor requirements and hosting fees in plain Turkish.
+- Do not promise an arbitrary deadline, autonomous work when no agent is running, or 100% accuracy/hardware compatibility when untested.
