@@ -1,0 +1,19 @@
+services:
+  ravnex-clip:
+    build: .
+    restart: unless-stopped
+    environment:
+      RAVNEX_API_KEY: ${RAVNEX_API_KEY:?Must_set_random_private_key}
+      RAVNEX_WHISPER_MODEL: ${RAVNEX_WHISPER_MODEL:-small}
+      RAVNEX_WHISPER_DEVICE: cpu
+      RAVNEX_DATA: /data
+      HF_HOME: /models
+    ports:
+      - '8765:8765'
+    volumes:
+      - ravnex-videos:/data
+      - ravnex-models:/models
+    stop_grace_period: 30s
+volumes:
+  ravnex-videos:
+  ravnex-models:

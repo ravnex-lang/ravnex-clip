@@ -27,6 +27,16 @@ uvicorn api:app --host 0.0.0.0 --port 8765
 
 Set the address reachable from the phone in the Android server configuration; for LAN, both devices need the same network. Do not expose plaintext HTTP and the API key over untrusted networks. Use TLS for internet-accessible deployments. No payment has been made or hosting provisioned.
 
+### One-command Docker deployment on your own PC/VPS
+
+On a Linux/Docker machine, copy `backend/.env.example` to `backend/.env`, set a strong unique `RAVNEX_API_KEY`, then run from the `backend` directory:
+
+```sh
+docker compose --env-file .env up --build -d
+```
+
+Server is at `http://<host-LAN-ip>:8765`, accessible from the app when on the same trusted network. For the public internet, put a TLS reverse proxy/tunnel in front of it; **do not expose the API key over HTTP**. Docker is not installed by this APK, and no hosted server has been provisioned.
+
 ## Actual verification
 
 - `.github/workflows/native-engine-ci.yml`: backend integration tests with real rendered MP4 and API operations.
