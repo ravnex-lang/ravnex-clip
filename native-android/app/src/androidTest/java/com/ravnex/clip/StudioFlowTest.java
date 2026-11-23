@@ -9,6 +9,7 @@ import androidx.test.uiautomator.By;
 import androidx.test.uiautomator.UiDevice;
 import androidx.test.uiautomator.UiObject2;
 import androidx.test.uiautomator.Until;
+import java.util.regex.Pattern;
 import org.junit.Before;
 import org.junit.Test;
 
@@ -40,7 +41,7 @@ public final class StudioFlowTest {
         }
 
         click("MP4 önizle");
-        assertNotNull(phone.wait(Until.findObject(By.descContains("Pause")), 6000));
+        assertNotNull(phone.wait(Until.findObject(By.descContains("Pause")), 30_000));
         click("Kapat");
         click("Galeriye kaydet");
         long limit = SystemClock.elapsedRealtime() + 30_000;
@@ -76,19 +77,24 @@ public final class StudioFlowTest {
             UiObject2 roots = phone.findObject(By.descContains("Show roots"));
             if (roots == null) roots = phone.findObject(By.descContains("Open navigation drawer"));
             if (roots != null) roots.click();
-            UiObject2 videos = phone.wait(Until.findObject(By.text("Videos")), 8000);
+            UiObject2 downloads = phone.wait(Until.findObject(By.text("Downloads")), 8000);
+            if (downloads != null) {
+                downloads.click();
+                video = phone.wait(Until.findObject(By.text("ravnex-source.mp4")), 15_000);
+            }
+            UiObject2 videos = video == null ? phone.findObject(By.text("Videos")) : null;
             if (videos != null) {
                 videos.click();
                 UiObject2 folder = phone.wait(Until.findObject(By.text("RAVNEX-QA")), 8000);
                 if (folder != null) folder.click();
             }
-            video = phone.wait(Until.findObject(By.text("ravnex-source.mp4")), 15_000);
+            if (video == null) video = phone.wait(Until.findObject(By.text("ravnex-source.mp4")), 15_000);
         }
         assertNotNull("Video must be imported using DocumentsUI", video);
         video.click();
         waitMessage("Kaynak video hazır.", 30_000);
         click("Kaynağı önizle");
-        assertNotNull(phone.wait(Until.findObject(By.descContains("Pause")), 6000));
+        assertNotNull(phone.wait(Until.findObject(By.descContains("Pause")), 30_000));
         click("Kapat");
     }
 
@@ -151,18 +157,19 @@ public final class StudioFlowTest {
     }
 
     private void click(String title) {
-        UiObject2 target = phone.findObject(By.text(title));
+        var selector = By.text(Pattern.compile(Pattern.quote(title), Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE))
+                .enabled(true);
+        UiObject2 target = phone.findObject(selector);
         int x = phone.getDisplayWidth() / 2;
         int h = phone.getDisplayHeight();
         for (int direction : new int[] {1, -1}) {
             for (int i = 0; target == null && i < 12; i++) {
                 phone.swipe(x, direction > 0 ? h * 4 / 5 : h / 4, x,
                         direction > 0 ? h / 4 : h * 4 / 5, 18);
-                target = phone.findObject(By.text(title));
+                target = phone.findObject(selector);
             }
         }
         assertNotNull("Missing control: " + title, target);
         target.click();
-        phone.waitForIdle();
     }
 }

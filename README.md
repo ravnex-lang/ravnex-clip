@@ -50,7 +50,7 @@ Türkçe insan sesi ve hareketli görüntüyle klip üretimini, önizlemeyi,
 kaydetmeyi ve HTTPS içe aktarmayı çalıştırır. MP4'ün çözünürlüğü, FPS'si,
 ses izi ve altyazı pikselleri artefaktlarla incelenir. Gerçek konuşan yüz
 ve fiziksel cihaz uyumluluğu için ayrıca bu koşullarda test gerekir.
-Geçmiş sonuçlar `verification/TEST_REPORT.md` içinde durur.
+Doğrulama durumu ve ölçülen sonuçlar için [test raporuna](verification/TEST_REPORT.md) bakın.
 
 ## İsteğe bağlı mevcut özel sunucu
 

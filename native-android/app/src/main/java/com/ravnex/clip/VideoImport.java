@@ -9,6 +9,7 @@ import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.InetAddress;
 import java.net.URL;
+import java.net.UnknownHostException;
 import java.util.UUID;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -92,7 +93,13 @@ final class VideoImport {
                 || (url.getPort() != -1 && url.getPort() != 443)) {
             throw new IOException("Genel erişime açık, doğrudan HTTPS MP4 bağlantısı gerekli.");
         }
-        for (InetAddress address : InetAddress.getAllByName(url.getHost())) {
+        InetAddress[] addresses;
+        try {
+            addresses = InetAddress.getAllByName(url.getHost());
+        } catch (UnknownHostException error) {
+            throw new IOException("Video sunucusunun adresi çözümlenemedi. Bağlantıyı ve interneti kontrol edin.", error);
+        }
+        for (InetAddress address : addresses) {
             if (address.isAnyLocalAddress() || address.isLoopbackAddress() || address.isLinkLocalAddress()
                     || address.isSiteLocalAddress() || address.isMulticastAddress()
                     || (address.getAddress().length == 16 && (address.getAddress()[0] & 0xfe) == 0xfc)) {

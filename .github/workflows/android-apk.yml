@@ -29,6 +29,7 @@ jobs:
         run: |
           cd native-android/app/build/outputs/apk/debug
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs app-debug.apk
+          "$ANDROID_HOME/build-tools/35.0.0/zipalign" -c -P 16 4 app-debug.apk
           sha256sum app-debug.apk > app-debug.apk.sha256
           cp ../../../../../.offline/assets/model-versions.txt .
       - name: Upload private installable APK

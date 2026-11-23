@@ -1,3 +1,34 @@
+# RAVNEX CLIP Android doğrulaması — 23 Kasım 2026
+
+**INCOMPLETE.** Modelleri içeren dağıtım APK'sı ve Android'de baştan sona üretilmiş
+MP4 bu oturumda doğrulanamadı.
+
+| Kontrol | Sonuç | Kanıt |
+| --- | --- | --- |
+| Android uygulama ve test derlemesi | PASS | JDK 17, Gradle 8.11.1, SDK 36 ile `assembleDebug` ve `assembleDebugAndroidTest` tamamlandı. |
+| APK imzası ve 16 KB paket hizalaması | PASS | `apksigner verify` ve `zipalign -c -P 16 4` yerel debug paketi için geçti. |
+| Mobil ekranın açılması | PASS | Modelleri içermeyen debug APK, yazılım emülasyonuyla Android 10 x86_64 üzerinde kuruldu ve Türkçe stüdyo ekranı açıldı. |
+| Galeri içe aktarma ve kaynak önizleme | PASS | Android cihaz testi 1/1 geçti. Galeri seçicisinden 60,14 sn, 640×360, yaklaşık 24 FPS ve ses izli MP4 alındı. Media3 önizlemesi çalıştı ve kaynak için 4K/120 FPS reddi doğrulandı. |
+| HTTPS MP4 içe aktarma | BLOCKED | Emülatördeki cihaz testi `raw.githubusercontent.com` için DNS çözümleme hatasıyla durdu. Aynı 60 saniyelik MP4 bulut ana makinesinden indirildi ve galeri akışında kullanıldı. |
+| Klip tekrar filtresi ve altyazı düzenleme | PASS | Üç Android birim testi geçti. Kapsam, yinelenen seçimler, sessizlikte aday üretilmemesi ve metin düzeltmesinde kelime zamanlarıydı. |
+| Mevcut özel backend | PASS | `pytest -q backend/tests` ile 10 test geçti. |
+| Türkçe ASR, gömülü altyazı ve hareketli kadraj | BLOCKED | Model erişimi HTTP 403 döndürdü. Türkçe insan sesi benchmark'ı da kaynak indirme aşamasında 403 ile durdu. |
+| 1080p, 2K, 4K, FPS ve süre profilleri | BLOCKED | Yeni Android otomatik akışında üretilmiş MP4 ve fiziksel cihaz ölçümü alınamadı. |
+| MP4 kaydetme, indirme ve toplu ZIP | BLOCKED | Tam Android üretim akışı APK'ya modeller dahil edilerek henüz koşulmadı. |
+| Dağıtım APK'sı ve GitHub Actions | BLOCKED | Yerel paketleme kontrolü eksik Whisper modeliyle dağıtımı durdurdu. GitHub Actions API erişimi 403 döndürdü. |
+
+Actions iş akışı sözdizimi `actionlint` ile doğrulandı. GitHub'daki özel
+dalda APK derleme ve Android MP4 test iş akışları yer alıyor.
+Modelleri içeren APK başarıyla derlendiğinde artefakt adı
+`RAVNEX-CLIP-Native-Android-APK` ve içindeki kurulum dosyası `app-debug.apk`.
+
+- [APK iş akışı](https://github.com/ravnex-lang/ravnex-clip/actions/workflows/android-apk.yml)
+- [Android MP4 test iş akışı](https://github.com/ravnex-lang/ravnex-clip/actions/workflows/android-local-video.yml)
+
+---
+
+## Önceki sürümün raporu
+
 # RAVNEX CLIP — Doğrulama raporu, 23 Kasım 2026
 
 ## Kontrol edilen kaynak
