@@ -9,6 +9,9 @@ import androidx.test.uiautomator.By;
 import androidx.test.uiautomator.UiDevice;
 import androidx.test.uiautomator.UiObject2;
 import androidx.test.uiautomator.Until;
+import java.io.File;
+import java.util.Arrays;
+import java.util.Comparator;
 import java.util.regex.Pattern;
 import org.junit.Before;
 import org.junit.Test;
@@ -56,9 +59,29 @@ public final class StudioFlowTest {
         }
         assertTrue("Export must be saved through the Android media store", saved);
         click("Hazır klipleri ZIP indir");
-        UiObject2 save = phone.wait(Until.findObject(By.text("Save")), 20_000);
-        assertNotNull("ZIP save picker must appear", save);
+        var saveSelector = By.text(Pattern.compile("save", Pattern.CASE_INSENSITIVE)).enabled(true);
+        assertNotNull("ZIP save picker must appear", phone.wait(Until.findObject(saveSelector), 20_000));
+        UiObject2 roots = phone.findObject(By.descContains("Show roots"));
+        if (roots == null) roots = phone.findObject(By.descContains("Open navigation drawer"));
+        assertNotNull("ZIP save picker must offer storage locations", roots);
+        roots.click();
+        click("Downloads");
+        UiObject2 save = phone.wait(Until.findObject(saveSelector), 10_000);
+        assertNotNull(save);
         save.click();
+        File[] staged = new File(context.getCacheDir(), "share").listFiles(
+                (folder, name) -> name.startsWith("ravnex-") && name.endsWith(".zip"));
+        assertNotNull(staged);
+        long bytes = Arrays.stream(staged).max(Comparator.comparingLong(File::lastModified))
+                .orElseThrow(() -> new AssertionError("The app did not stage a ZIP for download")).length();
+        assertTrue(bytes > 1000);
+        long zipDeadline = SystemClock.elapsedRealtime() + 60_000;
+        while (SystemClock.elapsedRealtime() < zipDeadline) {
+            String length = phone.executeShellCommand("stat -c %s /sdcard/Download/RAVNEX-CLIP.zip").trim();
+            if (length.matches("[0-9]+") && Long.parseLong(length) == bytes) return;
+            SystemClock.sleep(250);
+        }
+        throw new AssertionError("ZIP download did not finish writing the exported clips");
     }
 
     @Test public void galleryPreviewAndSourceCapability() throws Exception {

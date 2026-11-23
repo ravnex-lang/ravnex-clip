@@ -23,6 +23,7 @@ adb exec-out run-as "$package" cat "files/project-$project/project.json" > "$evi
 while IFS= read -r id; do
     adb exec-out run-as "$package" cat "files/project-$project/$id.mp4" > "$evidence/$id.mp4"
 done < <(jq -r '.clips[] | select(.ready).id' "$evidence/project.json")
+adb exec-out cat /sdcard/Download/RAVNEX-CLIP.zip > "$evidence/RAVNEX-CLIP.zip"
 python .github/scripts/verify_android_exports.py "$evidence"
 adb shell am instrument -w -r -e class com.ravnex.clip.StudioFlowTest#httpsImportAndResolutionRejection \
     "$package.test/androidx.test.runner.AndroidJUnitRunner" | tee "$evidence/url.txt"

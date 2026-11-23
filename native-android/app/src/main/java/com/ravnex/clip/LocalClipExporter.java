@@ -27,6 +27,9 @@ import java.util.List;
 
 /** Offline MP4 crop/trim/export using Android codecs; not an AI or speech-recognition engine. */
 public final class LocalClipExporter {
+    // Give slow codecs time to initialize before declaring that the muxer has stalled.
+    private static final long MUXER_STALL_TIMEOUT_MS = 90_000;
+
     public interface Callback {
         void progress(String value);
         void completed(List<File> videos);
@@ -158,6 +161,7 @@ public final class LocalClipExporter {
                 Transformer transformer = new Transformer.Builder(context)
                         .setVideoMimeType(MimeTypes.VIDEO_H264).setAudioMimeType(MimeTypes.AUDIO_AAC)
                         .setEnsureFileStartsOnVideoFrameEnabled(true)
+                        .setMaxDelayBetweenMuxerSamplesMs(MUXER_STALL_TIMEOUT_MS)
                         .setEncoderFactory(profileEncoder(context, profile))
                         .addListener(new Transformer.Listener() {
                             @Override public void onCompleted(Composition composition, ExportResult result) {

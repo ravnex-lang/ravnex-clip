@@ -1,10 +1,12 @@
 """Verify the generated Android MP4 bitstreams, subtitle pixels and face path."""
+import hashlib
 import json
 import re
 import subprocess
 import sys
 from fractions import Fraction
 from pathlib import Path
+from zipfile import ZipFile
 
 root = Path(sys.argv[1])
 project = json.loads((root / "project.json").read_text())
@@ -94,6 +96,22 @@ for clip in project["clips"]:
     results["clips"].append({"id": clip["id"], "duration": duration, "resolution": "1080x1920",
                              "fps": picture["avg_frame_rate"], "subtitle_frames": seen,
                              "face_x_range": max(points) - min(points)})
+with ZipFile(root / "RAVNEX-CLIP.zip") as bundle:
+    entries = bundle.infolist()
+    assert len(entries) == len(results["clips"]), "ZIP must contain each generated MP4 once"
+    expected_files = set()
+    for clip in results["clips"]:
+        with (root / (clip["id"] + ".mp4")).open("rb") as video:
+            expected_files.add(hashlib.file_digest(video, "sha256").hexdigest())
+
+    bundled_files = set()
+    for entry in entries:
+        assert entry.filename.endswith(".mp4") and not entry.is_dir(), entry.filename
+        with bundle.open(entry) as video:
+            bundled_files.add(hashlib.file_digest(video, "sha256").hexdigest())
+    assert bundled_files == expected_files, "ZIP video bytes differ from the verified MP4s"
+    results["zip_mp4s_verified"] = len(entries)
+
 (root / "metrics.json").write_text(json.dumps(results, ensure_ascii=False, indent=2))
 print(json.dumps(results, ensure_ascii=False, indent=2))
 assert wer <= 0.45, "Turkish ASR WER exceeded the integration ceiling"

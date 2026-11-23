@@ -1,7 +1,7 @@
 # RAVNEX CLIP Android doğrulaması — 23 Kasım 2026
 
 **INCOMPLETE.** Modelleri içeren dağıtım APK'sı ve Android'de baştan sona üretilmiş
-MP4 bu oturumda doğrulanamadı.
+AI MP4 bu oturumda doğrulanamadı. Android dışa aktarma motoru, gerçek bir kaynak videoyla ayrıca doğrulandı.
 
 | Kontrol | Sonuç | Kanıt |
 | --- | --- | --- |
@@ -10,16 +10,26 @@ MP4 bu oturumda doğrulanamadı.
 | Mobil ekranın açılması | PASS | Modelleri içermeyen debug APK, yazılım emülasyonuyla Android 10 x86_64 üzerinde kuruldu ve Türkçe stüdyo ekranı açıldı. |
 | Galeri içe aktarma ve kaynak önizleme | PASS | Android cihaz testi 1/1 geçti. Galeri seçicisinden 60,14 sn, 640×360, yaklaşık 24 FPS ve ses izli MP4 alındı. Media3 önizlemesi çalıştı ve kaynak için 4K/120 FPS reddi doğrulandı. |
 | HTTPS MP4 içe aktarma | BLOCKED | Emülatördeki cihaz testi `raw.githubusercontent.com` için DNS çözümleme hatasıyla durdu. Aynı 60 saniyelik MP4 bulut ana makinesinden indirildi ve galeri akışında kullanıldı. |
+| Model indirme ve bütünlük denetimi | PASS | Üç kontrollü regresyon testi geçti. Süresi dolmuş indirme adresi yenilendi, doğrulanmış önbellek ağsız kullanıldı ve yanlış hash taşıyan yansı dosyası reddedildi. |
+| Soğuk önbellekle model hazırlama | BLOCKED | Çalışan bulut ortamı resmî Hugging Face metadata isteğini 403 ile reddetti. Gerekli model manifestleri oluşmadığı için dağıtım APK'sı kapısı açılmadı. |
 | Klip tekrar filtresi ve altyazı düzenleme | PASS | Üç Android birim testi geçti. Kapsam, yinelenen seçimler, sessizlikte aday üretilmemesi ve metin düzeltmesinde kelime zamanlarıydı. |
 | Mevcut özel backend | PASS | `pytest -q backend/tests` ile 10 test geçti. |
 | Türkçe ASR, gömülü altyazı ve hareketli kadraj | BLOCKED | Model erişimi HTTP 403 döndürdü. Türkçe insan sesi benchmark'ı da kaynak indirme aşamasında 403 ile durdu. |
-| 1080p, 2K, 4K, FPS ve süre profilleri | BLOCKED | Yeni Android otomatik akışında üretilmiş MP4 ve fiziksel cihaz ölçümü alınamadı. |
+| Android MP4 kodlayıcısı | PASS | Android 10 cihaz testi 1/1 geçti. Big Buck Bunny kaynağının 1–11. saniyeleri, görüntüleme boyutu 198×352 olan 24 FPS H.264/AAC MP4 olarak dışa aktarıldı. FFmpeg dosyanın tamamını hatasız çözdü. AAC zaman damgası hesaba katıldığında ölçülen altı ses aralığındaki en büyük kayma 5,43 ms idi. |
+| 1080p, 2K, 4K ve yüksek FPS | BLOCKED | Bu profillerle Android otomatik üretimi ve fiziksel cihaz ölçümü alınamadı. |
 | MP4 kaydetme, indirme ve toplu ZIP | BLOCKED | Tam Android üretim akışı APK'ya modeller dahil edilerek henüz koşulmadı. |
 | Dağıtım APK'sı ve GitHub Actions | BLOCKED | Yerel paketleme kontrolü eksik Whisper modeliyle dağıtımı durdurdu. GitHub Actions API erişimi 403 döndürdü. |
 
-Actions iş akışı sözdizimi `actionlint` ile doğrulandı. GitHub'daki özel
-dalda APK derleme ve Android MP4 test iş akışları yer alıyor.
-Modelleri içeren APK başarıyla derlendiğinde artefakt adı
+İlk MP4 kodlayıcı testi, kod çözücü açılırken Media3'ün 25 saniyelik örnek
+zaman aşımına takıldı. 90 saniyelik sınırlı beklemeyle tekrar koşulan test
+çıktıyı üretti. Örnek video, Blender Foundation'ın Big Buck Bunny (CC BY 3.0)
+filminin MediaElement test kaynağından üretildi. Çıktı SHA-256 değeri
+`f635724ae7ee09d8c80697e571eb70277310ccf227dbd8749bc059f9677563d9`.
+
+Actions iş akışı sözdizimi `actionlint` ile doğrulandı. APK yüklemesi, imza
+ve paket içindeki model hash'leri doğrulandıktan ve aynı APK cihaz
+testinden geçtikten sonra açılır. Koşuların sonuçlarını okumak için gereken
+GitHub API isteği bu ortamda 403 döndürdü. Başarılı koşunun artefakt adı
 `RAVNEX-CLIP-Native-Android-APK` ve içindeki kurulum dosyası `app-debug.apk`.
 
 - [APK iş akışı](https://github.com/ravnex-lang/ravnex-clip/actions/workflows/android-apk.yml)

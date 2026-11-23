@@ -7,6 +7,7 @@ import static org.junit.Assert.assertTrue;
 import android.net.Uri;
 import android.os.ParcelFileDescriptor;
 import android.system.Os;
+import androidx.media3.effect.DebugTraceUtil;
 import androidx.test.platform.app.InstrumentationRegistry;
 import java.io.File;
 import java.io.FileOutputStream;
@@ -39,6 +40,8 @@ public final class PortraitExportTest {
                     1000, Math.min(11_000, video.durationMs()), Collections.emptyList());
             assertTrue(project.directory(context).mkdir());
             File output = project.output(context, clip);
+            boolean tracing = DebugTraceUtil.enableTracing;
+            DebugTraceUtil.enableTracing = true;
             try {
                 LocalClipExporter.render(context, project, clip, new AtomicBoolean(), value -> {});
                 SourceVideo rendered = SourceVideo.read(context, Uri.fromFile(output));
@@ -49,6 +52,7 @@ public final class PortraitExportTest {
                 String filename = rendered.height() == 1920 ? "renderer-check-1080p.mp4" : "renderer-check.mp4";
                 Os.rename(output.getPath(), new File(context.getFilesDir(), filename).getPath());
             } finally {
+                DebugTraceUtil.enableTracing = tracing;
                 output.delete();
                 project.directory(context).delete();
             }
