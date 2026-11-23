@@ -1,43 +1,29 @@
-# RAVNEX CLIP — teknik doğrulama raporu (23 Kasım 2026)
+# RAVNEX CLIP — Doğrulama raporu, 23 Kasım 2026
 
-## Uygulama ve sınırlar
+## Kontrol edilen kaynak
 
-RAVNEX CLIP, mevcut depodaki eski OpenShorts/Capacitor tabanından bağımsız yazılan yerel Android istemcisi (`native-android/`) ve self-hosted video motorundan (`backend/`) oluşur. İstemci, sunucu bağlantısı olmadan AI klip üretemez. Sunucu bu çalışma sırasında bir kullanıcının bilgisayarına, özel ağına veya VPS'ine **kurulmadı**. Bu nedenle **tam sürüm değildir**.
+- Native Android: Java + Media3 Transformer 1.11.1, Android compileSdk 36, debug APK versionCode 3, versionName 0.3.0.
+- Self-hosted Python FastAPI/FFmpeg/faster-whisper video motoru.
+- Native app has **two separate modes**: (a) offline local time-distributed 9:16 H264/AAC MP4 clips using phone codecs without any server; (b) richer server-powered ASR/face-motion heuristic selection/captioning requiring a reachable running server.
 
-## Doğrulanmış sonuçlar
+## Doğrulananlar
 
-- Güncel özgün Android APK derlemesi (Java/Android): **başarılı**, [GitHub run #45075890501](https://github.com/ravnex-lang/ravnex-clip/actions/runs/45075890501). APK boyutu 23565 bayt, SHA-256: `d8bd30a4f642b565c2a0e597f1ebb86a745d5713b2f303a7638655210a8fb335`. Gerçek telefon üzerinde kullanılmadı.
-- Yerel testler: **8/8 başarılı**, `python -m pytest -q backend/tests/test_engine.py` (backend klasöründe).
-- Güncel backend CI: **8/8 başarılı**, [GitHub run #45075890638](https://github.com/ravnex-lang/ravnex-clip/actions/runs/45075890638).
-- FFmpeg H.264/AAC MP4 1080×1920, Türkçe Unicode ASS altyazı, ses-video akışı süre farkı <0,18 saniye (sentetik medya örneğinde).
-- Video yükleme, güvenli API anahtarı denetimi, MP4/ZIP indirme, altyazı sözcük düzeltmesi sonrası yeniden MP4 kodlama, manuel kadraj.
-- Hareketli sentetik özneyle otomatik kırpma konumunun değiştiği test edildi; odak komutları 4 Hz aralıklarla doğrusal ara değer üretiyor. Gerçek insan/çok konuşmacılı video kalitesi doğrulanmadı.
-- Dört farklı ASS renk/boyut stili ve üç farklı altyazı konumu için birim testler (altta/ortada/üstte).
-- `faster-whisper tiny` testinde eSpeak sentetik Türkçe ses üzerinde başarısız kalite: "Merhaba. Bukiye. Bukiye. Bukiye. Merhaba. Bukiye.". Bu, kullanıma hazır altyazı kalitesi değildir.
-- `faster-whisper small` ile gerçek insan tarafından okunmuş tek Türkçe değerlendirme sesinde 8 referans sözcükten 2 kelime düzeyinde hata (**WER %25**). Kaynak: LDC2006S33 halka açık değerlendirme WAV; ses telif hakları sahibindedir. Test raporu [GitHub run #45075344163](https://github.com/ravnex-lang/ravnex-clip/actions/runs/45075344163). Bu tek örnek tüm konuşmalar için başarı garantisi değildir.
+- GitHub Actions native Android APK compile **success** on commit `dcc854ed42b8fcba0fcd79a649ecedc2094cc749`; run [#45128762270](https://github.com/ravnex-lang/ravnex-clip/actions/runs/45128762270); APK ~4.6 MB, with compiled Media3 native transformation dependencies.
+- Previous native app emulator UI boot passed; latest app UI emulator smoke [#45128762235](https://github.com/ravnex-lang/ravnex-clip/actions/runs/45128762235) **success**.
+- Backend Python/FFmpeg integration tests locally `8/8 passed` on 23 November, including 1080x1920 H.264, AAC audio sync, Unicode/ASS caption rendering, upload, ZIP, API auth, caption correction, and synthetic motion-based crop track.
+- Real speech Turkish ASR: one human voice 8 reference words, 2 errors, WER 25% with faster-whisper small. This is inadequate for guaranteeing user-specified quality on diverse speech.
 
-## Kalan kritik testler
+## Not yet proven to meet acceptance
 
-- Gerçek fiziksel Android cihazda galeriden içe aktarma, Android depolama izni, bağlantı, senkronizasyon, indirme ve uygulama yaşam döngüsü.
-- Android emülatöre APK yüklenip açılış ekran görüntüsü alındı. İlk test betiğinin final kontrol komutu shell sözdizimi hatasıyla başarısız oldu (uygulama çökmesi değil). Düzeltme sonrası yeniden testin sonucu ayrıca kontrol edilmeli.
-- Birden fazla gerçek Türkçe konuşma kaydında WER/CER, müzik/gürültü ve uzun süreli konuşma testi.
-- Birden çok gerçek yüz, hızlı hareket, kamera değişimi ve yatay 16:9 içinde konuşmacı odaklama testi.
-- 2K/4K çözünürlükte ve 90/120 FPS kodlama, cihazda oynatma ve gerçek performans/termal/maliyet ölçümü.
-- 30+ dakikalık uzun videoda çökme, disk/işlem süresi ve başarısızlık toparlama.
-- Kullanıcının erişebildiği kendi sunucusu. Sunucusuz gerçek üretim **mümkün değil**.
+- Android **offline** MP4 encoding from actual device source through Media3 Transformer: dedicated Android emulator video+audio test at [#45128762307](https://github.com/ravnex-lang/ravnex-clip/actions/runs/45128762307). Consult current run status, not merely successful compilation. An Android emulator is not a physical POCO device.
+- Automatic meaningful highlight selection in offline mode (offline uses time-distributed segments, not AI).
+- Offline Turkish speech recognition, burned subtitles and dynamic face tracking: **not implemented**. These features require the separate backend.
+- No hosted, always-on private video processing server was provisioned; `backend/compose.yaml` is a self-host installation recipe, not a deployment.
+- Speech accuracy on many Turkish voices/music environments, 2K/4K 90/120 FPS across devices, 30+ minute end-to-end stress testing, natural speaker transitions, social network URL downloads, secure internet tunnel, YouTube limitations.
+- Long-term job persistence, retries, concurrent users, storage cleanup and independent Android physical hardware tests.
 
-## Güvenlik / kısıtlar
+## Failure policy
 
-- APK debug imzalıdır. Yeni CI debug derlemesi farklı sertifikayla imzalanabilir, mevcut sürümü üstüne kurmak her zaman çalışmayabilir.
-- Yerel HTTP sadece güvenilir LAN/VPN üzerinde kullanılmalıdır. Dış erişimde HTTPS veya Tailscale/WireGuard ve güçlü API anahtarı gerekir. Anahtarı sohbete veya herkese açık depoya göndermeyin.
-- Bazı YouTube/Vimeo bağlantıları site kısıtları nedeniyle indirilemeyebilir; sadece hak sahipli içerikler içe aktarılmalı.
-- 4K düşük çözünürlüklü kaynağın ayrıntısını artırmaz; 120 FPS kaynakta yoksa kare çoğaltma mümkündür.
-- Kare takipçisi ön yüz algılayıcı bulunmazsa hareket tabanlı odağa geri döner. Bu kalite garantisi değildir.
-- Kalıcı iş kuyruğu, kullanım temizliği, çoklu kullanıcı yetkileri, son kullanıcı uygulama mağazası imzalama/yayınlama bu sürümde yoktur.
+A successful APK compilation means installable code, **not** a ready end-to-end AI product. Hardware encoder errors (unsupported 4K, frame rate) must be surfaced rather than masked. Input FPS limitations and upscaling do not create true detail.
 
-## 23 Kasım son değişiklikleri
-
-- Android APK altyazı: kalın, küçük, sarı, kutulu; konum: alt/orta/üst. Süre seçenekleri 10–600 saniye.
-- Son iş kimliği telefonda saklanır; uygulama yeniden açılınca durum yeniden sorgulanabilir.
-- 4 Hz interpolasyonla daha akıcı kadraj takip komutları.
-- Telefon üzerindeki servis bağlantısı ve cihazda uçtan uca uzun gerçek video üretimi hâlâ doğrulanmadı.
+No paid subscription or public publication has been initiated.
