@@ -151,3 +151,40 @@ def test_caption_style_position_options(tmp_path):
     assert api.validate_options({'caption_style':'box','caption_position':'middle'})['caption_position']=='middle'
     with pytest.raises(Exception):
         api.validate_options({'caption_position':'invalid'})
+
+
+def test_durable_job_records_and_delete(tmp_path, monkeypatch):
+    monkeypatch.setattr(api, 'ROOT', tmp_path)
+    job_id='ff'*16
+    path=tmp_path/job_id
+    path.mkdir()
+    (path/'clip.mp4').write_bytes(b'video')
+    record={'id':job_id, 'state':'ready', 'progress':100, 'source':str(path/'input.mp4'),
+            'directory':str(path),'options':{},'clips':[],'warnings':[]}
+    api.persist_job(record)
+    assert (path/'state.json').is_file()
+    with api.LOCK:
+        api.JOBS.pop(job_id,None)
+    assert api.restore_jobs() >= 1
+    headers={'X-Api-Key':'integration-test-key'}
+    client=TestClient(api.app)
+    assert client.get(f'/jobs/{job_id}',headers=headers).json()['state']=='ready'
+    removed=client.delete(f'/jobs/{job_id}',headers=headers)
+    assert removed.status_code==200
+    assert not path.exists()
+
+
+def test_interrupted_job_restoration(tmp_path, monkeypatch):
+    monkeypatch.setattr(api, 'ROOT', tmp_path)
+    job_id='aa'*16
+    path=tmp_path/job_id
+    path.mkdir()
+    record={'id':job_id,'state':'rendering','progress':50,'source':str(path/'input.mp4'),
+            'directory':str(path),'options':{},'clips':[], 'warnings':[]}
+    api.persist_job(record)
+    with api.LOCK:
+        api.JOBS.pop(job_id,None)
+    api.restore_jobs()
+    with api.LOCK:
+        assert api.JOBS[job_id]['state']=='error'
+    assert json.loads((path/'state.json').read_text('utf8'))['state']=='error'

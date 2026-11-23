@@ -28,6 +28,41 @@ JOBS: dict[str, dict] = {}
 app = FastAPI(title='RAVNEX CLIP Local Engine', version='0.1.0')
 
 
+
+def persist_job(job):
+    """Durable private job metadata; atomic write before announcing ready state."""
+    location = Path(job['directory']).resolve()
+    if location.parent != ROOT.resolve():
+        raise ValueError('İş klasörü geçersiz')
+    location.mkdir(parents=True, exist_ok=True)
+    tmp = location / '.state.partial'
+    tmp.write_text(json.dumps(job, ensure_ascii=False), encoding='utf-8')
+    os.replace(tmp, location / 'state.json')
+
+
+def restore_jobs():
+    """Recover completed jobs on restart; interrupted jobs remain transparently failed."""
+    recovered = {}
+    for state in ROOT.glob('*/state.json'):
+        try:
+            job = json.loads(state.read_text('utf-8'))
+            if job['id'] != state.parent.name: continue
+            if Path(job['directory']).resolve() != state.parent.resolve(): continue
+            if job['state'] not in ('ready', 'error'):
+                job['state'] = 'error'
+                job['error'] = 'Sunucu işlem sırasında yeniden başlatılmış; videoyu tekrar gönderin.'
+                job['progress'] = 0
+                persist_job(job)
+            recovered[job['id']] = job
+        except (KeyError, ValueError, OSError, json.JSONDecodeError):
+            continue
+    with LOCK:
+        JOBS.update(recovered)
+    return len(recovered)
+
+
+restore_jobs()
+
 def guard(x_api_key):
     if API_KEY and not secrets.compare_digest(x_api_key or '', API_KEY):
         raise HTTPException(401, 'Geçersiz erişim anahtarı')
@@ -68,6 +103,7 @@ def progress(job_id, phase, amount):
     with LOCK:
         JOBS[job_id]['state'] = phase
         JOBS[job_id]['progress'] = amount
+        persist_job(JOBS[job_id])
 
 
 def worker(job_id, link=None):
@@ -97,9 +133,11 @@ def worker(job_id, link=None):
         with LOCK:
             JOBS[job_id].update(result)
             JOBS[job_id]['state']='ready'; JOBS[job_id]['progress']=100
+            persist_job(JOBS[job_id])
     except Exception as e:
         with LOCK:
             JOBS[job_id]['state']='error'; JOBS[job_id]['error']=str(e)[:500]; JOBS[job_id]['progress']=0
+            persist_job(JOBS[job_id])
 
 
 def create_job(source, opts, url=None):
@@ -108,7 +146,9 @@ def create_job(source, opts, url=None):
     directory.mkdir(parents=True, exist_ok=False)
     record = {'id': job_id, 'state':'queued','progress':0, 'source':str(source),
               'directory':str(directory),'options':opts,'clips':[], 'warnings':[]}
-    with LOCK: JOBS[job_id] = record
+    with LOCK:
+        JOBS[job_id] = record
+        persist_job(record)
     QUEUE.submit(worker, job_id, url)
     return public(record)
 
@@ -142,7 +182,9 @@ async def file_job(video: UploadFile = File(...), settings: str = Form('{}'), x_
         await video.close()
     record = {'id': job_id, 'state':'queued','progress':0, 'source':str(output),
               'directory':str(directory),'options':opts,'clips':[], 'warnings':[]}
-    with LOCK: JOBS[job_id] = record
+    with LOCK:
+        JOBS[job_id] = record
+        persist_job(record)
     QUEUE.submit(worker, job_id)
     return public(record)
 
@@ -236,4 +278,22 @@ def correct_clip(job_id: str, index: int, correction: CaptionCorrection, x_api_k
         clip['captions'] = updated
         bundle = directory / 'ravnex-clips.zip'
         if bundle.exists(): bundle.unlink()
+        persist_job(job)
         return {'ok': True, 'clip': clip}
+
+
+@app.delete('/jobs/{job_id}')
+def delete_job(job_id: str, x_api_key: str | None = Header(None)):
+    """Delete finished job media safely, freeing disk without touching an active worker."""
+    guard(x_api_key)
+    with LOCK:
+        job = JOBS.get(job_id)
+        if job is None: raise HTTPException(404, 'İş bulunamadı')
+        if job['state'] not in ('ready', 'error'):
+            raise HTTPException(409, 'Çalışan işlem silinemez')
+        directory = Path(job['directory']).resolve()
+        if directory.parent != ROOT.resolve():
+            raise HTTPException(500, 'İş klasörü güvenli değil')
+        shutil.rmtree(directory, ignore_errors=False)
+        del JOBS[job_id]
+    return {'ok':True, 'deleted':job_id}
