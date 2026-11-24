@@ -6,6 +6,7 @@ import android.media.MediaCodec;
 import android.media.MediaExtractor;
 import android.media.MediaFormat;
 import android.net.Uri;
+import android.os.SystemClock;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -18,6 +19,7 @@ final class PcmAudio {
     static final int RATE = 16000;
     private static final int WINDOW = 26 * RATE;
     private static final int OVERLAP = 2 * RATE;
+    private static final long DECODER_STALL_MS = 45_000;
 
     interface Window { void accept(long startUs, float[] samples) throws Exception; }
 
@@ -44,11 +46,12 @@ final class PcmAudio {
             started = true;
             PcmAudio audio = new PcmAudio(receiver);
             MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
+            MediaFormat decodedFormat = null;
             boolean feeding = true;
-            int idle = 0;
+            long lastProgressMs = SystemClock.elapsedRealtime();
             while (!cancelled.get()) {
                 if (feeding) {
-                    int index = decoder.dequeueInputBuffer(10_000);
+                    int index = decoder.dequeueInputBuffer(0);
                     if (index >= 0) {
                         ByteBuffer buffer = decoder.getInputBuffer(index);
                         buffer.clear();
@@ -60,28 +63,31 @@ final class PcmAudio {
                             decoder.queueInputBuffer(index, 0, length, extractor.getSampleTime(), 0);
                             extractor.advance();
                         }
+                        lastProgressMs = SystemClock.elapsedRealtime();
                     }
                 }
                 int index = decoder.dequeueOutputBuffer(info, 10_000);
                 if (index >= 0) {
-                    idle = 0;
                     try {
                         if (info.size > 0) {
                             ByteBuffer bytes = decoder.getOutputBuffer(index).order(ByteOrder.nativeOrder());
                             bytes.position(info.offset);
                             bytes.limit(info.offset + info.size);
-                            audio.consume(bytes, decoder.getOutputFormat(index), info.presentationTimeUs);
+                            if (decodedFormat == null) decodedFormat = decoder.getOutputFormat(index);
+                            audio.consume(bytes, decodedFormat, info.presentationTimeUs);
                         }
                     } finally {
                         decoder.releaseOutputBuffer(index, false);
                     }
+                    lastProgressMs = SystemClock.elapsedRealtime();
                     if ((info.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
                         audio.finish();
                         return;
                     }
-                } else if (feeding || index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
-                    idle = 0;
-                } else if (++idle > 1500) {
+                } else if (index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                    decodedFormat = decoder.getOutputFormat();
+                    lastProgressMs = SystemClock.elapsedRealtime();
+                } else if (SystemClock.elapsedRealtime() - lastProgressMs >= DECODER_STALL_MS) {
                     throw new IOException("Ses kod çözücüsü zaman aşımına uğradı.");
                 }
             }
@@ -129,13 +135,14 @@ final class PcmAudio {
             count = 0;
         }
         int frames = bytes.remaining() / ((encoding == AudioFormat.ENCODING_PCM_FLOAT ? 4 : 2) * channels);
+        double sourceSampleUs = 1_000_000d / sourceRate;
         for (int frame = 0; frame < frames; frame++) {
             float value = 0;
             for (int channel = 0; channel < channels; channel++) {
                 value += encoding == AudioFormat.ENCODING_PCM_FLOAT ? bytes.getFloat() : bytes.getShort() / 32768f;
             }
             value /= channels;
-            long timeUs = pts + Math.round(frame * (1_000_000d / sourceRate));
+            long timeUs = pts + Math.round(frame * sourceSampleUs);
             sum += value;
             count++;
             while (nextSampleUs <= timeUs) {

@@ -1,3 +1,46 @@
+# RAVNEX CLIP Android doğrulaması — 24 Kasım 2026
+
+**INCOMPLETE.** Model dosyalarını içeren güncel APK ve gerçek Türkçe konuşmadan
+başlayan tam AI üretim zinciri bu oturumda doğrulanamadı.
+
+| Kontrol | Sonuç | Ölçülen kapsam ve kanıt |
+| --- | --- | --- |
+| Android derleme, imza ve açılış | PASS | SDK 36 ile uygulama ve test APK'ları derlendi. Yerel test APK'sı imza ve 16 KB hizalama kontrolünden geçti, Android 10 x86_64 emülatörüne kuruldu. |
+| Galeri ve kaynak önizleme | PASS | Cihaz testi 1/1. 60,14 saniyelik sesli MP4 seçildi, kaynak bilgisi ekranda gösterildi, dosya boyutu okundu ve Media3 önizlemesi açıldı. |
+| Doğrudan HTTPS video | BLOCKED | Emülatör `raw.githubusercontent.com` adını çözümleyemedi. Uygulama kullanıcıya Türkçe hata mesajı gösterdi. |
+| 10 saniyelik klip dışa aktarma | PASS | Kodlayıcı üç adet 10 saniyelik test klibi üretti. |
+| 15–120 saniye ve üzeri klipler | BLOCKED | Bu sürelerdeki AI seçimi ve dışa aktarma kapasitesi ölçülmedi. |
+| 5 dakikalık ses çözme ve iptal | PASS | Cihaz testi 1/1. Tekrarlanarak 300,009 saniyeye uzatılan 25,53 MB MP4'ün sesi 112,46 saniyede çözüldü. 13 PCM penceresi gözlendi, en büyük pencere 26 saniyeydi ve örneklenen en yüksek işlem belleği 65.747 KiB PSS oldu. İlk pencereden sonra iptal edilen ikinci okumada kod çözücü kapandı. |
+| 30 dakikalık ses çözme | FAIL | 153,16 MB tekrarlı kaynakla ilk deneme, hızlandırmasız emülatörün 510 saniyelik test sınırında durdu. Biçim sorgularının azaltılmasından sonra 5 dakikalık test tamamlandı. |
+| 9:16 H.264/AAC, gerçek 24 ve 30 FPS | PASS | İki 198×352 / 24 FPS ve bir 144×256 / 30 FPS çıktı FFprobe ile ölçüldü. FFmpeg üç dosyayı baştan sona hatasız çözdü. |
+| Ses ve video zaman çizelgesi | PASS | Üç çıktının ses izi okundu. Kaynakla karşılaştırılan toplam 15 ses penceresinde AAC zaman damgası hesaba katıldığında fark 1 ms'nin altında kaldı. Türkçe altyazı senkronu ayrıca doğrulama gerektiriyor. |
+| 1080p, 2K, 4K ve 45–120 FPS | BLOCKED | Yetersiz kaynak için 4K/120 FPS reddi doğrulandı. Yüksek profillerde gerçek MP4 ve POCO cihaz ölçümü alınamadı. |
+| MP4 kaydetme, indirme, paylaşım menüsü ve ZIP | PASS | Cihaz testi 1/1. MP4 önizlendi ve galeriye yazıldı. Android paylaşım menüsü açıldı. Tek MP4 ve iki MP4 içeren ZIP, İndirilenler klasörüne kaydedildi. ZIP içeriği ve tek dosya SHA-256 ile orijinal çıktılarla karşılaştırıldı. |
+| Klip tekrar filtresi, altyazı düzenleme ve yarım kalan üretim | PASS | Beş Android birim testi geçti. Süre ve klip sayısı sınırına göre yalnızca yarım kalan otomatik kliplerin seçildiği sınandı. Tam AI akışında yeniden başlatma ayrıca doğrulanmalı. |
+| Model indirme regresyonları | PASS | Kontrollü model indirme testleri 3/3. APK'dan çıkarılan model için SHA-256 kontrolü ve yanlış önbellek kopyasının yenilenmesi eklendi. |
+| Paketli modellerin Android'de yüklenmesi | BLOCKED | Gerçek model dosyasının ilk açılışı ve doğrulanmış model önbelleğiyle tekrar açılış denenemedi. |
+| Gerçek Türkçe ASR, AI klip seçimi, hareketli yüz kadrajı ve gömülü altyazı | BLOCKED | Çalışan ortam, resmî Hugging Face metadata adresini ve Türkçe test veri adreslerini HTTP 403 ile reddetti. Bu özelliklere ait çıktı kanıtı üretilmedi. |
+| Son GitHub Actions APK ve POCO X8 Pro | BLOCKED | GitHub API 403 döndürdü. [45278008740 koşusunun](https://github.com/ravnex-lang/ravnex-clip/actions/runs/45278008740) modelleri ve imzası doğrulanamadı. Fiziksel POCO cihazı bağlı değildi. |
+| Ayrı FastAPI/FFmpeg backend | PASS | Mevcut entegrasyon testleri 10/10 geçti. |
+
+Yazılım emülasyonunda test edilen iki 24 FPS MP4, Blender Foundation'ın
+Big Buck Bunny (CC BY 3.0) filminden Android kodlayıcısıyla üretildi.
+Android'in İndirilenler klasöründen alınan ZIP'in SHA-256 değeri
+`7fba09af427e2d44dcb5d03f2ea8ba39e9627b4f8948f6db708efb3aebca3f79`.
+ZIP testi, ilk dosya seçicisi denemesinin ardından doğrudan MediaStore
+kaydıyla tekrar çalıştırıldı. Her iki MP4, arşivde yeniden doğrulandı.
+
+Kullanılan emülatörde KVM yoktu. Telefon termal sınırları ve AI modelinin
+uzun videodaki süresi için bu ölçümlerden sonuç çıkarılmaz.
+
+- [PR #5 kontrol sayfası](https://github.com/ravnex-lang/ravnex-clip/pull/5/checks)
+- [APK iş akışı](https://github.com/ravnex-lang/ravnex-clip/actions/workflows/android-apk.yml)
+- [Android MP4 test iş akışı](https://github.com/ravnex-lang/ravnex-clip/actions/workflows/android-local-video.yml)
+
+---
+
+## Önceki doğrulamalar
+
 # RAVNEX CLIP Android doğrulaması — 23 Kasım 2026
 
 **INCOMPLETE.** Modelleri içeren dağıtım APK'sı ve Android'de baştan sona üretilmiş
