@@ -2,12 +2,24 @@ plugins { id 'com.android.application' }
 android {
     namespace 'com.ravnex.clip'
     compileSdk 36
+    ndkVersion '27.3.13750724'
+    sourceSets.main.assets.srcDir rootProject.file('.offline/assets')
+    androidResources { noCompress += ['onnx', 'bin', 'task'] }
+    externalNativeBuild { cmake { path 'src/main/cpp/CMakeLists.txt'; version '3.22.1' } }
     defaultConfig {
         applicationId 'com.ravnex.clip'
         minSdk 26
-        targetSdk 28
-        versionCode 4
-        versionName '0.3.1'
+        targetSdk 35
+        versionCode 5
+        versionName '0.4.0'
+        testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
+        ndk { abiFilters 'arm64-v8a', 'x86_64' }
+        externalNativeBuild {
+            cmake {
+                arguments '-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON',
+                    "-DWHISPER_SOURCE_DIR=${rootProject.file('.offline/whisper.cpp').absolutePath}"
+            }
+        }
     }
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17
@@ -19,4 +31,51 @@ dependencies {
     implementation 'androidx.media3:media3-transformer:1.11.1'
     implementation 'androidx.media3:media3-effect:1.11.1'
     implementation 'androidx.media3:media3-common:1.11.1'
+    implementation 'androidx.media3:media3-exoplayer:1.11.1'
+    implementation 'androidx.media3:media3-ui:1.11.1'
+    implementation 'androidx.core:core:1.15.0'
+    implementation 'com.microsoft.onnxruntime:onnxruntime-android:1.22.0'
+    implementation 'com.google.mediapipe:tasks-vision:0.10.29'
+    testImplementation 'junit:junit:4.13.2'
+    androidTestImplementation 'androidx.test:runner:1.6.2'
+    androidTestImplementation 'androidx.test.uiautomator:uiautomator:2.3.0'
+}
+if (providers.gradleProperty('requireOfflineAssets').isPresent()) {
+    def verifyOfflineAssets = tasks.register('verifyOfflineAssets') {
+        doLast {
+            def assets = rootProject.file('.offline/assets')
+            def names = ['whisper-small-q5_1.bin', 'e5-small-int8.onnx', 'e5-tokenizer.json', 'face-landmarker.task']
+            def provenance = new File(assets, 'model-versions.txt')
+            def manifest = new File(assets, 'model-checksums.txt')
+            if (!provenance.isFile() || provenance.length() == 0 || !manifest.isFile()) {
+                throw new GradleException('Missing verified offline asset manifests. Run prepare-offline.sh.')
+            }
+            def checksums = [:]
+            manifest.eachLine { line ->
+                def fields = line.split('  ', 2)
+                if (fields.length != 2 || !(fields[0] ==~ /[0-9a-f]{64}/)
+                        || !names.contains(fields[1]) || checksums.put(fields[1], fields[0]) != null) {
+                    throw new GradleException('Invalid offline asset checksum manifest. Run prepare-offline.sh.')
+                }
+            }
+            names.each { name ->
+                def file = new File(assets, name)
+                if (!file.isFile() || file.length() == 0 || !checksums.containsKey(name)) {
+                    throw new GradleException("Missing verified offline asset: ${name}. Run prepare-offline.sh.")
+                }
+                def digest = java.security.MessageDigest.getInstance('SHA-256')
+                file.withInputStream { input ->
+                    byte[] buffer = new byte[65536]
+                    for (int count = input.read(buffer); count != -1; count = input.read(buffer)) {
+                        digest.update(buffer, 0, count)
+                    }
+                }
+                def actual = java.util.HexFormat.of().formatHex(digest.digest())
+                if (actual != checksums[name]) {
+                    throw new GradleException("Offline asset checksum mismatch: ${name}. Run prepare-offline.sh.")
+                }
+            }
+        }
+    }
+    tasks.named('preBuild').configure { dependsOn verifyOfflineAssets }
 }

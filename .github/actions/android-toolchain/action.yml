@@ -1,0 +1,24 @@
+name: Prepare RAVNEX Android toolchain and offline models
+description: Install the pinned SDK components and verify the on-device model assets
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-java@v4
+      with:
+        distribution: temurin
+        java-version: '17'
+    - uses: gradle/actions/setup-gradle@v4
+      with:
+        gradle-version: '8.11.1'
+    - shell: bash
+      run: |
+        sdkmanager="$(command -v sdkmanager || true)"
+        if [[ -z "$sdkmanager" ]]; then sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"; fi
+        "$sdkmanager" --install 'platforms;android-36' 'build-tools;35.0.0' 'ndk;27.3.13750724' 'cmake;3.22.1'
+    - uses: actions/cache@v4
+      with:
+        path: native-android/.offline
+        key: android-offline-v2-${{ hashFiles('native-android/prepare-offline.sh') }}
+        restore-keys: android-offline-v2-
+    - shell: bash
+      run: bash native-android/prepare-offline.sh
