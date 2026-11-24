@@ -4,15 +4,16 @@ import ai.onnxruntime.OnnxTensor;
 import ai.onnxruntime.OrtEnvironment;
 import ai.onnxruntime.OrtSession;
 import android.content.Context;
-import java.io.ByteArrayOutputStream;
-import java.io.InputStream;
+import android.util.JsonReader;
+import java.io.IOException;
+import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.text.Normalizer;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Map;
-import org.json.JSONArray;
-import org.json.JSONObject;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /** XLM-R Unigram tokenization and the multilingual E5 attention-masked mean embedding. */
 final class SemanticModel implements AutoCloseable {
@@ -23,40 +24,72 @@ final class SemanticModel implements AutoCloseable {
     private final int unknown;
 
     private static final class Node {
-        final Map<Integer, Node> children = new HashMap<>();
+        Map<Integer, Node> children;
         int id = -1;
         double score;
+
+        Node child(int code) {
+            if (children == null) children = new HashMap<>();
+            return children.computeIfAbsent(code, unused -> new Node());
+        }
     }
 
-    SemanticModel(Context context) throws Exception {
-        String config;
-        try (InputStream input = context.getAssets().open("e5-tokenizer.json");
-             ByteArrayOutputStream bytes = new ByteArrayOutputStream()) {
-            byte[] buffer = new byte[65536];
-            int n;
-            while ((n = input.read(buffer)) != -1) bytes.write(buffer, 0, n);
-            config = new String(bytes.toByteArray(), StandardCharsets.UTF_8);
-        }
-        JSONObject model = new JSONObject(config).getJSONObject("model");
-        if (!"Unigram".equals(model.getString("type"))) {
-            throw new IllegalArgumentException("Klip modelinin sözcük ayrıştırıcısı uyumsuz.");
-        }
-        unknown = model.getInt("unk_id");
-        JSONArray vocabulary = model.getJSONArray("vocab");
-        for (int i = 0; i < vocabulary.length(); i++) {
-            if (i < 4) continue;
-            JSONArray piece = vocabulary.getJSONArray(i);
-            Node node = root;
-            for (int code : piece.getString(0).codePoints().toArray()) {
-                node = node.children.computeIfAbsent(code, unused -> new Node());
+    SemanticModel(Context context, AtomicBoolean cancelled) throws Exception {
+        var file = OfflineModels.file(context, "e5-small-int8.onnx", cancelled);
+        int unknownId = -1;
+        try (var input = context.getAssets().open("e5-tokenizer.json");
+             var reader = new JsonReader(new InputStreamReader(input, StandardCharsets.UTF_8))) {
+            reader.beginObject();
+            while (reader.hasNext()) {
+                if (reader.nextName().equals("model")) unknownId = readModel(reader, cancelled);
+                else reader.skipValue();
             }
-            node.id = i;
-            node.score = piece.getDouble(1);
+            reader.endObject();
         }
+        if (unknownId < 0) throw new IOException("Klip modelinin sözcük ayrıştırıcısı uyumsuz.");
+        unknown = unknownId;
         try (OrtSession.SessionOptions options = new OrtSession.SessionOptions()) {
             options.setIntraOpNumThreads(2);
-            session = environment.createSession(OfflineModels.file(context, "e5-small-int8.onnx").getPath(), options);
+            session = environment.createSession(file.getPath(), options);
         }
+    }
+
+    private int readModel(JsonReader reader, AtomicBoolean cancelled) throws IOException {
+        int unknownId = -1;
+        boolean unigram = false;
+        reader.beginObject();
+        while (reader.hasNext()) {
+            switch (reader.nextName()) {
+                case "type" -> unigram = "Unigram".equals(reader.nextString());
+                case "unk_id" -> unknownId = reader.nextInt();
+                case "vocab" -> {
+                    int id = 0;
+                    reader.beginArray();
+                    while (reader.hasNext()) {
+                        if (cancelled.get()) throw new CancellationException();
+                        reader.beginArray();
+                        String piece = reader.nextString();
+                        double score = reader.nextDouble();
+                        reader.endArray();
+                        if (id >= 4) {
+                            Node node = root;
+                            for (int offset = 0; offset < piece.length();) {
+                                int code = piece.codePointAt(offset);
+                                node = node.child(code);
+                                offset += Character.charCount(code);
+                            }
+                            node.id = id;
+                            node.score = score;
+                        }
+                        id++;
+                    }
+                    reader.endArray();
+                }
+                default -> reader.skipValue();
+            }
+        }
+        reader.endObject();
+        return unigram && root.children != null ? unknownId : -1;
     }
 
     long[] tokenize(String text) {
@@ -76,6 +109,7 @@ final class SemanticModel implements AutoCloseable {
             }
             Node node = root;
             for (int j = i; j < chars.length; j++) {
+                if (node.children == null) break;
                 node = node.children.get(chars[j]);
                 if (node == null) break;
                 if (node.id >= 0 && score[i] + node.score > score[j + 1]) {

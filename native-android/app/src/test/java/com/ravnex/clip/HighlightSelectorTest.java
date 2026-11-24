@@ -42,6 +42,30 @@ public class HighlightSelectorTest {
         assertFalse(extraWord.words().stream().anyMatch(word -> word.endMs() <= word.startMs()));
     }
 
+    @Test public void interruptedBatchResumesOnlyUnfinishedClipsWithinRequestedDuration() {
+        var project = new ClipProject(null, "Video", new SourceVideo(1920, 1080, 120_000, 30, true, 4096));
+        var saved = new ClipProject.Clip("saved", "Hazır", 0, 15_000, List.of());
+        saved.ready = true;
+        saved.pendingGeneration = true;
+        var shortPending = new ClipProject.Clip("pending", "Yarım", 16_000, 31_000, List.of());
+        shortPending.pendingGeneration = true;
+        var longPending = new ClipProject.Clip("long", "Uzun", 32_000, 62_000, List.of());
+        longPending.pendingGeneration = true;
+        var edited = new ClipProject.Clip("edited", "Düzenlendi", 63_000, 76_000, List.of());
+        project.clips.addAll(List.of(saved, shortPending, longPending, edited));
+
+        assertEquals(List.of(shortPending), project.pendingClips(15_000, 3));
+        assertEquals(List.of(shortPending), project.pendingClips(45_000, 1));
+        assertEquals(List.of(shortPending, longPending), project.pendingClips(45_000, 4));
+    }
+
+    @Test public void silentSourceIsImportableButCannotStartSpeechAnalysis() {
+        var silent = new SourceVideo(1920, 1080, 60_000, 30, false, 4096);
+        var withAudio = new SourceVideo(1920, 1080, 60_000, 30, true, 4096);
+        assertTrue(silent.analysisBlock().contains("ses izi"));
+        assertEquals(null, withAudio.analysisBlock());
+    }
+
     private static void append(List<OfflineSpeech.Word> words, long start, String sample) {
         for (String value : sample.split(" ")) {
             words.add(new OfflineSpeech.Word(start, start + 550, value, 0.88f));

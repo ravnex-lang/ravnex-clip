@@ -23,7 +23,7 @@ final class OfflineSpeech {
 
     static List<Word> recognize(Context context, Uri uri, AtomicBoolean cancelled, Progress progress)
             throws Exception {
-        File model = OfflineModels.file(context, "whisper-small-q5_1.bin");
+        File model = OfflineModels.file(context, "whisper-small-q5_1.bin", cancelled);
         long handle = open(model.getAbsolutePath());
         if (handle == 0) throw new IOException("Türkçe konuşma modeli açılamadı.");
         List<Word> words = new ArrayList<>();

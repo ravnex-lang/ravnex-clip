@@ -7,12 +7,14 @@ import android.media.MediaExtractor;
 import android.media.MediaFormat;
 import android.media.MediaMetadataRetriever;
 import android.net.Uri;
+import android.provider.OpenableColumns;
+import java.io.File;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Locale;
 
-record SourceVideo(int width, int height, long durationMs, double fps, boolean audio) {
+record SourceVideo(int width, int height, long durationMs, double fps, boolean audio, long sizeBytes) {
     record Profile(int height, int fps) {
         int width() { return height * 9 / 16; }
         String label() { return width() + "×" + height + " · " + fps + " FPS"; }
@@ -57,10 +59,31 @@ record SourceVideo(int width, int height, long durationMs, double fps, boolean a
             }
             Collections.sort(deltas);
             double fps = deltas.isEmpty() ? 0 : 1_000_000d / deltas.get((int)((deltas.size() - 1) * 0.85));
-            return new SourceVideo(width, height, duration, fps, hasAudio);
+            return new SourceVideo(width, height, duration, fps, hasAudio, sourceSize(context, source));
         } finally {
             try { extractor.release(); } finally { info.release(); }
         }
+    }
+
+    private static long sourceSize(Context context, Uri source) {
+        if ("file".equals(source.getScheme())) return new File(source.getPath()).length();
+        try (var rows = context.getContentResolver().query(source, new String[] { OpenableColumns.SIZE },
+                null, null, null)) {
+            if (rows != null && rows.moveToFirst()) {
+                int column = rows.getColumnIndex(OpenableColumns.SIZE);
+                if (column >= 0 && !rows.isNull(column)) return rows.getLong(column);
+            }
+        } catch (RuntimeException ignored) {
+            // Some document providers expose a stream without a known length.
+        }
+        return -1;
+    }
+
+    String analysisBlock() {
+        if (!audio) return "Konuşma analizi için kaynakta ses izi gerekli.";
+        if (durationMs < HighlightSelector.MIN_MS) return "Klip üretmek için en az 10 saniyelik kaynak seçin.";
+        if (durationMs > ClipProject.MAX_DURATION_MS) return "Kaynak, analiz için 90 dakika sınırını aşıyor.";
+        return null;
     }
 
     private static int get(MediaMetadataRetriever info, int key) {

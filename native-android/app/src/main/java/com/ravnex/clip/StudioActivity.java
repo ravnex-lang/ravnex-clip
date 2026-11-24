@@ -165,8 +165,12 @@ public final class StudioActivity extends Activity {
             project = newProject;
             if (project == null) return;
             SourceVideo data = project.source;
-            sourceInfo.setText(String.format(Locale.forLanguageTag("tr"), "%s\n%d×%d · %.1f FPS · %.1f sn",
-                    project.name, data.width(), data.height(), data.fps(), data.durationMs() / 1000d));
+            String size = data.sizeBytes() >= 0
+                    ? android.text.format.Formatter.formatFileSize(this, data.sizeBytes())
+                    : "Boyut bilinmiyor";
+            sourceInfo.setText(String.format(Locale.forLanguageTag("tr"),
+                    "%s\n%d×%d · %.1f FPS · %.1f sn\n%s · %s", project.name, data.width(), data.height(),
+                    data.fps(), data.durationMs() / 1000d, size, data.audio() ? "Ses var" : "Ses izi yok"));
             if (settings && project.profile != null) {
                 quality.setSelection(HEIGHTS.length - 1);
                 set(quality, HEIGHTS, project.profile.height());
@@ -185,7 +189,11 @@ public final class StudioActivity extends Activity {
         if (generate == null) return;
         boolean busy = starting || ClipService.busy;
         for (View input : inputs) input.setEnabled(!busy);
-        String reason = project == null ? "Bir kaynak video seçin." : project.source.unsupported(profile());
+        String reason = "Bir kaynak video seçin.";
+        if (project != null) {
+            reason = project.source.analysisBlock();
+            if (reason == null) reason = project.source.unsupported(profile());
+        }
         availability.setText(reason == null ? profile().label() + " · Kaynak ve kodlayıcı ön kontrolü uygun." : reason);
         generate.setEnabled(!busy && reason == null);
         cancel.setVisibility(busy ? View.VISIBLE : View.GONE);
@@ -293,6 +301,11 @@ public final class StudioActivity extends Activity {
         backdrop.setText("Altyazı arka planı");
         backdrop.setChecked(clip.style.box());
         form.addView(backdrop);
+        Spinner font = option(form, "Altyazı yazı stili", new String[] {"Modern", "Sade", "Kompakt"}, clip.style.font());
+        Switch highlight = new Switch(this);
+        highlight.setText("Okunan kelimeyi vurgula");
+        highlight.setChecked(clip.style.highlight());
+        form.addView(highlight);
         ScrollView scroll = new ScrollView(this);
         scroll.addView(form);
         AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Klip düzenleme").setView(scroll)
@@ -313,7 +326,8 @@ public final class StudioActivity extends Activity {
                 if (textSize < 65 || textSize > 150) { size.setError("%65–150 arası girin."); return; }
                 if (name.isEmpty()) { title.setError("Bir klip adı girin."); return; }
                 boolean rangeChanged = from != clip.startMs || to != clip.endMs;
-                ClipProject.Style style = new ClipProject.Style(textSize, placement.getSelectedItemPosition(), backdrop.isChecked());
+                ClipProject.Style style = new ClipProject.Style(textSize, placement.getSelectedItemPosition(),
+                        backdrop.isChecked(), font.getSelectedItemPosition(), highlight.isChecked());
                 if (rangeChanged) {
                     List<ClipProject.Caption> combined = new ArrayList<>();
                     combined.addAll(ClipProject.captions(project.words, from, Math.min(to, clip.startMs)));

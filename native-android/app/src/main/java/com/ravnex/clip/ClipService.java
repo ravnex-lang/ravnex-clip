@@ -97,9 +97,6 @@ public final class ClipService extends Service {
             requireActive();
             publish("Kaynak video okunuyor…");
             SourceVideo properties = SourceVideo.read(this, uri);
-            if (properties.durationMs() < HighlightSelector.MIN_MS) throw new IOException("Video en az 10 saniye olmalı.");
-            if (properties.durationMs() > ClipProject.MAX_DURATION_MS) throw new IOException("Kaynak 90 dakika sınırını aşıyor.");
-            if (!properties.audio()) throw new IOException("Kaynak videoda konuşma analizi için ses izi gerekli.");
             String title = intent.getStringExtra("name");
             new ClipProject(uri, title == null ? "Bağlantı videosu" : title, properties).save(this);
             cached = null;
@@ -111,7 +108,18 @@ public final class ClipService extends Service {
 
     private void generate(Intent intent) throws Exception {
         ClipProject project = project();
+        String analysisBlock = project.source.analysisBlock();
+        if (analysisBlock != null) throw new IOException(analysisBlock);
         SourceVideo.Profile profile = profile(project, intent);
+        int wanted = intent.getIntExtra("count", 3);
+        long maxDuration = intent.getIntExtra("seconds", 30) * 1000L;
+        List<ClipProject.Clip> pending = project.pendingClips(maxDuration, wanted);
+        if (!pending.isEmpty()) {
+            project.profile = profile;
+            publish("Yarım kalan klipler yeniden üretiliyor…");
+            export(project, pending, pending.size());
+            return;
+        }
         if (project.words.isEmpty()) {
             publish("Türkçe konuşma modeli hazırlanıyor…");
             project.words = OfflineSpeech.recognize(this, project.input, cancel,
@@ -121,14 +129,13 @@ public final class ClipService extends Service {
         }
         publish("Konuşma içeriğine göre farklı klipler seçiliyor…");
         List<HighlightSelector.Span> spans;
-        int wanted = intent.getIntExtra("count", 3);
         List<HighlightSelector.Span> before = new ArrayList<>();
         for (ClipProject.Clip clip : project.clips) {
             before.add(new HighlightSelector.Span(clip.startMs, clip.endMs, clip.title));
         }
-        try (SemanticModel model = new SemanticModel(this)) {
+        try (SemanticModel model = new SemanticModel(this, cancel)) {
             spans = HighlightSelector.select(project.words, project.source.durationMs(),
-                    intent.getIntExtra("seconds", 30) * 1000L, wanted, before, cancel, model::embed);
+                    maxDuration, wanted, before, cancel, model::embed);
         }
         if (spans.isEmpty()) throw new IOException("Bu süre sınırında tamamlanmış konuşma bölümü bulunamadı.");
         project.profile = profile;
@@ -137,6 +144,7 @@ public final class ClipService extends Service {
         for (HighlightSelector.Span span : spans) {
             ClipProject.Clip clip = new ClipProject.Clip(UUID.randomUUID().toString(), span.title(),
                     span.startMs(), span.endMs(), ClipProject.captions(project.words, span.startMs(), span.endMs()));
+            clip.pendingGeneration = true;
             newClips.add(clip);
         }
         project.clips.addAll(newClips);
@@ -187,6 +195,7 @@ public final class ClipService extends Service {
                 LocalClipExporter.render(this, project, clip, cancel,
                         percent -> publish(label + "MP4 üretiliyor · %" + percent));
                 clip.ready = true;
+                clip.pendingGeneration = false;
                 project.save(this);
             }
         }

@@ -55,8 +55,8 @@ final class ClipProject {
         }
     }
 
-    record Style(int size, int position, boolean box) {}
-    static final Style DEFAULT_STYLE = new Style(100, 0, true);
+    record Style(int size, int position, boolean box, int font, boolean highlight) {}
+    static final Style DEFAULT_STYLE = new Style(100, 0, true, 0, true);
 
     static final class Clip {
         final String id;
@@ -68,6 +68,7 @@ final class ClipProject {
         List<Caption> captions;
         List<SpeakerTrack.Point> track = new ArrayList<>();
         boolean ready;
+        boolean pendingGeneration;
 
         Clip(String id, String title, long startMs, long endMs, List<Caption> captions) {
             this.id = id;
@@ -101,6 +102,17 @@ final class ClipProject {
 
     File output(Context context, Clip clip) { return new File(directory(context), clip.id + ".mp4"); }
 
+    List<Clip> pendingClips(long maxDurationMs, int limit) {
+        List<Clip> pending = new ArrayList<>();
+        for (Clip clip : clips) {
+            if (pending.size() >= limit) break;
+            if (clip.pendingGeneration && !clip.ready && clip.endMs - clip.startMs <= maxDurationMs) {
+                pending.add(clip);
+            }
+        }
+        return pending;
+    }
+
     static List<Caption> captions(List<OfflineSpeech.Word> words, long startMs, long endMs) {
         List<Caption> captions = new ArrayList<>();
         if (endMs <= startMs) return captions;
@@ -133,7 +145,8 @@ final class ClipProject {
         JSONObject data = new JSONObject();
         data.put("version", 1).put("id", id).put("source", input.toString()).put("name", name)
                 .put("width", source.width()).put("height", source.height()).put("duration", source.durationMs())
-                .put("fps", source.fps()).put("audio", source.audio()).put("generation", generation);
+                .put("fps", source.fps()).put("audio", source.audio()).put("sourceBytes", source.sizeBytes())
+                .put("generation", generation);
         if (profile != null) data.put("profile", new JSONArray().put(profile.height()).put(profile.fps()));
         JSONArray transcription = new JSONArray();
         for (OfflineSpeech.Word word : words) {
@@ -157,7 +170,8 @@ final class ClipProject {
             entries.put(new JSONObject().put("id", clip.id).put("title", clip.title).put("start", clip.startMs)
                     .put("end", clip.endMs).put("captions", captionData).put("ready", clip.ready)
                     .put("manual", clip.manualX).put("size", clip.style.size()).put("position", clip.style.position())
-                    .put("box", clip.style.box()).put("track", track));
+                    .put("box", clip.style.box()).put("font", clip.style.font()).put("highlight", clip.style.highlight())
+                    .put("pendingGeneration", clip.pendingGeneration).put("track", track));
         }
         data.put("clips", entries);
         write(new AtomicFile(new File(dir, "project.json")), data.toString());
@@ -172,7 +186,7 @@ final class ClipProject {
         JSONObject data = new JSONObject(new String(new AtomicFile(path).readFully(), StandardCharsets.UTF_8));
         if (data.getInt("version") != 1) throw new IllegalStateException("Proje sürümü desteklenmiyor.");
         SourceVideo info = new SourceVideo(data.getInt("width"), data.getInt("height"), data.getLong("duration"),
-                data.getDouble("fps"), data.getBoolean("audio"));
+                data.getDouble("fps"), data.getBoolean("audio"), data.optLong("sourceBytes", -1));
         ClipProject project = new ClipProject(id, Uri.parse(data.getString("source")), data.getString("name"), info);
         project.generation = data.optInt("generation");
         JSONArray profile = data.optJSONArray("profile");
@@ -200,7 +214,8 @@ final class ClipProject {
             }
             Clip clip = new Clip(UUID.fromString(item.getString("id")).toString(), item.getString("title"),
                     item.getLong("start"), item.getLong("end"), captions);
-            clip.style = new Style(item.getInt("size"), item.getInt("position"), item.getBoolean("box"));
+            clip.style = new Style(item.getInt("size"), item.getInt("position"), item.getBoolean("box"),
+                    item.optInt("font", DEFAULT_STYLE.font()), item.optBoolean("highlight", DEFAULT_STYLE.highlight()));
             clip.manualX = (float)item.optDouble("manual", -1);
             JSONArray points = item.getJSONArray("track");
             for (int j = 0; j < points.length(); j++) {
@@ -208,7 +223,9 @@ final class ClipProject {
                 clip.track.add(new SpeakerTrack.Point(p.getLong(0), (float)p.getDouble(1), (float)p.getDouble(2),
                         p.getBoolean(3)));
             }
-            clip.ready = item.getBoolean("ready") && project.output(context, clip).isFile();
+            boolean hasOutput = project.output(context, clip).isFile();
+            clip.ready = item.getBoolean("ready") && hasOutput;
+            clip.pendingGeneration = !clip.ready && item.optBoolean("pendingGeneration", !hasOutput);
             project.clips.add(clip);
         }
         return project;

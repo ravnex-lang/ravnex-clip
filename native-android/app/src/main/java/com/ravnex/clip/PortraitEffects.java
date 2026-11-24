@@ -101,7 +101,11 @@ final class PortraitEffects {
             super(false);
             setCanvasSize(540, 960);
             this.clip = clip;
-            paint.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
+            paint.setTypeface(switch (clip.style.font()) {
+                case 1 -> Typeface.create("sans-serif", Typeface.NORMAL);
+                case 2 -> Typeface.create("sans-serif-condensed", Typeface.BOLD);
+                default -> Typeface.create("sans-serif", Typeface.BOLD);
+            });
             paint.setColor(Color.WHITE);
             backing.setColor(0xaa121722);
         }
@@ -120,7 +124,7 @@ final class PortraitEffects {
             long time = clip.startMs + timestampUs / 1000;
             ClipProject.Caption cue = find(time);
             int active = -1;
-            if (cue != null) {
+            if (cue != null && clip.style.highlight()) {
                 for (int i = 0; i < cue.words().size(); i++) {
                     ClipProject.TimedWord word = cue.words().get(i);
                     if (time >= word.startMs() && time < word.endMs()) {
@@ -136,13 +140,11 @@ final class PortraitEffects {
             if (cue == null || cue.words().isEmpty()) return;
             String value = cue.text();
             SpannableString caption = new SpannableString(value);
-            int offset = 0;
-            for (ClipProject.TimedWord word : cue.words()) {
-                if (time >= word.startMs() && time < word.endMs()) {
-                    caption.setSpan(new ForegroundColorSpan(0xffffd55f), offset, offset + word.text().length(), 0);
-                    break;
-                }
-                offset += word.text().length() + 1;
+            if (active >= 0) {
+                int offset = 0;
+                for (int i = 0; i < active; i++) offset += cue.words().get(i).text().length() + 1;
+                int end = offset + cue.words().get(active).text().length();
+                caption.setSpan(new ForegroundColorSpan(0xffffd55f), offset, end, 0);
             }
             int width = Math.round(canvas.getWidth() * 0.84f);
             paint.setTextSize(canvas.getWidth() * 0.063f * clip.style.size() / 100f);
