@@ -265,7 +265,7 @@ public final class StudioActivity extends Activity {
                 names.add(filename(clip));
                 button(clips, "MP4 önizle", false, () -> idle(() -> play(Uri.fromFile(output), clip.title)));
                 button(clips, "Galeriye kaydet", false, () -> idle(() -> toGallery(output, filename(clip))));
-                button(clips, "MP4 indir", false, () -> idle(() -> document(output, filename(clip), "video/mp4")));
+                button(clips, "MP4 indir", false, () -> idle(() -> downloadMp4(output, filename(clip))));
                 button(clips, "Paylaş", false, () -> idle(() -> share(output, filename(clip))));
             }
             button(clips, "Klibi düzenle", false, () -> idle(() -> edit(clip)));
@@ -415,26 +415,40 @@ public final class StudioActivity extends Activity {
     private void toGallery(File file, String name) {
         if (Build.VERSION.SDK_INT < 29) { document(file, name, "video/mp4"); return; }
         background(() -> {
-            ContentValues metadata = new ContentValues();
-            metadata.put(MediaStore.Video.Media.DISPLAY_NAME, name);
-            metadata.put(MediaStore.Video.Media.MIME_TYPE, "video/mp4");
-            metadata.put(MediaStore.Video.Media.RELATIVE_PATH, Environment.DIRECTORY_MOVIES + "/RAVNEX CLIP");
-            metadata.put(MediaStore.Video.Media.IS_PENDING, 1);
-            Uri target = getContentResolver().insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, metadata);
-            if (target == null) throw new IOException("Galeri dosyası oluşturulamadı.");
-            try {
-                write(file, target);
-                metadata.clear();
-                metadata.put(MediaStore.Video.Media.IS_PENDING, 0);
-                if (getContentResolver().update(target, metadata, null, null) != 1) {
-                    throw new IOException("Galeri dosyası yayınlanamadı.");
-                }
-                report("MP4, Galeri › RAVNEX CLIP klasörüne kaydedildi.");
-            } catch (Exception failure) {
-                getContentResolver().delete(target, null, null);
-                throw failure;
-            }
+            publishFile(file, name, "video/mp4", MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+                    Environment.DIRECTORY_MOVIES + "/RAVNEX CLIP");
+            report("MP4, Galeri › RAVNEX CLIP klasörüne kaydedildi.");
         });
+    }
+
+    private void downloadMp4(File file, String name) {
+        if (Build.VERSION.SDK_INT < 29) { document(file, name, "video/mp4"); return; }
+        background(() -> {
+            publishFile(file, name, "video/mp4", MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                    Environment.DIRECTORY_DOWNLOADS);
+            report("MP4, İndirilenler klasörüne kaydedildi.");
+        });
+    }
+
+    private void publishFile(File file, String name, String mime, Uri collection, String folder) throws IOException {
+        ContentValues metadata = new ContentValues();
+        metadata.put(MediaStore.MediaColumns.DISPLAY_NAME, name);
+        metadata.put(MediaStore.MediaColumns.MIME_TYPE, mime);
+        metadata.put(MediaStore.MediaColumns.RELATIVE_PATH, folder);
+        metadata.put(MediaStore.MediaColumns.IS_PENDING, 1);
+        Uri target = getContentResolver().insert(collection, metadata);
+        if (target == null) throw new IOException("Hedef dosya oluşturulamadı.");
+        try {
+            write(file, target);
+            metadata.clear();
+            metadata.put(MediaStore.MediaColumns.IS_PENDING, 0);
+            if (getContentResolver().update(target, metadata, null, null) != 1) {
+                throw new IOException("Dosya kaydı tamamlanamadı.");
+            }
+        } catch (IOException | RuntimeException failure) {
+            getContentResolver().delete(target, null, null);
+            throw failure;
+        }
     }
 
     private void document(File file, String name, String mime) {
@@ -470,7 +484,17 @@ public final class StudioActivity extends Activity {
                 bundle.delete();
                 throw error;
             }
-            runOnUiThread(() -> { if (!isFinishing()) document(bundle, "RAVNEX-CLIP.zip", "application/zip"); });
+            if (Build.VERSION.SDK_INT >= 29) {
+                try {
+                    publishFile(bundle, "RAVNEX-CLIP.zip", "application/zip", MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                            Environment.DIRECTORY_DOWNLOADS);
+                    report("ZIP, İndirilenler klasörüne kaydedildi.");
+                } finally {
+                    bundle.delete();
+                }
+            } else {
+                runOnUiThread(() -> { if (!isFinishing()) document(bundle, "RAVNEX-CLIP.zip", "application/zip"); });
+            }
         });
     }
 

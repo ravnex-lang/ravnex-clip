@@ -34,7 +34,8 @@ public final class PortraitExportTest {
             Uri uri = Uri.fromFile(input);
             SourceVideo video = SourceVideo.read(context, uri);
             ClipProject project = new ClipProject(uri, input.getName(), video);
-            project.profile = new SourceVideo.Profile(video.portraitHeight(), 24);
+            int fps = Integer.parseInt(InstrumentationRegistry.getArguments().getString("fps", "24"));
+            project.profile = new SourceVideo.Profile(video.portraitHeight(), fps);
             assertNull(video.unsupported(project.profile));
             ClipProject.Clip clip = new ClipProject.Clip(UUID.randomUUID().toString(), "Codec check",
                     1000, Math.min(11_000, video.durationMs()), Collections.emptyList());
@@ -47,9 +48,9 @@ public final class PortraitExportTest {
                 SourceVideo rendered = SourceVideo.read(context, Uri.fromFile(output));
                 assertEquals(project.profile.width(), rendered.width());
                 assertEquals(project.profile.height(), rendered.height());
-                assertEquals(24, rendered.fps(), 0.35);
+                assertEquals(fps, rendered.fps(), 0.35);
                 assertTrue(rendered.audio());
-                String filename = rendered.height() == 1920 ? "renderer-check-1080p.mp4" : "renderer-check.mp4";
+                String filename = "renderer-check-" + fps + "fps.mp4";
                 Os.rename(output.getPath(), new File(context.getFilesDir(), filename).getPath());
             } finally {
                 DebugTraceUtil.enableTracing = tracing;

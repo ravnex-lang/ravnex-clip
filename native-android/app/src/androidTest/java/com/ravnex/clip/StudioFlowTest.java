@@ -9,9 +9,8 @@ import androidx.test.uiautomator.By;
 import androidx.test.uiautomator.UiDevice;
 import androidx.test.uiautomator.UiObject2;
 import androidx.test.uiautomator.Until;
-import java.io.File;
-import java.util.Arrays;
-import java.util.Comparator;
+import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.regex.Pattern;
 import org.junit.Before;
 import org.junit.Test;
@@ -43,6 +42,35 @@ public final class StudioFlowTest {
             assertTrue(clip.track.stream().anyMatch(SpeakerTrack.Point::face));
         }
 
+        verifyOutputControls();
+    }
+
+    @Test public void savesAndSharesTwoActualRendererOutputs() throws Exception {
+        if ("true".equals(InstrumentationRegistry.getArguments().getString("reuseOutputs"))) {
+            ClipProject project = ClipProject.restore(context);
+            assertNotNull(project);
+            assertTrue(project.clips.size() >= 2 && project.clips.stream()
+                    .allMatch(clip -> clip.ready && project.output(context, clip).length() > 1000));
+            verifyOutputControls();
+            return;
+        }
+        importGalleryAndPreview();
+        ClipProject project = ClipProject.restore(context);
+        project.profile = new SourceVideo.Profile(project.source.portraitHeight(), 24);
+        for (long start : new long[] {1000, 18_000}) {
+            var clip = new ClipProject.Clip(UUID.randomUUID().toString(), "Kodlayıcı " + start / 1000,
+                    start, start + 10_000, java.util.Collections.emptyList());
+            LocalClipExporter.render(context, project, clip, new AtomicBoolean(), ignored -> {});
+            clip.ready = true;
+            project.clips.add(clip);
+        }
+        project.save(context);
+        phone.executeShellCommand("am start -W -f 0x10008000 -n com.ravnex.clip/.StudioActivity");
+        assertNotNull(phone.wait(Until.findObject(By.text("RAVNEX CLIP")), 60_000));
+        verifyOutputControls();
+    }
+
+    private void verifyOutputControls() throws Exception {
         click("MP4 önizle");
         assertNotNull(phone.wait(Until.findObject(By.descContains("Pause")), 30_000));
         click("Kapat");
@@ -58,30 +86,34 @@ public final class StudioFlowTest {
             if (!saved) SystemClock.sleep(250);
         }
         assertTrue("Export must be saved through the Android media store", saved);
+        click("Paylaş");
+        assertTrue("Android must display the share chooser",
+                phone.wait(Until.hasObject(By.pkg("android").depth(0)), 30_000));
+        phone.pressBack();
+        ClipProject project = ClipProject.restore(context);
+        click("MP4 indir");
+        long videoBytes = project.output(context, project.clips.get(0)).length();
+        awaitDownload("video/mp4", videoBytes, true);
         click("Hazır klipleri ZIP indir");
-        var saveSelector = By.text(Pattern.compile("save", Pattern.CASE_INSENSITIVE)).enabled(true);
-        assertNotNull("ZIP save picker must appear", phone.wait(Until.findObject(saveSelector), 20_000));
-        UiObject2 roots = phone.findObject(By.descContains("Show roots"));
-        if (roots == null) roots = phone.findObject(By.descContains("Open navigation drawer"));
-        assertNotNull("ZIP save picker must offer storage locations", roots);
-        roots.click();
-        click("Downloads");
-        UiObject2 save = phone.wait(Until.findObject(saveSelector), 10_000);
-        assertNotNull(save);
-        save.click();
-        File[] staged = new File(context.getCacheDir(), "share").listFiles(
-                (folder, name) -> name.startsWith("ravnex-") && name.endsWith(".zip"));
-        assertNotNull(staged);
-        long bytes = Arrays.stream(staged).max(Comparator.comparingLong(File::lastModified))
-                .orElseThrow(() -> new AssertionError("The app did not stage a ZIP for download")).length();
-        assertTrue(bytes > 1000);
-        long zipDeadline = SystemClock.elapsedRealtime() + 60_000;
-        while (SystemClock.elapsedRealtime() < zipDeadline) {
-            String length = phone.executeShellCommand("stat -c %s /sdcard/Download/RAVNEX-CLIP.zip").trim();
-            if (length.matches("[0-9]+") && Long.parseLong(length) == bytes) return;
+        long total = 0;
+        for (ClipProject.Clip clip : project.clips) total += project.output(context, clip).length();
+        awaitDownload("application/zip", total, false);
+    }
+
+    private void awaitDownload(String mime, long size, boolean exact) {
+        long deadline = SystemClock.elapsedRealtime() + 60_000;
+        var downloads = android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI;
+        while (SystemClock.elapsedRealtime() < deadline) {
+            try (var rows = context.getContentResolver().query(downloads, new String[] {"_size"},
+                    "mime_type=? AND is_pending=0", new String[] {mime}, null)) {
+                while (rows != null && rows.moveToNext()) {
+                    long bytes = rows.getLong(0);
+                    if (exact ? bytes == size : bytes > size) return;
+                }
+            }
             SystemClock.sleep(250);
         }
-        throw new AssertionError("ZIP download did not finish writing the exported clips");
+        throw new AssertionError("Android Downloads did not receive a complete " + mime + " file");
     }
 
     @Test public void galleryPreviewAndSourceCapability() throws Exception {
@@ -89,17 +121,20 @@ public final class StudioFlowTest {
         ClipProject project = ClipProject.restore(context);
         assertTrue(project.source.durationMs() >= 10_000);
         assertTrue(project.source.audio());
+        assertTrue("Source file size is available from the gallery", project.source.sizeBytes() > 1000);
+        assertNotNull(phone.wait(Until.findObject(By.textContains("Ses var")), 5000));
         assertNotNull(project.source.unsupported(new SourceVideo.Profile(3840, 120)));
     }
 
     private void importGalleryAndPreview() throws Exception {
         publishGalleryFixture();
         click("Galeriden video seç");
-        UiObject2 video = phone.wait(Until.findObject(By.text("ravnex-source.mp4")), 5000);
+        UiObject2 video = phone.wait(Until.findObject(By.text("ravnex-source.mp4")), 15_000);
         if (video == null) {
             UiObject2 roots = phone.findObject(By.descContains("Show roots"));
-            if (roots == null) roots = phone.findObject(By.descContains("Open navigation drawer"));
-            if (roots != null) roots.click();
+            if (roots == null) roots = phone.wait(Until.findObject(By.descContains("Open navigation drawer")), 5000);
+            assertNotNull("Gallery picker must offer storage locations", roots);
+            roots.click();
             UiObject2 downloads = phone.wait(Until.findObject(By.text("Downloads")), 8000);
             if (downloads != null) {
                 downloads.click();

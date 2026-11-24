@@ -59,7 +59,7 @@ public class HighlightSelectorTest {
         assertEquals(List.of(shortPending, longPending), project.pendingClips(45_000, 4));
     }
 
-    @Test public void silentSourceIsImportableButCannotStartSpeechAnalysis() {
+    @Test public void silentSourceCannotStartSpeechAnalysis() {
         var silent = new SourceVideo(1920, 1080, 60_000, 30, false, 4096);
         var withAudio = new SourceVideo(1920, 1080, 60_000, 30, true, 4096);
         assertTrue(silent.analysisBlock().contains("ses izi"));

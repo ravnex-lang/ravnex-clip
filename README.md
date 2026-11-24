@@ -1,9 +1,9 @@
 # RAVNEX CLIP
 
-Android telefonda Türkçe konuşma içeren videolardan 9:16 klipler üretir. Uygulama Whisper,
-çok dilli E5 ve MediaPipe modellerini APK içinde taşır. Telefon akışı, galeri içe
-aktarmadan MP4 kaydetmeye kadar ücretli bir hizmet, API anahtarı veya çalışma
-sırasında indirilecek bir model gerektirmez.
+RAVNEX CLIP'in cihaz içi üretim akışı, Türkçe videolardan 9:16 klipler
+üretmek için Whisper, çok dilli E5 ve MediaPipe kullanır. Doğrulanan dağıtım
+paketi bu modelleri APK içinde taşır. Telefon akışı için ücretli hizmet veya
+API anahtarı gerekmez. Güncel sürüm durumuna [test raporundan](verification/TEST_REPORT.md) ulaşılabilir.
 
 ## APK ve kullanım
 
@@ -22,13 +22,14 @@ Proje ve uygulama verileriniz için eski kurulumu koruyun.
    **Kaynak boyutu** seçeneği, ölçek büyütmeden 9:16 çıktı boyutu hesaplar.
    Boyut desteği ayrıca telefonun H.264 kodlayıcısına bağlıdır.
 3. **Telefonda otomatik klip üret** ile konuşma analizi, farklı kliplerin
-   seçimi, hareketli kadraj ve gömülü altyazı çalışır. Yeterli farklı bölüm
-   bulunmadığında sonuç adedi düşer.
+   seçimi, hareketli kadraj ve gömülü altyazı aşamalarını başlatın.
+   Yeterli farklı bölüm bulunmadığında sonuç adedi düşer.
 4. MP4'ü oynatın, Galeri'ye kaydedin veya klipleri ZIP olarak indirin.
    Altyazı, kadraj veya süre düzenlemesinden sonra **Yeniden dışa aktar** ile
-   güncel MP4 oluşturun.
+   güncel MP4 oluşturun. Android 10 ve üzeri, indirilen MP4 ve ZIP dosyalarını
+   İndirilenler klasörüne kaydeder.
 
-Kaynak videonun 10 saniye ile 90 dakika arasında olması gerekir. Bağlantı
+Konuşma analizi için ses izi ve 10 saniye ile 90 dakika arasında bir kaynak gerekir. Bağlantı
 indirme sınırı 6 GB ve ayrılabilir telefon depolamasıdır. Bunlar güvenlik
 sınırlarıdır. Cihaz başına doğrulanmış azami video boyutu ve işlem süresi
 test raporundan kontrol edilmelidir.
