@@ -1,0 +1,36 @@
+name: RAVNEX CLIP Turkish ASR Integration
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/asr-integration.yml'
+      - 'backend/engine.py'
+permissions:
+  contents: read
+jobs:
+  speech:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install offline TTS fixture generator and Whisper runtime
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq espeak-ng ffmpeg
+          python -m pip install 'faster-whisper>=1.1,<2'
+      - name: Generate Turkish speech and transcribe without paid API
+        working-directory: backend
+        run: |
+          espeak-ng -v tr -s 125 -w /tmp/ravnex-tr.wav 'Merhaba Türkiye. Bugün Ravnex ile yeni video oluşturuyoruz.'
+          python - <<'PY'
+          from engine import transcribe
+          words = transcribe('/tmp/ravnex-tr.wav',model_name='tiny',device='cpu')
+          print('recognized_words:', len(words))
+          print('transcription:', ' '.join(x['text'] for x in words))
+          assert len(words) >= 2, 'Speech recognition did not return words'
+          assert all(x['start'] < x['end'] for x in words), 'Invalid word timestamp'
+          PY

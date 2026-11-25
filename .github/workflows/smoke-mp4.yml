@@ -1,0 +1,37 @@
+name: RAVNEX CLIP Real MP4 Smoke Test
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'dashboard/src/**'
+      - 'dashboard/scripts/smoke-mp4.mjs'
+      - '.github/workflows/smoke-mp4.yml'
+permissions:
+  contents: read
+jobs:
+  render-mp4:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: dashboard
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Browser dependencies
+        run: |
+          npm ci
+          npm install --no-save playwright
+          npx playwright install chromium
+      - name: FFmpeg sample video
+        run: |
+          which ffmpeg || (sudo apt-get update -qq && sudo apt-get install -y ffmpeg)
+      - name: Start RAVNEX web app
+        run: |
+          npm run dev -- --host 127.0.0.1 > /tmp/ravnex-vite.log 2>&1 &
+          for i in $(seq 1 40); do curl -fsS http://127.0.0.1:5173 >/dev/null && break || sleep 1; done
+      - name: Real video upload, conversion and download
+        run: node scripts/smoke-mp4.mjs

@@ -1,0 +1,38 @@
+name: RAVNEX CLIP Real Human Turkish ASR Benchmark
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/asr-human-benchmark.yml'
+      - 'backend/benchmarks/real_turkish_asr.py'
+      - 'backend/engine.py'
+permissions:
+  contents: read
+jobs:
+  turkish-real-human:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install FFmpeg and offline ASR runtime
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg
+          python -m pip install 'faster-whisper>=1.1,<2'
+      - name: Benchmark original engine on real Turkish human speech, report WER
+        working-directory: backend
+        env:
+          RAVNEX_BENCH_MODEL: small
+        run: python benchmarks/real_turkish_asr.py
+      - name: Upload transcript and error-rate report (also after quality failure)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: RAVNEX-Turkish-ASR-Human-Benchmark
+          path: /tmp/ravnex-asr-benchmark.json
+          if-no-files-found: warn
+          retention-days: 30

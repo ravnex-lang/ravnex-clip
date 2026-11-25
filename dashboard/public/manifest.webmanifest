@@ -1,0 +1,19 @@
+{
+  "name": "RAVNEX CLIP",
+  "short_name": "RAVNEX",
+  "description": "Özel video stüdyosu",
+  "start_url": "/#app",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#0b0d12",
+  "theme_color": "#0b0d12",
+  "lang": "tr",
+  "icons": [
+    {
+      "src": "/ravnex.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
