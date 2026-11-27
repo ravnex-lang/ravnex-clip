@@ -1,98 +1,105 @@
-# RAVNEX Clip V3 — Profesyonel Kalite, Karşılaştırma ve Uçtan Uca Doğrulama Raporu (27 Kasım 2026)
+# RAVNEX Clip V4 — Çoklu Format Video Stüdyosu Doğrulama ve Test Raporu (27 Kasım 2026)
 
 ## 1. Sürüm, Dal, Koruma ve CI Özeti
 
-- **V3 Geliştirme Dalı:** `feature/ravnex-clip-v3` (`versionName 3.0.0`, `versionCode 30`, `applicationId = com.ravnex.clip`)
-- **Doğrulanan V3 Kod Commit'i:** `957048504793130c15d5da40ddeb5e47f4ec7ddb` (ana özellik commit'i: `20352a36cbd184cac4dab1753ec923605fb1f9bb`)
-- **Korunan Kararlı Referanslar (Dokunulmadı):**
+- **V4 Geliştirme Dalı:** `feature/ravnex-clip-v4` (`versionName 4.0.0`, `versionCode 40`, `applicationId = com.ravnex.clip`)
+- **Doğrulanan V4 Kod Commit'i:** `d75fea1bd7ebb72e04db9d6fc01a7455439060af` (V4 temel özellik commit'i: `177bff303e8c403e29e3096bcbd3c8aecada9cc0`; temel alınan V3 HEAD: `66f4924ac0af081c41e0f10b30e37d84a999f6f5`, V3 kod: `957048504793130c15d5da40ddeb5e47f4ec7ddb`)
+- **Korunan Referanslar (Dokunulmadı):**
   - **V1 Kararlı Başlangıç:** `2e9e4da270a8fd6064ba1d75c54fb84f9581e45c` (`stable/v1-2e9e4da`, `v1.0.0-baseline-2e9e4da`, `develop`)
-  - **V2 Kararlı Yedek:** `26628bda5a7cdcd72677de37cc7dbd338f2bb630` (`stable/v2`, `v2.0.0-baseline-26628bd`, `feature/ravnex-clip-v2`; geçici V2 APK artifact: `https://github.com/ravnex-lang/ravnex-clip/actions/runs/46025615422/artifacts/15212333728`, süre sonu `2027-02-25T15:31:08Z`, sertifika SHA-256: `18f6407e...7372f5b`)
-- **V3 CI İş Akışı Koşuları (Tümü YEŞİL — Commit `9570485`):**
-  - **APK Derleme, 23 JVM Test, İmza Kapısı & 2-Sürüm Sertifika Eşleşmesi:** `https://github.com/ravnex-lang/ravnex-clip/actions/runs/46049416386`
-    - **TEST APK (Geçici Test İmzası — Final Release Değil):** `RAVNEX-Clip-V3-TEST-APK` (Artifact ID `15224212940`, 48.1 MB, süre sonu `2027-02-25T18:25:55Z`, test sertifikası SHA-256: `3d516174...9ce439fd`)
-    - **Debug APK:** `RAVNEX-Clip-V3-debug-APK` (Artifact ID `15224048092`, 52.2 MB, süre sonu `2027-02-25T18:25:55Z`)
-    - **Sıkı İmza Kapısı Kanıtı:** `RAVNEX_KEYSTORE_*` sırları eksik olduğunda `-PravnexStrictReleaseSigning=true` beklenen hatayla geçici final dağıtımını engelledi (`Strict release signing gate verified OK`).
-    - **Deterministik 2-Sürüm İmza Eşleşmesi (`v30 → v31`):** Aynı test anahtarıyla derlenen `v30` ve `v31` APK'ları `apksigner verify --print-certs` üzerinde birebir aynı SHA-256 (`f6523b25...ddeb87f4`) verdi (`DETERMINISTIC_2_VERSION_SIGNING_MATCH_VERIFIED_OK`).
-  - **KVM Android Emülatör MP4, SSIM/PSNR, 2-Konuşmacı Podcast, Oyun HUD & Gerçek `v30 → v31` Yerinde Yükseltme:** `https://github.com/ravnex-lang/ravnex-clip/actions/runs/46049416558` (`RAVNEX-CLIP-V3-Android-E2E-Evidence`, Artifact ID `15224308175`, 128.9 MB, süre sonu `2026-12-27T18:42:01Z`)
-  - **Android Emülatör Açılış & 360dp Arayüz Ekran Görüntüsü:** `https://github.com/ravnex-lang/ravnex-clip/actions/runs/46049416515` (`RAVNEX-CLIP-V3-Emulator-Screenshot`)
+  - **V2 Kararlı Yedek:** `26628bda5a7cdcd72677de37cc7dbd338f2bb630` (`stable/v2`, `v2.0.0-baseline-26628bd`, `feature/ravnex-clip-v2`; geçici V2 APK artifact `15212333728`, süre sonu `2027-02-25T15:31:08Z`)
+  - **V3 Kararlı Referans:** `66f4924ac0af081c41e0f10b30e37d84a999f6f5` (`stable/v3`, `v3.0.0-baseline-66f4924`, `feature/ravnex-clip-v3`; geçici V3 TEST APK artifact `15224212940`, 48.1 MB, süre sonu `2027-02-25T18:25:55Z`)
+- **V4 GitHub Actions Koşuları (Tümü YEŞİL — Commit `d75fea1`):**
+  - **APK Derleme, 33 JVM Test, Sıkı İmza Kapısı & 2-Sürüm Sertifika Eşleşmesi:** `https://github.com/ravnex-lang/ravnex-clip/actions/runs/46073247894`
+    - **V4 TEST APK (Geçici Test İmzası — Final Release Değil):** `RAVNEX-Clip-V4-TEST-APK` → `https://github.com/ravnex-lang/ravnex-clip/actions/runs/46073247894/artifacts/15234367756` (Arşiv `48.17 MB`, APK `86 MB`, geçici saklama süresi sonu: `2027-02-25T21:54:08Z`)
+      - APK Dosya SHA-256: `278c5c7d7886c1ec8a6877461ff39d6d326d8d6f0242547cc925589a8c0b1d1e`
+      - Geçici Test İmza Sertifikası SHA-256: `9d882ea95eb2f4ef832b136d6b689ce7797fa99f31492a7a8a5214614b556d52`
+    - **V4 Debug APK:** `RAVNEX-Clip-V4-debug-APK` (Artifact ID `15233917830`, `52.34 MB`, süre sonu `2027-02-25T21:54:08Z`)
+    - **Sıkı İmza Kapısı Kanıtı:** `RAVNEX_KEYSTORE_*` sırları eksik olduğunda `-PravnexStrictReleaseSigning=true` beklenen hatayla geçici final dağıtımını engelledi.
+    - **Deterministik 2-Sürüm İmza Eşleşmesi (`v40 → v41`):** Aynı test keystore ile derlenen `v40` (`4.0.0`) ve `v41` (`4.0.1`) APK'ları `apksigner` üzerinde birebir aynı SHA-256 (`8d0a071c...db9d204b`) verdi (`DETERMINISTIC_2_VERSION_SIGNING_MATCH_VERIFIED_OK`).
+  - **KVM Android Emülatör Tam Çoklu Format E2E, `ffprobe`, SSIM/PSNR & Gerçek `v40 → v41` Yükseltme:** `https://github.com/ravnex-lang/ravnex-clip/actions/runs/46073247900` (`RAVNEX-CLIP-V4-Android-E2E-Evidence`, Artifact ID `15234718755`, `180.2 MB`, süre sonu `2026-12-27T22:21:44Z`)
+  - **Android Emülatör Açılış & 360dp V4 Arayüz Ekran Görüntüsü:** `https://github.com/ravnex-lang/ravnex-clip/actions/runs/46073247932` (`RAVNEX-CLIP-V4-Emulator-Screenshot`)
 
 ---
 
-## 2. V2 vs V3 Başa Baş Kalite ve Güvenilirlik Karşılaştırması
+## 2. V3 vs V4 Karşılaştırma Özeti
 
-| Kriter / Ölçüm | V2 (`stable/v2` · `b5fda95`) | V3 (`feature/ravnex-clip-v3` · `9570485`) | Doğrulama Yöntemi |
-|---|---|---|---|
-| **Aktif Konuşmacı Seçimi (Sessiz Esneme / Bakış)** | Yalnızca tek kare dudak aralığına bakıp sessiz esneyen kişiye yanlış atlıyor | ML Kit `.enableTracking()` + PCM ses enerjisi eşleşmeli çok kareli dudak varyansı + 2-kare histerezis (**0 yanlış atlama**) | `RavnexCoreUnitTest` #13 başa baş karşılaştırma |
-| **3+ Kişili Grup Güvenliği** | İki yüze odaklanıp diğer yüzleri kesme riski | 3+ kişi algılandığında otomatik yüz-güvenli **`BLUR_BG`** geniş kadraj | `RavnexCoreUnitTest` #14 |
-| **2-Konuşmacılı Gerçek Stüdyo Podcast (`SMART_AUTO`)** | Sentetik tek yüz + renk paneli üzerinde test edildi | Gerçek 2 insan yüzlü stüdyo videosunda otomatik **`SPLIT_SCREEN`**, **`faceInFrameRatio = %100`**, **`excessiveJumpCount = 0`** | Emülatör E2E `#46049416558` + görsel kare denetimi |
-| **Oyun + Köşe Yüz Kamerası HUD (`SMART_AUTO`)** | Yalnızca JVM birim testinde doğrulandı | Gerçek emülatör MP4 üzerinde otomatik **`GAMING_FACECAM`** (üstte yüz kamerası, altta HUD kesilmeden) | Emülatör E2E `#46049416558` + `frame_gaming_facecam.png` |
-| **Nesnel Görüntü Sadakati (SSIM / PSNR)** | Ölçülmedi | **`SSIM = 0.9537`**, **`PSNR = 31.07 dB`** (eşdeğer FFmpeg CRF-12 Lanczos kırpmasına karşı, 1080×1920 30 FPS) | Emülatör E2E `#46049416558` FFmpeg `ssim` + `psnr` |
-| **A/V Senkron Sapması (`avSyncDriftMs`)** | Ölçülmedi | Tüm çıktılarda **`0–15 ms`** (hedef `<= 350 ms`) | `MediaInspector.inspectExportedMp4` + E2E JSON |
-| **Klip Seçimi: Çakışma, Tekrar & Ölü Sessizlik** | Pencere arası metin tekilleştirme yok; 17 sn / 30 sn min durumda sessiz tam klip; klip çakışma eşiği 250–1500 ms | Zaman + Türkçe kelime Jaccard tekilleştirme, `>0.6s / >0.8s` ölü sessizlik kırpma, `<=100ms` sıfır çakışma, `<=15%` hariç tutma, kesin kısa kaynak koruması (onaysız `0` aralık dışı klip) | `RavnexCoreUnitTest` #17 + Emülatör E2E `#46049416558` |
-| **Altyazı & ASR Güvenilirliği** | Örtüşmesiz 6 dk parça; ASR hatasında sessizce altyazısız devam; kelime zamanı kaynağını ayırt etmiyor | **4 sn örtüşmeli** 6 dk parça + sınır tekilleştirme + başarısız parça zaman aralığı + yetim kelime önlemeli 2 satır + dürüst `hasRealWordTimestamps` + **ASR hatasında açık kullanıcı seçim penceresi** + gömülü altyazı risk uyarısı | `RavnexCoreUnitTest` #15–16, #20 + `ClipEngineInstrumentedTest` |
-| **Kapak Görseli Yerleşimi** | Sabit üst başlık (üstte yüz varsa kapatabilir) | ML Kit yüz kutusu tespiti ile yüzü kapatmayan dinamik **`chooseFaceSafeHeadlineY`** | `RavnexCoreUnitTest` #21 + `e2e_podcast_cover.jpg` görsel denetim |
-| **API 400/402/429 Tanılama & Sır Gizleme** | Temel HTTP mesajı; 429 anında model/sağlayıcı atlıyordu | Sağlayıcı bazlı 400 (Claude kredi) / 402 (bakiye) / 429 (yoğunluk vs günlük kota + `Retry-After`) tanılaması, geçici 429/5xx tekrar deneme, `redactSecrets` | `RavnexCoreUnitTest` #18–19 |
-| **APK İmzalama & Yerinde Yükseltme Kanıtı** | Geçici sertifika release olarak yüklendi; yükseltme testi yok | Sıkı imza kapısı (`TEST` vs `FINAL RELEASE` ayrımı), 2-sürüm `apksigner` sertifika eşleşmesi, **canlı emülatörde `adb install -r v31` yerinde yükseltme veri koruma kanıtı** + API anahtarsız güvenli JSON Yedekle/Geri Yükle | CI `#46049416386` & `#46049416558` + `RavnexCoreUnitTest` #22 |
+| Özellik / Alan | V3 (`stable/v3` · `9570485`) | V4 (`feature/ravnex-clip-v4` · `d75fea1`) |
+|---|---|---|
+| **Çıktı En-Boy Oranları** | Yalnızca `9:16` dikey | **8 zorunlu oran** (`9:16`, `16:9`, `1:1`, `4:5`, `4:3`, `3:4`, `21:9`, `Orijinal`) + **`Özel`** + **tek işte çoklu format toplu üretim** |
+| **Altyazı Boyut Tutarlılığı** | Uzun cümle küçülüp kısa cümle büyüyordu (zıplama) | Varsayılan **`Sabit Boyut (FIXED)`** + piksel tabanlı doğal sayfalama (**sıfır boyut zıplaması**, `short == long`) + yumuşak `Dinamik` (`%90–%106`) |
+| **Altyazı Ölçekleme & Stiller** | `w/1080f` (yatayda bozulurdu), 14 stil, yalnızca SRT | Kısa kenar ölçekleme (`min(w,h)/1080f`), oran bazlı güvenli alanlar, **26 özgün stil**, aktif kelime kutusu, **SRT + WebVTT (`.vtt`)**, gerçek video karesi WYSIWYG önizleme |
+| **Akıllı Kadraj** | 9:16 odaklı; ortak ML Kit dedektör klipler arası takip taşıyabiliyordu | Çoklu oran uyumlu (`16:9→16:9 FIT`, `9:16→16:9 BLUR_BG`, yatay/dikey `SPLIT_SCREEN` & `GAMING_FACECAM`), daha güçlü kenar yüz koruması (`faceSafeMargin=%36`), **klip bazlı izole ML Kit `FaceDetector`**, manuel kilit/hız/zoom/marj |
+| **Çözünürlük, Bitrate, Kodek & Ses** | 1080p/2K/4K, sabit profiller, H.264, tek ses modu | Zorunlu **`360p/480p/720p/1080p`** + opsiyonel `2K/4K`, manuel bitrate + tahmini MB, opsiyonel donanım **`H.265/HEVC`** kontrolü, **3 ses modu** + `StatFs` depolama kontrolü |
+| **Kapak Görseli** | `getScaledFrameAtTime(..., 2560)` 1080p kapağı büyütebiliyordu | Yerel piksel boyutunu koruyan (`1080×1920`, `1920×1080`, `1080×1080`) yüz-güvenli çoklu oran kapaklar |
+| **Yedekleme & Yardım** | Yalnızca gizli anahtarsız JSON yedek | Standart gizli anahtarsız JSON yedek + **isteğe bağlı parolalı AES-256-GCM `.ravnexvault` API kasası** + 4 sekmeli **Türkçe Yardım Merkezi** |
 
 ---
 
-## 3. Gerçek Android Emülatör MP4, `ffprobe`, SSIM/PSNR ve Yükseltme Kanıtları (`#46049416558`)
+## 3. Gerçek Android Emülatör MP4, `ffprobe`, SSIM/PSNR, Çoklu Format ve Yükseltme Kanıtları (`#46073247900`)
 
-### A. Sabit Kare Hızı (CFR), 1080×1920 MP4, SSIM/PSNR ve Çoklu Kadraj Doğrulaması
+### A. Tüm Zorunlu Oranlar, Çözünürlükler, FPS ve Çoklu Sahne `ffprobe` Tablosu
 
-| Çıktı Dosyası | Çözünürlük | Video / Ses | `avg_frame_rate` / `r_frame_rate` | Boyut / Bitrate | Nesnel / Görsel Doğrulama | Durum |
-|---|---|---|---|---|---|---|
-| `verify_24fps.mp4` | `1080×1920` | `h264` / `aac` | `24/1` / `24/1` | `4.4 MB` / `9.02 Mbps` | Kare sağlık PASS, Türkçe altyazı ortalı | **PASS** |
-| `verify_30fps.mp4` | `1080×1920` | `h264` / `aac` | `30/1` / `30/1` | `5.2 MB` / `10.77 Mbps` | Kare sağlık PASS, Türkçe altyazı ortalı | **PASS** |
-| `verify_45fps.mp4` | `1080×1920` | `h264` / `aac` | `45/1` / `45/1` | `7.7 MB` / `15.90 Mbps` | Kare sağlık PASS, Türkçe altyazı ortalı | **PASS** |
-| `verify_60fps.mp4` | `1080×1920` | `h264` / `aac` | `60/1` / `60/1` | `8.2 MB` / `16.97 Mbps` | Kare sağlık PASS, Türkçe altyazı ortalı | **PASS** |
-| `verify_clean_30fps.mp4` | `1080×1920` | `h264` / `aac` | `30/1` | `4.7 MB` | **`SSIM = 0.9537`**, **`PSNR = 31.07 dB`** (vs CRF-12 Lanczos referans) | **PASS** |
-| `e2e_podcast_split.mp4` | `1080×1920` | `h264` / `aac` | `30/1` | `12 MB` | Otomatik `SPLIT_SCREEN`, `faceInFrameRatio = 1.00`, `A/V = 3 ms`, 2 gerçek yüz görsel doğrulandı | **PASS** |
-| `verify_gaming_facecam.mp4` | `1080×1920` | `h264` / `aac` | `30/1` | `5.6 MB` | Otomatik `GAMING_FACECAM`, köşe kamera + alt HUD kesilmedi | **PASS** |
-| `e2e_p1_cover_1..3.jpg` & `e2e_podcast_cover.jpg` | `1080×1920` | `JPEG` | — | `257–374 KB` | Yüz-güvenli üst başlık yerleşimi görsel doğrulandı | **PASS** |
+| Çıktı Dosyası | Boyut (`W×H`) | DAR / SAR | `avg_frame_rate` | Süre | Bitrate / Boyut | Kodek | Görsel Kare & Sağlık | Durum |
+|---|---|---|---|---|---|---|---|---|
+| `verify_24fps.mp4` (`9:16`) | `1080×1920` | `9:16` / `1:1` | `24.00 fps` | `3.50 s` | `9452 kbps` / `3.94 MB` | `h264+aac` | Sağlık PASS, sabit boyut altyazı | **PASS** |
+| `verify_30fps.mp4` (`9:16`) | `1080×1920` | `9:16` / `1:1` | `30.00 fps` | `3.50 s` | `11211 kbps` / `4.68 MB` | `h264+aac` | Kısa ("Kısa!") = Uzun satır aynı punto görsel doğrulandı | **PASS** |
+| `verify_45fps.mp4` (`9:16`) | `1080×1920` | `9:16` / `1:1` | `45.00 fps` | `3.51 s` | `16329 kbps` / `6.83 MB` | `h264+aac` | Sağlık PASS | **PASS** |
+| `verify_60fps.mp4` (`9:16`) | `1080×1920` | `9:16` / `1:1` | `60.00 fps` | `3.50 s` | `16355 kbps` / `6.82 MB` | `h264+aac` | Sağlık PASS | **PASS** |
+| `verify_ratio_16x9_30fps.mp4` | `1920×1080` | `16:9` / `1:1` | `30.00 fps` | `3.00 s` | `8686 kbps` / `3.11 MB` | `h264+aac` | Otomatik `FIT`, Clarity+Denoise ses, alt sinematik altyazı | **PASS** |
+| `verify_ratio_16x9_60fps.mp4` | `1920×1080` | `16:9` / `1:1` | `60.00 fps` | `3.00 s` | `15134 kbps` / `5.41 MB` | `h264+aac` | Sağlık PASS | **PASS** |
+| `verify_ratio_1x1_30fps.mp4` | `1080×1080` | `1:1` / `1:1` | `30.00 fps` | `3.00 s` | `6047 kbps` / `2.16 MB` | `h264+aac` | `WORD_PILL_ACCENT` aktif kelime kutusu görsel doğrulandı | **PASS** |
+| `verify_ratio_1x1_60fps.mp4` | `1080×1080` | `1:1` / `1:1` | `60.00 fps` | `3.00 s` | `9864 kbps` / `3.53 MB` | `h264+aac` | Sağlık PASS | **PASS** |
+| `verify_ratio_4x5_30fps.mp4` | `1080×1350` | `4:5` / `1:1` | `30.00 fps` | `3.00 s` | `7713 kbps` / `2.76 MB` | `h264+aac` | `PODCAST_SOFT_PILL` görsel doğrulandı | **PASS** |
+| `verify_ratio_4x3_30fps.mp4` | `1440×1080` | `4:3` / `1:1` | `30.00 fps` | `3.00 s` | `7179 kbps` / `2.57 MB` | `h264+aac` | `DOCUMENTARY_CLASSIC` görsel doğrulandı | **PASS** |
+| `verify_ratio_3x4_30fps.mp4` | `1080×1440` | `3:4` / `1:1` | `30.00 fps` | `3.00 s` | `6611 kbps` / `2.36 MB` | `h264+aac` | `CINEMA_CLEAN` görsel doğrulandı | **PASS** |
+| `verify_ratio_21x9_30fps.mp4` | `1890×810`* | **`7:3`** / `1:1` | `30.00 fps` | `3.00 s` | `7346 kbps` / `2.63 MB` | `h264+aac` | Emülatör SW sınırında (`<=1920`) **exact 21:9 (7:3)** korumalı otomatik düşüş; `CINEMA_SERIF` görsel doğrulandı | **PASS** |
+| `verify_ratio_original_portrait.mp4` | `1080×1920` | `9:16` / `1:1` | `30.00 fps` | `3.00 s` | `11225 kbps` / `4.01 MB` | `h264+aac` | `720×1280` dikey kaynaktan yön korunarak `FIT` | **PASS** |
+| `verify_portrait_to_16x9_blur.mp4` | `1920×1080` | `16:9` / `1:1` | `30.00 fps` | `3.00 s` | `12234 kbps` / `4.38 MB` | `h264+aac` | Dikey→Yatay otomatik **`BLUR_BG`** yüz kesilmeden görsel doğrulandı | **PASS** |
+| `verify_res_720p_9x16.mp4` | `720×1280` | `9:16` / `1:1` | `30.00 fps` | `2.50 s` | `5129 kbps` / `1.53 MB` | `h264+aac` | 720p zorunlu katman doğrulandı | **PASS** |
+| `verify_res_480p_9x16.mp4` | `480×852` | `40:71` / `1:1` | `30.00 fps` | `2.50 s` | `2529 kbps` / `0.75 MB` | `h264+aac` | 480p çift piksel doğrulandı | **PASS** |
+| `verify_res_360p_9x16.mp4` | `360×640` | `9:16` / `1:1` | `30.00 fps` | `2.50 s` | `1562 kbps` / `0.47 MB` | `h264+aac` | 360p düşük katman doğrulandı | **PASS** |
+| `verify_split_screen.mp4` | `1080×1920` | `9:16` / `1:1` | `30.00 fps` | `3.50 s` | `10149 kbps` / `4.23 MB` | `h264+aac` | 2-konuşmacı otomatik `SPLIT_SCREEN` (üst+alt yüz net) | **PASS** |
+| `verify_group3_blur_9x16.mp4` | `1080×1920` | `9:16` / `1:1` | `30.00 fps` | `3.00 s` | `11846 kbps` / `4.24 MB` | `h264+aac` | 3-kişili panel otomatik `BLUR_BG`, 3 yüz de kesilmedi | **PASS** |
+| `verify_gaming_facecam.mp4` | `1080×1920` | `9:16` / `1:1` | `30.00 fps` | `3.50 s` | `13512 kbps` / `5.64 MB` | `h264+aac` | Oyun + köşe kamera otomatik `GAMING_FACECAM`, HUD korundu | **PASS** |
+| `verify_tutorial_16x9.mp4` | `1920×1080` | `16:9` / `1:1` | `30.00 fps` | `3.00 s` | `1701 kbps` / `0.61 MB` | `h264+aac` | Yüzsüz ekran kaydı `FIT` + `TECH_TERMINAL` altyazı | **PASS** |
+| `verify_clean_30fps.mp4` | `1080×1920` | `9:16` / `1:1` | `30.00 fps` | `3.50 s` | `4.7 MB` | `h264+aac` | **`SSIM = 0.9537`**, **`PSNR = 31.07 dB`** (min `31.03 dB`) | **PASS** |
+| `verify_cover*.jpg` (9:16, 16:9, 1:1) | `1080×1920`, `1920×1080`, `1080×1080` | — | — | — | `175–348 KB` | `JPEG` | Yerel çözünürlük korundu, yüz-güvenli başlık görsel doğrulandı | **PASS** |
 
-### B. Çoklu Klip (Pass 1 + Pass 2), Kısa Kaynak Koruması ve Gerçek `v30 → v31` Yerinde Yükseltme
+*\*Not: Android emülatör yazılım H.264 kodlayıcısı maksimum `1920` genişlik desteklediği için `2520×1080` talebinde oran-korumalı güvenli düşüş devreye girerek tam `7:3` (`21:9`) oranlı `1890×810` üretti. 4K donanım kodlayıcılı POCO X8 Pro üzerinde tam `2520×1080` hedeflenir (fiziksel cihaz doğrulaması gereklidir).*
 
-- **Pass 1 (55 sn `espeak-ng -v tr` Türkçe konuşmalı stüdyo videosu, 3 klip):** 3/3 `READY`, `faceInFrameRatio = 1.00`, `excessiveJumpCount = 0`, `avSyncDriftMs = 13–15 ms`, sol soğuk / sağ sıcak dinamik takip ve alt 2 satır Türkçe altyazı görsel + piksel doğrulandı.
-- **Pass 2 (`excludePrevious = true`):** Farklı `jobId`, yeni zaman aralığı (`36.9–47.1 sn`), `historyJobsCount = 2`, Pass 1 klipleri silinmedi, `avSyncDriftMs = 0 ms`.
-- **17 sn Kısa Kaynak (`10–60 sn`):** `shortSourceWarning` tetiklendi, 1 dürüst klip (`11.0 sn`, `avSyncDriftMs = 4 ms`) üretildi.
-- **17 sn Kısa Kaynak Kesin Aralık Koruması (`30–60 sn`, `allow_short = false`):** `pass1 = []` — onaysız aralık dışı klip üretilmedi (`SHORT_17S_STRICT_30S_REJECTION_VERIFIED_OK`).
-- **Gerçek Emülatör Yerinde Yükseltme (`v30 → v31`):** `v30` üzerinde işaretli iş geçmişi (`upgrade_sentinel_job_v30`) ve özel altyazı stili (`UpgradeSentinelStyle`) yazıldı → `adb install -r app-debug-v31.apk` ile kaldırmadan yükseltildi → `v31` doğrulamasında `versionCode = 31`, `foundSentinelJob = true`, `foundSentinelStyle = true`, `historyCount = 5`, `customStyleCount = 1` (`EMULATOR_IN_PLACE_UPGRADE_V30_TO_V31_DATA_PRESERVED_OK`).
+*\*Görsel inceleme şeffaflık notu: `KARAOKE_POP` stilinde normal Türkçe kelimelerde (`boyutlu Türkçe`) boşluk tamamen temizdir; yalnızca 23 karakterlik boşluksuz test belirtecinde (`ratio_original_portrait`) %6 büyüme komşu kelimeye yaklaşmıştır.*
+
+### B. Uygulama İçi E2E Akışları, Çoklu Format Toplu Üretim & `v40 → v41` Yükseltme
+
+- **Pass 1 + Pass 2 (55 sn `espeak-ng -v tr` Türkçe konuşmalı stüdyo videosu):** Pass 1 = 3/3 `READY` (`1080×1920`, `30.0 fps`, `faceInFrameRatio = 1.00`, `avSyncDriftMs = 7 ms`, `sizingMode = FIXED`, SRT + VTT dolu); Pass 2 = ayrı `jobId`, `historyJobsCount = 2`, Pass 1 klipleri silinmedi.
+- **Tek İş Çoklu Format Toplu Üretim (`9:16, 16:9, 1:1`, 720p):** Tek ortak `jobId` ile çakışmayan 3 dosya (`_9x16.mp4` `720×1280`, `_16x9.mp4` `1280×720`, `_1x1.mp4` `720×720`) 3/3 `READY` + `healthPassed = true`.
+- **2-Konuşmacı Podcast E2E:** Otomatik `SPLIT_SCREEN`, `faceInFrameRatio = 1.00`, `avSyncDriftMs = 15 ms`.
+- **17 sn Kısa Kaynak Korumaları:** `10–60 sn` → uyarı + 1 dürüst klip (`11.0 sn`); `30–60 sn` (`allow_short = false`) → `0` aralık dışı klip.
+- **Gerçek Emülatör Yerinde Yükseltme (`v40 → v41`):** `v40` üzerine yazılan çoklu format (`16:9`) iş geçmişi + V4 özel altyazı stili (`WORD_PILL_ACCENT`, `FIXED`), `adb install -r v41` sonrası **tamamen korundu** (`preservedAspectRatio = true`, `preservedV4SubtitleStyle = true`).
 
 ---
 
-## 4. JVM Birim & Karşılaştırma Testleri (`RavnexCoreUnitTest`, 23/23 PASS)
+## 4. JVM Birim Testleri (`RavnexCoreUnitTest`, 33/33 PASS)
 
-1–12. V2 çekirdek testleri (Gemini/Groq/OpenRouter `$0` katalog filtreleri, Ücretsiz Mod kilidi, HTTP 404 kendi kendine onarım, 402/429/400 yeşil göstermeme, WAV ASR probu, 60 dk / >55k karakter tam video pencereleme, değişken süre & hariç tutma, piksel genişliği ortalama, çakışma/halüsinasyon temizleme, SEO + `JobHistoryStore`).
-13. `v3AudioVisualActiveSpeakerBeatsV2OnSilentYawnAndSwitchesOnSustainedSpeech` — **PASS**
-14. `v3SmartCropSelectsBlurBgFor3PlusGroupAndProtectsFaceMarginsFromZoomSlicing` — **PASS**
-15. `v3OverlappedChunkDeduplicationAndHonestWordTimestampFlags` — **PASS**
-16. `v3AntiOrphanPixelWrappingBalancesTwoLinesCleanly` — **PASS**
-17. `v3HighlightDeduplicationDeadAirTrimAndStrictShortSourceGuard` — **PASS**
-18. `v3DiagnosticsClassify400_402_429AccuratelyAndRedactAllSecrets` — **PASS**
-19. `v3OrchestratorRetriesTransient429AndSucceedsWithoutDroppingProvider` — **PASS**
-20. `v3PolishTurkishSubtitlesFixesDiacriticsPreservesTimingsAndBlocksHallucinations` — **PASS**
-21. `v3CoverHeadlinePlacementAvoidsDetectedFaceVerticalIntervals` — **PASS**
-22. `v3BackupRestoreRoundtripPreservesHistoryMetricsAndStylesWithoutApiKeys` — **PASS**
-23. `seoGeneratorAndJobHistoryStoreAndCompatibilityInvariantsHold` (`ravnex_clip_keys_v2`, 14 stil, 8 kadraj modu) — **PASS**
+- **#1–#22:** Tüm V2 & V3 çekirdek testleri (gerilemesiz **PASS**).
+- **#23–#33 (Yeni V4 Testleri — Tümü PASS):** Tüm 8 zorunlu oran + Özel boyut `360p–4K` çift piksel matematiği; `21:9` oran-korumalı güvenli ölçekleme + bitrate/MB tahmini; `Sabit Boyut (FIXED)` sayfalama ve kısa/uzun eşit punto garantisi + kırılmaz dev kelime küçültme; `Dinamik` `%90–%106` sınır + kısa kenar ölçekleme; 26 benzersiz altyazı stili (14 V3 korunmuş); WebVTT (`.vtt`) & SRT Türkçe UTF-8 gidiş-dönüş; çoklu oran Smart Crop (`16:9→16:9 FIT`, `9:16→16:9 BLUR_BG`, kenar yüz koruması); PBKDF2-SHA256 + AES-256-GCM şifreli API kasası (düz metin yok, kısa/yanlış parola reddi); V3→V4 geriye dönük JSON göçü; çoklu oran platform/SEO eşleştirmesi.
 
 ---
 
 ## 5. Dürüst PASS / FAIL / BLOCKED Durum Matrisi
 
-| Özellik / Gereksinim | Durum | Kanıt / Açıklama |
-|---|---|---|
-| V1 (`stable/v1-2e9e4da`) ve V2 (`stable/v2`, `v2.0.0-baseline-26628bd`) dokunulmadan korunması | **PASS** | Git dalları, etiketler ve V2 CI APK artifact (`15212333728`) doğrulandı |
-| Sıkı imza kapısı (`TEST` vs `FINAL RELEASE` ayrımı) + 2-sürüm `apksigner` SHA-256 eşleşmesi | **PASS** | CI `#46049416386` (strict gate + `v30/v31` eşleşen sertifika) |
-| Emülatörde gerçek 2-sürüm yerinde yükseltme (`v30 → v31`) veri koruma + JSON Yedekle/Geri Yükle | **PASS** | CI `#46049416558` (`upgrade_probe_v31_verify.json`) + `RavnexCoreUnitTest` #22 |
-| Gerçek AI Klip Seçimi V3 (örtüşen 60 dk pencere, tekrar eleme, ölü sessizlik kırpma, kesin kısa kaynak koruması) | **PASS** | `RavnexCoreUnitTest` #7, #8, #17 + Emülatör E2E `#46049416558` |
-| Akıllı Kadraj V3 (ses-görsel aktif konuşmacı, 2-kişilik stüdyo `SPLIT_SCREEN`, 3+ grup `BLUR_BG`, oyun `GAMING_FACECAM`, yüz-kesilmez zoom) | **PASS** | Emülatör E2E `#46049416558` (`faceInFrameRatio = %96–100`, `jumps = 0`) + görsel kareler + `RavnexCoreUnitTest` #13–14 |
-| Profesyonel Türkçe Altyazı & ASR V3 (4 sn örtüşmeli parça, yetim önlemeli 2 satır, dürüst kelime zamanı, ASR hata seçim penceresi, opsiyonel imla) | **PASS** | `ClipEngineInstrumentedTest` (`<=14px`, %84 güvenli bölge) + görsel kareler + `RavnexCoreUnitTest` #15–16, #20 |
-| 1080×1920 9:16 CFR (24/30/45/60 FPS), BT.709, A/V senkron (`0–15 ms`), SSIM `0.9537` / PSNR `31.07 dB` | **PASS** | Emülatör E2E `#46049416558` `ffprobe` + FFmpeg `ssim`/`psnr` |
-| Yüz-güvenli Kapak JPG + Grounded SEO Paketi + 14 stil / 8 kadraj / Pro Mod / Arayüz kararlılığı | **PASS** | Emülatör E2E `#46049416558` & `#46049416515` + görsel kapak/ekran görüntüleri |
-| AI Maliyet Koruması (Ücretsiz Mod, OpenRouter `$0`, HTTP 400/402/429 tanılama, tekrar deneme, sır gizleme) | **PASS** | `RavnexCoreUnitTest` #2–6, #18–19 (MockWebServer) |
-| **Kalıcı Release İmzalı Final APK Üretimi (`RAVNEX-Clip-V3-RELEASE-FINAL-APK`)** | **BLOCKED (Secret Eksik)** | Depoda `RAVNEX_KEYSTORE_*` sırları henüz tanımlı değil; geçici sertifikayla yanıltıcı final release üretilmedi (yalnızca `RAVNEX-Clip-V3-TEST-APK` üretildi). |
-| **V2 Geçici APK → V3 Veri Kayıpsız Yerinde Güncelleme** | **BLOCKED (Kriptografik)** | V2 geçici CI debug keystore özel anahtarı kalıcı değildir ve APK'dan geri getirilemez; ilk geçişte tek seferlik temiz kurulum + güvenli JSON Yedekle/Geri Yükle gerekir. |
-| **Fiziksel POCO X8 Pro Kurulum, 2K/4K/90/120 FPS Donanım Kodlayıcı, Pil/Termal & Gerçek 30–60 dk Video Testi** | **BLOCKED (Cihaz Yok)** | Bu ortamda fiziksel POCO X8 Pro bağlı değil; V3 kullanıcı telefon testi tamamlanmadan kararlı ilan edilmez. |
-| **Canlı Kullanıcı API Anahtarları (Gemini/Groq/NVIDIA/OpenRouter) + Gerçek Türkçe İnsan Konuşması Bulut ASR/LLM** | **BLOCKED (Anahtar Yok)** | Ortamda canlı kullanıcı API anahtarı bulunmuyor; tüm uç noktalar ve 400/402/429/retry akışları MockWebServer ile, Türkçe konuşma ses kadansı ise `espeak-ng -v tr` ile doğrulandı. |
-| **Fiziksel Cihazda Yüklü CapCut / Alight Motion Uygulama İçi Aktarım & Canlı Sosyal Medya OAuth Yayını** | **BLOCKED (Uygulama/OAuth Yok)** | MediaStore + Intent sorgulama + dürüst yönlendirme ve paylaşım akışları hazır; canlı doğrulama kurulu uygulamalar ve kullanıcı OAuth belirteci gerektirir. |
+| Kategori | Özellik / Gereksinim | Durum | Kanıt / Açıklama |
+|---|---|---|---|
+| **Zorunlu** | V1 (`stable/v1-2e9e4da`), V2 (`stable/v2`), V3 (`stable/v3`, `v3.0.0-baseline-66f4924`) dokunulmadan korunması | **PASS** | Git dalları/etiketleri ve V2/V3 artifact kimlikleri doğrulandı |
+| **Zorunlu** | 8 Zorunlu Oran (`9:16`, `16:9`, `1:1`, `4:5`, `4:3`, `3:4`, `21:9`, `Orijinal`) + Özel Boyut + Tek İş Çoklu Format | **PASS (Emülatör)** | CI `#46073247900` `ffprobe` + görsel kareler + `RavnexCoreUnitTest` #23–24 |
+| **Zorunlu** | Sabit Boyutlu (zıplamasız) Türkçe Altyazı Motoru V4 + 26 Stil + SRT & WebVTT + Gerçek Kare Önizleme | **PASS (Emülatör)** | `ClipEngineInstrumentedTest` (`short == long`, 26/26 stil) + görsel kareler + `RavnexCoreUnitTest` #25–28 |
+| **Zorunlu** | Akıllı Kadraj V4 (2-kişilik `SPLIT_SCREEN`, 3+ grup `BLUR_BG`, oyun `GAMING_FACECAM`, dikey→yatay `BLUR_BG`, yüzsüz `FIT`, izole dedektör) | **PASS (Emülatör)** | CI `#46073247900` tüm sahne kareleri + `RavnexCoreUnitTest` #29 |
+| **Zorunlu** | `360p / 480p / 720p / 1080p`, `24 / 30 / 45 / 60 FPS`, SSIM `0.9537` / PSNR `31.07 dB`, A/V `7–15 ms`, çoklu oran kapaklar | **PASS (Emülatör)** | CI `#46073247900` `ffprobe` + FFmpeg `ssim`/`psnr` + kapak JPG'ler |
+| **Zorunlu** | Sıkı imza kapısı (`TEST` vs `RELEASE`), `v40 → v41` `apksigner` eşleşmesi & emülatörde gerçek yerinde yükseltme | **PASS (CI + Emülatör)** | CI `#46073247894` & `#46073247900` (`preservedAspectRatio = true`, `preservedV4SubtitleStyle = true`) |
+| **Zorunlu** | Gizli anahtarsız JSON Yedek + isteğe bağlı AES-256-GCM `.ravnexvault` + Türkçe Yardım Merkezi + 360dp Arayüz | **PASS (JVM + Emülatör)** | `RavnexCoreUnitTest` #22, #30–31 + CI `#46073247932` & `#46073247900` ekran görüntüleri |
+| **Zorunlu** | AI Maliyet Koruması (Ücretsiz Mod AÇIK, OpenRouter `$0`, HTTP 400/402/429 tanılama, tekrar deneme, sır gizleme) | **PASS (MockWebServer)** | `RavnexCoreUnitTest` #1–6, #18–20 (gerçek bulut anahtarı ortamda yok) |
+| **Zorunlu** | **Kalıcı Release İmzalı Final APK (`RAVNEX-Clip-V4-RELEASE-FINAL-APK`)** | **BLOCKED (Secret Eksik)** | Depoda `RAVNEX_KEYSTORE_*` sırları tanımlı değil; sıkı kapı gereği yalnızca **`RAVNEX-Clip-V4-TEST-APK`** üretildi. |
+| **Zorunlu** | **Fiziksel POCO X8 Pro Kurulumu, Gerçek 30–60 dk Video, Pil/Termal, Canlı Galeri/Paylaşım & `2520×1080` Donanım 21:9** | **BLOCKED (Cihaz Yok)** | Ortamda fiziksel POCO X8 Pro bağlı değil; telefon testi tamamlanmadan V4 kararlı ilan edilmez. |
+| **Zorunlu** | **Canlı Kullanıcı API Anahtarları ile Gerçek Türkçe İnsan Konuşması Bulut ASR/LLM** | **BLOCKED (Anahtar Yok)** | Canlı kullanıcı API anahtarı ortamda yok; MockWebServer + `espeak-ng -v tr` ile test edildi. |
+| **Opsiyonel** | **Donanım `2K / 4K`, `90 / 120 FPS`, Donanım `H.265/HEVC` Kodlama** | **BLOCKED (Emülatör Sınırı)** | Kodlama ve canlı `MediaCodecList` donanım sorgulaması hazır; SwiftShader emülatörde HW 4K/120fps/HEVC bulunmadığından fiziksel POCO X8 Pro testi gerekir. |
+| **Opsiyonel** | **Kurulu CapCut / Alight Motion Uygulama İçi Aktarım & Canlı Sosyal Medya OAuth Yayını** | **BLOCKED (Uygulama/OAuth Yok)** | MediaStore + Intent sorgulama ve dürüst yönlendirme hazır; kurulu uygulamalarla fiziksel cihaz doğrulaması gerekir. |
