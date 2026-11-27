@@ -54,6 +54,7 @@ import com.ravnex.clip.model.ResolutionPreset
 import com.ravnex.clip.model.SubtitlePosition
 import com.ravnex.clip.model.SubtitlePreset
 import com.ravnex.clip.model.TargetPlatform
+import com.ravnex.clip.model.VideoContentType
 import com.ravnex.clip.pipeline.ClipPipelineController
 import com.ravnex.clip.pipeline.PipelineState
 import com.ravnex.clip.video.DeviceCapabilities
@@ -75,8 +76,11 @@ fun StudioScreen(
     val capCheck = remember(cfg.resolution, cfg.fps) { DeviceCapabilities.checkSupport(cfg.resolution, cfg.fps) }
     var showShortConfirmDialog by remember { mutableStateOf(false) }
 
-    fun launchGeneration() {
-        ClipPipelineController.generateClips(context) { clips ->
+    fun launchGeneration(allowOutOfRangeShort: Boolean = false) {
+        ClipPipelineController.generateClips(
+            context = context,
+            allowOutOfRangeShortSource = allowOutOfRangeShort
+        ) { clips ->
             if (clips.isNotEmpty()) onNavigateToClips()
         }
     }
@@ -97,13 +101,55 @@ fun StudioScreen(
                 Button(
                     onClick = {
                         showShortConfirmDialog = false
-                        launchGeneration()
+                        launchGeneration(allowOutOfRangeShort = true)
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = RavnexColors.Accent)
                 ) { Text("Evet, Devam Et") }
             },
             dismissButton = {
                 OutlinedButton(onClick = { showShortConfirmDialog = false }) { Text("Farklı Video Seçeceğim") }
+            }
+        )
+    }
+
+    // V3 Explicit ASR Failure Choice Dialog (NEVER silently mark subtitleless output as ASR success!)
+    state.pendingAsrFailureReason?.let { asrReason ->
+        AlertDialog(
+            onDismissRequest = { ClipPipelineController.dismissPendingAsrFailure() },
+            containerColor = RavnexColors.Surface,
+            title = { Text("Otomatik Altyazı Oluşturulamadı", color = RavnexColors.Error, fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(asrReason, color = RavnexColors.TextPrimary, fontSize = 13.sp)
+                    Text(
+                        "Altyazısız üretim sessizce başarılı sayılmaz. Aşağıdan tekrar deneyebilir, Hesaplar sekmesinden ücretsiz Groq/Gemini anahtarı ekleyebilir veya açıkça altyazısız devam edebilirsiniz.",
+                        color = RavnexColors.TextSecondary,
+                        fontSize = 12.sp
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        ClipPipelineController.retryAsrAndGenerate(context) { clips ->
+                            if (clips.isNotEmpty()) onNavigateToClips()
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = RavnexColors.Accent)
+                ) { Text("Altyazıyı Tekrar Dene", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OutlinedButton(onClick = {
+                        ClipPipelineController.dismissPendingAsrFailure()
+                        onOpenAccounts()
+                    }) { Text("Hesaplar", fontSize = 12.sp) }
+                    OutlinedButton(onClick = {
+                        ClipPipelineController.continueGenerationWithoutSubtitles(context) { clips ->
+                            if (clips.isNotEmpty()) onNavigateToClips()
+                        }
+                    }) { Text("Altyazısız Devam", fontSize = 12.sp, color = RavnexColors.Warning) }
+                }
             }
         )
     }
@@ -125,7 +171,7 @@ fun StudioScreen(
                 Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                     Text("RAVNEX", color = RavnexColors.TextPrimary, fontSize = 22.sp, fontWeight = FontWeight.Black, maxLines = 1, softWrap = false)
                     Text("CLIP", color = RavnexColors.Accent, fontSize = 22.sp, fontWeight = FontWeight.Black, maxLines = 1, softWrap = false)
-                    Text("V2", color = RavnexColors.Purple, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, softWrap = false)
+                    Text("V3", color = RavnexColors.Purple, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, softWrap = false)
                 }
                 Text(
                     "Reklamsız · Filigransız · Sıfır Ek Maliyet",
@@ -261,12 +307,26 @@ fun StudioScreen(
                         Text("⚠ $warn", color = RavnexColors.Warning, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                     }
                 }
+
+                // Embedded burned-in subtitle risk warning (honest disclosure: cannot auto-remove)
+                state.burnedSubtitleRiskWarning?.let { bWarn ->
+                    Spacer(Modifier.height(8.dp))
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(RavnexColors.Purple.copy(alpha = 0.14f))
+                            .padding(10.dp)
+                    ) {
+                        Text("ℹ $bWarn", color = RavnexColors.TextPrimary, fontSize = 11.sp)
+                    }
+                }
             }
         }
 
         // 2. Quick Pro Production Parameters (Always Visible in both Auto Pro & Advanced!)
         SectionCard(
-            title = "2. Platform, Klip Adedi ve Süre",
+            title = "2. Platform, İçerik Türü, Klip Adedi ve Süre",
             subtitle = "Her klip içeriğe göre doğal değişken uzunlukta seçilir; tüm klipler 60 sn'ye sabitlenmez."
         ) {
             Text("Hedef Platform (SEO & Yayın Paketi)", color = RavnexColors.TextSecondary, fontSize = 12.sp)
@@ -276,6 +336,16 @@ fun StudioScreen(
                 selected = cfg.targetPlatform,
                 label = { it.shortLabel },
                 onSelect = { p -> ClipPipelineController.updateConfig { it.copy(targetPlatform = p) } }
+            )
+
+            Spacer(Modifier.height(10.dp))
+            Text("Video İçerik Türü (AI Seçimi & Kadraj Yönetmeni)", color = RavnexColors.TextSecondary, fontSize = 12.sp)
+            Spacer(Modifier.height(6.dp))
+            ChoiceChipRow(
+                items = VideoContentType.entries,
+                selected = cfg.contentType,
+                label = { it.labelTr },
+                onSelect = { ct -> ClipPipelineController.updateConfig { it.copy(contentType = ct) } }
             )
 
             Spacer(Modifier.height(10.dp))
@@ -332,6 +402,7 @@ fun StudioScreen(
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     StatusPill("${cfg.resolution.label} · ${cfg.fps.fps} FPS", RavnexColors.Success)
                     StatusPill(cfg.cropMode.labelTr, RavnexColors.Purple)
+                    StatusPill(cfg.contentType.labelTr, RavnexColors.Purple)
                     StatusPill(cfg.qualityProfile.labelTr, RavnexColors.TextSecondary)
                     StatusPill(if (cfg.subtitleStyle.enabled) "Altyazı: ${cfg.subtitleStyle.preset.labelTr}" else "Altyazı Kapalı", RavnexColors.Warning)
                     if (cfg.generateSeoAndCover) StatusPill("Otomatik SEO & Kapak ✓", RavnexColors.Success)
@@ -409,8 +480,8 @@ fun StudioScreen(
             }
 
             SectionCard(
-                title = "4. Akıllı Kadraj V2 (8 Mod) & Görüntü İyileştirme",
-                subtitle = "Aktif konuşmacı dudak takibi + çift konuşmacıda otomatik bölünmüş ekran + oyun/yüz kamerası."
+                title = "4. Akıllı Kadraj V3 (8 Mod) & Görüntü İyileştirme",
+                subtitle = "Ses-görsel aktif konuşmacı takibi + 3+ kişi geniş güvenlik + yüz-güvenli kesilmez kadraj."
             ) {
                 ChoiceChipRow(
                     items = CropMode.entries,
@@ -460,7 +531,7 @@ fun StudioScreen(
 
             SectionCard(
                 title = "5. Profesyonel Türkçe Altyazı (14 Stil) & SEO",
-                subtitle = "Gerçek piksel genişliğiyle satır kırma, varsayılan en fazla 2 satır ve her satırda bağımsız ortalama."
+                subtitle = "Gerçek piksel genişliğiyle dengeli 2 satır kırma, yetim kelime önleme ve her satırda bağımsız ortalama."
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -530,6 +601,23 @@ fun StudioScreen(
                         label = { it.labelTr },
                         onSelect = { lang -> ClipPipelineController.updateConfig { it.copy(translateTo = lang) } }
                     )
+
+                    Spacer(Modifier.height(10.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Türkçe İmla & Noktalama Kontrolü (AI · Opsiyonel)", color = RavnexColors.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                            Text("Zaman damgalarını bozmadan yalnızca Türkçe harf ve noktalama düzeltir (ek kota kullanır).", color = RavnexColors.TextSecondary, fontSize = 11.sp)
+                        }
+                        Switch(
+                            checked = cfg.polishTurkishSubtitlesWithAi,
+                            onCheckedChange = { on -> ClipPipelineController.updateConfig { it.copy(polishTurkishSubtitlesWithAi = on) } },
+                            colors = SwitchDefaults.colors(checkedTrackColor = RavnexColors.Purple)
+                        )
+                    }
                 }
 
                 Spacer(Modifier.height(10.dp))
@@ -540,7 +628,7 @@ fun StudioScreen(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text("Otomatik SEO Paketi + Kapak Görseli", color = RavnexColors.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                        Text("Başlık, açıklama, hashtag ve düzenlenebilir en net kapak JPG", color = RavnexColors.TextSecondary, fontSize = 11.sp)
+                        Text("Başlık, açıklama, hashtag ve yüz-güvenli düzenlenebilir kapak JPG", color = RavnexColors.TextSecondary, fontSize = 11.sp)
                     }
                     Switch(
                         checked = cfg.generateSeoAndCover,
@@ -604,7 +692,7 @@ fun StudioScreen(
                         modifier = Modifier.fillMaxWidth(),
                         colors = ButtonDefaults.buttonColors(containerColor = RavnexColors.Success)
                     ) {
-                        Text("Üretilen ${state.clips.size} Klibi Görüntüle, SEO & Paylaş", color = Color.Black, fontWeight = FontWeight.Bold)
+                        Text("Mevcut ${state.clips.size} Klibi Düzenle, SEO & Paylaş", color = Color.Black, fontWeight = FontWeight.Bold)
                     }
                 }
             }
@@ -627,11 +715,14 @@ fun StudioScreen(
             Text(
                 text = when {
                     state.isBusy -> "Klipler Hazırlanıyor (%${(state.overallProgress * 100).toInt()})…"
+                    state.previousClipCountForSource > 0 ->
+                        "AYNI KAYNAKTAN YENİ ${cfg.clipCount} KLİP ÜRET (${cfg.targetPlatform.shortLabel})"
                     cfg.autoProMode -> "OTOMATİK PRO ÜRETİMİ BAŞLAT (${cfg.clipCount} Klip · ${cfg.targetPlatform.shortLabel})"
                     else -> "${cfg.clipCount} KLİP OLUŞTUR (${cfg.resolution.label} · ${cfg.fps.fps} FPS)"
                 },
                 fontWeight = FontWeight.ExtraBold,
-                fontSize = 14.sp
+                fontSize = 14.sp,
+                maxLines = 1
             )
         }
 

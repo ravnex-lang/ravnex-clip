@@ -5,6 +5,7 @@ import android.util.Log
 import com.ravnex.clip.model.ClipCandidate
 import com.ravnex.clip.model.ClipStatus
 import com.ravnex.clip.model.CropMode
+import com.ravnex.clip.model.CropQualityMetrics
 import com.ravnex.clip.model.ExportedVideoInfo
 import com.ravnex.clip.model.JobRecord
 import com.ravnex.clip.model.SeoPackage
@@ -219,6 +220,7 @@ object JobHistoryStore {
                     .put("t", q.text)
                     .put("tr", q.translatedText ?: "")
                     .put("sp", q.speakerLabel ?: "")
+                    .put("rw", q.hasRealWordTimestamps)
                     .put("w", JSONArray().apply {
                         q.words.forEach { w -> put(JSONObject().put("t", w.text).put("s", w.startMs).put("e", w.endMs)) }
                     }))
@@ -233,7 +235,18 @@ object JobHistoryStore {
                 .put("enc", inf.encoderUsed)
                 .put("healthOk", inf.healthCheckPassed)
                 .put("healthNote", inf.healthNote ?: "")
-                .put("galleryUri", inf.savedGalleryUri ?: ""))
+                .put("galleryUri", inf.savedGalleryUri ?: "")
+                .put("avDrift", inf.avSyncDriftMs)
+                .put("renderMs", inf.renderDurationMs))
+        }
+        c.cropMetrics?.let { cm ->
+            put("cropMetrics", JSONObject()
+                .put("faceRatio", cm.faceInFrameRatio.toDouble())
+                .put("faceFrames", cm.totalFaceFrames)
+                .put("switches", cm.speakerSwitchCount)
+                .put("jumps", cm.excessiveJumpCount)
+                .put("lowConf", cm.lowConfidenceFallbackFrames)
+                .put("analysisMs", cm.analysisTimeMs))
         }
         c.seo?.let { seo ->
             put("seo", JSONObject()
@@ -277,7 +290,8 @@ object JobHistoryStore {
                 text = q.optString("t"),
                 translatedText = q.optString("tr").ifBlank { null },
                 speakerLabel = q.optString("sp").ifBlank { null },
-                words = words
+                words = words,
+                hasRealWordTimestamps = q.optBoolean("rw", words.isNotEmpty())
             )
         }
 
@@ -295,7 +309,21 @@ object JobHistoryStore {
                 encoderUsed = it.optString("enc", ""),
                 healthCheckPassed = it.optBoolean("healthOk", true),
                 healthNote = it.optString("healthNote").ifBlank { null },
-                savedGalleryUri = it.optString("galleryUri").ifBlank { null }
+                savedGalleryUri = it.optString("galleryUri").ifBlank { null },
+                avSyncDriftMs = it.optLong("avDrift", 0L),
+                renderDurationMs = it.optLong("renderMs", 0L)
+            )
+        }
+
+        val cmObj = o.optJSONObject("cropMetrics")
+        val cropMetrics = cmObj?.let {
+            CropQualityMetrics(
+                faceInFrameRatio = it.optDouble("faceRatio", 1.0).toFloat(),
+                totalFaceFrames = it.optInt("faceFrames", 0),
+                speakerSwitchCount = it.optInt("switches", 0),
+                excessiveJumpCount = it.optInt("jumps", 0),
+                lowConfidenceFallbackFrames = it.optInt("lowConf", 0),
+                analysisTimeMs = it.optLong("analysisMs", 0L)
             )
         }
 
@@ -339,6 +367,7 @@ object JobHistoryStore {
             manualFocusX = o.optDouble("manualFocusX", 0.5).toFloat(),
             manualFocusY = o.optDouble("manualFocusY", 0.5).toFloat(),
             manualZoom = o.optDouble("manualZoom", 1.0).toFloat(),
+            cropMetrics = cropMetrics,
             subtitles = subs,
             subtitleStyle = SubtitleStyle(),
             seo = seo,

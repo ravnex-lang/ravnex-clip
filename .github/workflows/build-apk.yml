@@ -2,9 +2,9 @@ name: Build RAVNEX Clip APK
 
 on:
   push:
-    branches: [ develop, main, feature/ravnex-clip-v2 ]
+    branches: [ develop, main, feature/ravnex-clip-v2, feature/ravnex-clip-v3 ]
   pull_request:
-    branches: [ develop, main, feature/ravnex-clip-v2 ]
+    branches: [ develop, main, feature/ravnex-clip-v2, feature/ravnex-clip-v3 ]
   workflow_dispatch:
 
 permissions:
@@ -12,7 +12,7 @@ permissions:
 
 jobs:
   build:
-    name: V2 Unit Tests + Debug & Signed Release APK
+    name: V3 Unit Tests, Signing Gate, 2-Version Upgrade Cert Check & APK
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -34,7 +34,7 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.13'
-      - name: Configure Deterministic Release Keystore (if secret provided)
+      - name: Check Permanent Release Signing Secrets & Enforce Signing Gate
         shell: bash
         env:
           RAVNEX_KEYSTORE_BASE64: ${{ secrets.RAVNEX_KEYSTORE_BASE64 }}
@@ -42,49 +42,125 @@ jobs:
           RAVNEX_KEY_ALIAS: ${{ secrets.RAVNEX_KEY_ALIAS }}
           RAVNEX_KEY_PASSWORD: ${{ secrets.RAVNEX_KEY_PASSWORD }}
         run: |
-          if [ -n "$RAVNEX_KEYSTORE_BASE64" ]; then
+          if [ -n "$RAVNEX_KEYSTORE_BASE64" ] && [ -n "$RAVNEX_KEYSTORE_PASSWORD" ] && [ -n "$RAVNEX_KEY_ALIAS" ] && [ -n "$RAVNEX_KEY_PASSWORD" ]; then
             echo "$RAVNEX_KEYSTORE_BASE64" | base64 -d > /tmp/ravnex-release.keystore
+            chmod 600 /tmp/ravnex-release.keystore
             echo "RAVNEX_KEYSTORE_PATH=/tmp/ravnex-release.keystore" >> "$GITHUB_ENV"
-            echo "Using persistent RAVNEX release keystore from repository secrets."
+            echo "HAS_PERMANENT_KEYSTORE=true" >> "$GITHUB_ENV"
+            echo "Permanent RAVNEX release keystore configured from repository secrets."
           else
-            echo "Notice: RAVNEX_KEYSTORE_BASE64 secret not set — signing with ephemeral CI debug keystore."
-            echo "Direct in-place upgrade over a differently signed APK requires matching keystore certificate."
+            echo "HAS_PERMANENT_KEYSTORE=false" >> "$GITHUB_ENV"
+            echo "NOTICE [BLOCKED FOR FINAL RELEASE]: RAVNEX_KEYSTORE_* secrets are NOT configured."
+            echo "Building clearly labeled TEST APK only (strict release gate prevents accidental ephemeral final release)."
           fi
-      - name: Run V2 JVM Unit Tests (Zero-Cost AI, 4-Stage Probes, Full-Video Selection, Pixel Subtitles, SmartCrop V2, SEO, JobHistory)
+      - name: Run V3 JVM Unit Tests (V2-vs-V3 SmartCrop, 400/402/429 Diagnostics, Overlap ASR, Highlight Selection, Backup/Restore)
         working-directory: native-android
         run: gradle :app:testDebugUnitTest --no-daemon --stacktrace
+      - name: Verify Strict Release Signing Gate Blocks Unsigned/Ephemeral Final Release When Secrets Missing
+        if: env.HAS_PERMANENT_KEYSTORE != 'true'
+        working-directory: native-android
+        shell: bash
+        run: |
+          if gradle :app:assembleRelease -PravnexStrictReleaseSigning=true --no-daemon 2>&1 | tee /tmp/strict-gate.log; then
+            echo "ERROR: Strict release signing gate should have rejected missing keystore secrets!"
+            exit 1
+          fi
+          grep -q "RAVNEX_STRICT_RELEASE_SIGNING" /tmp/strict-gate.log
+          echo "Strict release signing gate verified OK (blocked ephemeral final release)."
+      - name: Verify Deterministic 2-Version Release Certificate Match (v30 -> v31)
+        working-directory: native-android
+        shell: bash
+        run: |
+          set -euo pipefail
+          APKSIGNER="$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)"
+          AAPT2="$(find "$ANDROID_HOME/build-tools" -name aapt2 | sort -V | tail -n 1)"
+          TEST_KS="/tmp/ravnex-ci-2ver-verify.jks"
+          TEST_PW="RavnexCiVerify2026!Tmp"
+          rm -f "$TEST_KS"
+          keytool -genkeypair -v -keystore "$TEST_KS" -storetype PKCS12 -alias ravnex_verify \
+            -keyalg RSA -keysize 2048 -validity 1 \
+            -storepass "$TEST_PW" -keypass "$TEST_PW" \
+            -dname "CN=RAVNEX CI Verify, OU=QA, O=RAVNEX, C=TR" >/dev/null 2>&1
+          trap 'shred -u "$TEST_KS" 2>/dev/null || rm -f "$TEST_KS"' EXIT
+
+          RAVNEX_KEYSTORE_PATH="$TEST_KS" RAVNEX_KEYSTORE_PASSWORD="$TEST_PW" \
+          RAVNEX_KEY_ALIAS="ravnex_verify" RAVNEX_KEY_PASSWORD="$TEST_PW" \
+            gradle :app:assembleRelease -PravnexStrictReleaseSigning=true -PravnexVersionCode=30 -PravnexVersionName=3.0.0 --no-daemon
+          cp app/build/outputs/apk/release/app-release.apk /tmp/ravnex-v30-verify.apk
+
+          RAVNEX_KEYSTORE_PATH="$TEST_KS" RAVNEX_KEYSTORE_PASSWORD="$TEST_PW" \
+          RAVNEX_KEY_ALIAS="ravnex_verify" RAVNEX_KEY_PASSWORD="$TEST_PW" \
+            gradle :app:assembleRelease -PravnexStrictReleaseSigning=true -PravnexVersionCode=31 -PravnexVersionName=3.0.1 --no-daemon
+          cp app/build/outputs/apk/release/app-release.apk /tmp/ravnex-v31-verify.apk
+
+          SHA30=$("$APKSIGNER" verify --print-certs /tmp/ravnex-v30-verify.apk | grep 'SHA-256 digest:' | head -n 1)
+          SHA31=$("$APKSIGNER" verify --print-certs /tmp/ravnex-v31-verify.apk | grep 'SHA-256 digest:' | head -n 1)
+          echo "v30 cert: $SHA30"
+          echo "v31 cert: $SHA31"
+          test -n "$SHA30"
+          test "$SHA30" = "$SHA31"
+          "$AAPT2" dump badging /tmp/ravnex-v30-verify.apk | grep "versionCode='30'"
+          "$AAPT2" dump badging /tmp/ravnex-v31-verify.apk | grep "versionCode='31'"
+          echo "DETERMINISTIC_2_VERSION_SIGNING_MATCH_VERIFIED_OK"
+          rm -f /tmp/ravnex-v30-verify.apk /tmp/ravnex-v31-verify.apk
       - name: Build Debug APK
         working-directory: native-android
-        run: gradle :app:assembleDebug --no-daemon --stacktrace
-      - name: Build Signed Installable Release APK
+        run: gradle :app:assembleDebug -PravnexVersionCode=30 -PravnexVersionName=3.0.0 --no-daemon --stacktrace
+      - name: Build Signed Permanent Release APK (Final Distribution)
+        if: env.HAS_PERMANENT_KEYSTORE == 'true'
         working-directory: native-android
         env:
           RAVNEX_KEYSTORE_PASSWORD: ${{ secrets.RAVNEX_KEYSTORE_PASSWORD }}
           RAVNEX_KEY_ALIAS: ${{ secrets.RAVNEX_KEY_ALIAS }}
           RAVNEX_KEY_PASSWORD: ${{ secrets.RAVNEX_KEY_PASSWORD }}
-        run: gradle :app:assembleRelease --no-daemon --stacktrace
-      - name: Verify APK Signing Certificate & Sizes
+        run: gradle :app:assembleRelease -PravnexStrictReleaseSigning=true -PravnexVersionCode=30 -PravnexVersionName=3.0.0 --no-daemon --stacktrace
+      - name: Build Clearly Labeled Test APK (Ephemeral Test Signature Only)
+        if: env.HAS_PERMANENT_KEYSTORE != 'true'
+        working-directory: native-android
+        run: |
+          gradle :app:assembleRelease -PravnexVersionCode=30 -PravnexVersionName=3.0.0 --no-daemon --stacktrace
+          cp app/build/outputs/apk/release/app-release.apk app/build/outputs/apk/release/RAVNEX-Clip-V3-TEST-ONLY.apk
+      - name: Verify Final Output APK Certificate & Sizes
         shell: bash
         run: |
-          ls -lh native-android/app/build/outputs/apk/debug/*.apk native-android/app/build/outputs/apk/release/*.apk
           APKSIGNER="$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)"
-          "$APKSIGNER" verify --print-certs native-android/app/build/outputs/apk/release/app-release.apk
-      - uses: actions/upload-artifact@v4
+          if [ "${HAS_PERMANENT_KEYSTORE:-false}" = "true" ]; then
+            APK_TARGET="native-android/app/build/outputs/apk/release/app-release.apk"
+          else
+            APK_TARGET="native-android/app/build/outputs/apk/release/RAVNEX-Clip-V3-TEST-ONLY.apk"
+          fi
+          ls -lh native-android/app/build/outputs/apk/debug/app-debug.apk "$APK_TARGET"
+          "$APKSIGNER" verify --print-certs "$APK_TARGET"
+      - name: Shred Temporary Keystore File
+        if: always()
+        shell: bash
+        run: shred -u /tmp/ravnex-release.keystore 2>/dev/null || rm -f /tmp/ravnex-release.keystore
+      - name: Upload Permanent Release Final APK
+        if: env.HAS_PERMANENT_KEYSTORE == 'true'
+        uses: actions/upload-artifact@v4
         with:
-          name: RAVNEX-Clip-V2-release-APK
+          name: RAVNEX-Clip-V3-RELEASE-FINAL-APK
           path: native-android/app/build/outputs/apk/release/app-release.apk
+          if-no-files-found: error
+          retention-days: 90
+      - name: Upload Clearly Labeled TEST APK (Ephemeral Signing - Not Final Release)
+        if: env.HAS_PERMANENT_KEYSTORE != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: RAVNEX-Clip-V3-TEST-APK
+          path: native-android/app/build/outputs/apk/release/RAVNEX-Clip-V3-TEST-ONLY.apk
           if-no-files-found: error
           retention-days: 90
       - uses: actions/upload-artifact@v4
         with:
-          name: RAVNEX-Clip-V2-debug-APK
+          name: RAVNEX-Clip-V3-debug-APK
           path: native-android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 90
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: RAVNEX-Clip-V2-unit-test-results
+          name: RAVNEX-Clip-V3-unit-test-results
           path: native-android/app/build/test-results/testDebugUnitTest/
           if-no-files-found: warn
           retention-days: 30

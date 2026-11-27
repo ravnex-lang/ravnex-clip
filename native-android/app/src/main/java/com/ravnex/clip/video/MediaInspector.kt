@@ -117,9 +117,13 @@ object MediaInspector {
         var hasAudio = false
         var measuredFps = 0f
 
+        var videoDurMs = 0L
+        var audioDurMs = 0L
+
         try {
             extractor.setDataSource(file.absolutePath)
             var videoTrack = -1
+            var audioTrack = -1
             for (i in 0 until extractor.trackCount) {
                 val fmt = extractor.getTrackFormat(i)
                 val mime = fmt.getString(MediaFormat.KEY_MIME).orEmpty()
@@ -129,14 +133,19 @@ object MediaInspector {
                     width = fmt.getInteger(MediaFormat.KEY_WIDTH)
                     height = fmt.getInteger(MediaFormat.KEY_HEIGHT)
                     if (fmt.containsKey(MediaFormat.KEY_DURATION)) {
-                        durationMs = fmt.getLong(MediaFormat.KEY_DURATION) / 1000L
+                        videoDurMs = fmt.getLong(MediaFormat.KEY_DURATION) / 1000L
+                        durationMs = videoDurMs
                     }
                     if (fmt.containsKey(MediaFormat.KEY_FRAME_RATE)) {
                         measuredFps = runCatching { fmt.getFloat(MediaFormat.KEY_FRAME_RATE) }
                             .getOrElse { runCatching { fmt.getInteger(MediaFormat.KEY_FRAME_RATE).toFloat() }.getOrDefault(0f) }
                     }
-                } else if (mime.startsWith("audio/")) {
+                } else if (mime.startsWith("audio/") && audioTrack < 0) {
                     hasAudio = true
+                    audioTrack = i
+                    if (fmt.containsKey(MediaFormat.KEY_DURATION)) {
+                        audioDurMs = fmt.getLong(MediaFormat.KEY_DURATION) / 1000L
+                    }
                 }
             }
             if (videoTrack < 0 || width <= 0 || height <= 0) return null
@@ -159,6 +168,7 @@ object MediaInspector {
             }
             if (durationMs <= 0L && lastTs > firstTs) {
                 durationMs = (lastTs - firstTs) / 1000L
+                videoDurMs = durationMs
             }
         } catch (_: Throwable) {
             return null
@@ -168,7 +178,17 @@ object MediaInspector {
 
         if (durationMs < 400L) return null
         val bitrateKbps = if (durationMs > 0) ((file.length() * 8L) / durationMs).toInt() else 0
-        val (healthOk, healthNote) = runFrameHealthCheck(file, durationMs)
+        val avDriftMs = if (hasAudio && audioDurMs > 0L && videoDurMs > 0L) kotlin.math.abs(videoDurMs - audioDurMs) else 0L
+        val (frameOk, frameNote) = runFrameHealthCheck(file, durationMs)
+        val aspectOk = kotlin.math.abs((width.toFloat() / height.toFloat()) - (9f / 16f)) <= 0.03f
+        val syncOk = avDriftMs <= 650L
+        val combinedOk = frameOk && aspectOk && syncOk
+        val combinedNote = buildString {
+            append(frameNote)
+            if (hasAudio) append(" · A/V sapma=${avDriftMs}ms")
+            if (!aspectOk) append(" · UYARI: 9:16 en-boy sapması")
+            if (!syncOk) append(" · UYARI: Ses/görüntü süre sapması yüksek")
+        }
         return ExportedVideoInfo(
             width = width,
             height = height,
@@ -179,9 +199,72 @@ object MediaInspector {
             hasAudio = hasAudio,
             videoCodec = videoCodec,
             encoderUsed = encoderUsed,
-            healthCheckPassed = healthOk,
-            healthNote = healthNote
+            healthCheckPassed = combinedOk,
+            healthNote = combinedNote,
+            avSyncDriftMs = avDriftMs
         )
+    }
+
+    /**
+     * Lightweight visual heuristic checking whether the source video likely ALREADY has burned-in
+     * captions in the lower-center band (high-contrast bright+dark edge clusters across multiple frames).
+     * Used ONLY to warn the user honestly against double-stacking subtitles (never claims auto-removal!).
+     */
+    fun detectExistingBurnedSubtitleRisk(sourcePath: String, durationMs: Long): Boolean {
+        val retriever = MediaMetadataRetriever()
+        return try {
+            retriever.setDataSource(sourcePath)
+            val fracs = floatArrayOf(0.22f, 0.48f, 0.74f)
+            var highContrastBandFrames = 0
+            for (f in fracs) {
+                val tsUs = (durationMs * f).toLong().coerceAtLeast(500L) * 1000L
+                val bmp = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                    retriever.getScaledFrameAtTime(tsUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 240, 240)
+                } else {
+                    retriever.getFrameAtTime(tsUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                } ?: continue
+                try {
+                    val w = bmp.width
+                    val h = bmp.height
+                    val x0 = (w * 0.14f).toInt()
+                    val x1 = (w * 0.86f).toInt()
+                    val y0 = (h * 0.72f).toInt()
+                    val y1 = (h * 0.90f).toInt()
+                    var brightTextPx = 0
+                    var sharpTransitions = 0
+                    var total = 0
+                    for (y in y0 until y1 step 2) {
+                        var prevLuma = -1
+                        for (x in x0 until x1 step 2) {
+                            val c = bmp.getPixel(x, y)
+                            val r = (c shr 16) and 0xFF
+                            val g = (c shr 8) and 0xFF
+                            val b = c and 0xFF
+                            val l = (r * 77 + g * 150 + b * 29) shr 8
+                            if (l > 225) brightTextPx++
+                            if (prevLuma >= 0 && kotlin.math.abs(l - prevLuma) > 135) sharpTransitions++
+                            prevLuma = l
+                            total++
+                        }
+                    }
+                    if (total > 100) {
+                        val brightRatio = brightTextPx.toFloat() / total
+                        val edgeRatio = sharpTransitions.toFloat() / total
+                        // Burned subtitles create sharp white/yellow-on-black text edges inside 1%..24% of the lower band
+                        if (brightRatio in 0.015f..0.28f && edgeRatio >= 0.045f) {
+                            highContrastBandFrames++
+                        }
+                    }
+                } finally {
+                    bmp.recycle()
+                }
+            }
+            highContrastBandFrames >= 2
+        } catch (_: Throwable) {
+            false
+        } finally {
+            runCatching { retriever.release() }
+        }
     }
 
     /**

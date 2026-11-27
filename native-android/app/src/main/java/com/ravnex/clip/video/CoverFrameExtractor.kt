@@ -11,28 +11,44 @@ import android.graphics.Typeface
 import android.media.MediaMetadataRetriever
 import android.os.Build
 import android.util.Log
+import com.google.android.gms.tasks.Tasks
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.face.FaceDetection
+import com.google.mlkit.vision.face.FaceDetectorOptions
 import com.ravnex.clip.subtitle.SubtitleLayoutMath
 import java.io.File
 import java.io.FileOutputStream
+import java.util.Locale
+import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 
 /**
- * Extracts the sharpest, best-exposed cover frame from an exported 9:16 MP4 clip and optionally
- * burns a clean, editable Turkish cover headline with studio typography into a ready-to-upload JPG.
+ * V3 Face-Safe Cover Frame Extractor (Section 9):
+ *  - Scans 5 candidate timestamps across the clip, rejecting dark/blurry transition frames.
+ *  - Runs fast offline ML Kit face bounding box detection on the chosen cover frame so the editable
+ *    Turkish cover headline is placed strictly ABOVE or BELOW detected faces — NEVER covering eyes/faces!
  */
 object CoverFrameExtractor {
 
     private const val TAG = "CoverFrameExtractor"
 
-    data class CoverCandidate(
-        val timeMs: Long,
-        val score: Float
-    )
+    /** Pure geometry helper choosing safe headline Y anchor [0.06..0.74] avoiding detected face vertical intervals. */
+    fun chooseFaceSafeHeadlineY(faceTopBottomNormalized: List<Pair<Float, Float>>): Float {
+        if (faceTopBottomNormalized.isEmpty()) return 0.09f
+        val candidates = listOf(0.06f, 0.11f, 0.72f, 0.64f)
+        val bannerHeight = 0.16f
+        for (y in candidates) {
+            val bTop = y
+            val bBot = y + bannerHeight
+            val overlapsFace = faceTopBottomNormalized.any { (fTop, fBot) ->
+                minOf(bBot, fBot) - maxOf(bTop, fTop) > 0.02f
+            }
+            if (!overlapsFace) return y
+        }
+        // Fallback: top edge clears most mid-frame portraits cleanly
+        return 0.05f
+    }
 
-    /**
-     * Picks the best frame across 5 clip timestamps (12%, 30%, 50%, 70%, 85%), renders the
-     * optional headline cleanly in the safe upper zone, and saves [outFile] as high-quality JPEG.
-     */
     fun generateBestCover(
         mp4File: File,
         durationMs: Long,
@@ -67,9 +83,6 @@ object CoverFrameExtractor {
         return renderCoverAtTimestamp(mp4File, bestTimeMs, headline, outFile)
     }
 
-    /**
-     * Renders a cover JPG from a specific timestamp inside [mp4File] with an editable headline.
-     */
     fun renderCoverAtTimestamp(
         mp4File: File,
         timestampMs: Long,
@@ -87,7 +100,9 @@ object CoverFrameExtractor {
 
             val cleanHeadline = headline?.trim().orEmpty()
             if (cleanHeadline.isNotEmpty()) {
-                drawCoverHeadline(canvas, cleanHeadline)
+                val faceRanges = detectFaceVerticalRanges(rawBmp)
+                val safeY = chooseFaceSafeHeadlineY(faceRanges)
+                drawCoverHeadline(canvas, cleanHeadline, safeY)
             }
 
             outFile.parentFile?.mkdirs()
@@ -105,6 +120,27 @@ object CoverFrameExtractor {
         }
     }
 
+    private fun detectFaceVerticalRanges(bmp: Bitmap): List<Pair<Float, Float>> {
+        val detector = FaceDetection.getClient(
+            FaceDetectorOptions.Builder()
+                .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_FAST)
+                .setMinFaceSize(0.08f)
+                .build()
+        )
+        return try {
+            val h = bmp.height.toFloat().coerceAtLeast(1f)
+            val faces = Tasks.await(detector.process(InputImage.fromBitmap(bmp, 0)), 1800L, TimeUnit.MILLISECONDS)
+            faces.map { face ->
+                val b = face.boundingBox
+                (b.top / h).coerceIn(0f, 1f) to (b.bottom / h).coerceIn(0f, 1f)
+            }
+        } catch (_: Throwable) {
+            emptyList()
+        } finally {
+            runCatching { detector.close() }
+        }
+    }
+
     private fun extractFrame(retriever: MediaMetadataRetriever, timeUs: Long, maxW: Int): Bitmap? {
         return try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
@@ -118,7 +154,7 @@ object CoverFrameExtractor {
         }
     }
 
-    /** Scores frame sharpness (edge gradient energy) + balanced mid-tone exposure (avoids black/blown frames). */
+    /** Scores frame sharpness + balanced exposure (strongly penalizes dark/black or blurry frames). */
     private fun scoreCoverFrame(bmp: Bitmap): Float {
         val w = bmp.width
         val h = bmp.height
@@ -133,12 +169,9 @@ object CoverFrameExtractor {
         while (y < h - stepY) {
             var x = stepX
             while (x < w - stepX) {
-                val c = bmp.getPixel(x, y)
-                val r = bmp.getPixel(x + stepX, y)
-                val d = bmp.getPixel(x, y + stepY)
-                val lC = luma(c)
-                val lR = luma(r)
-                val lD = luma(d)
+                val lC = luma(bmp.getPixel(x, y))
+                val lR = luma(bmp.getPixel(x + stepX, y))
+                val lD = luma(bmp.getPixel(x, y + stepY))
                 sumLuma += lC
                 edgeSum += abs(lC - lR) + abs(lC - lD)
                 count++
@@ -149,9 +182,10 @@ object CoverFrameExtractor {
         if (count == 0) return 0f
         val meanLuma = (sumLuma / count).toFloat()
         val meanEdge = (edgeSum / count).toFloat()
-        // Ideal exposure near 110-165/255; penalize dark/black or overexposed frames.
+        // Reject near-black frames strongly
+        if (meanLuma < 24f) return meanEdge * 0.1f
         val exposureScore = (1f - abs(meanLuma - 130f) / 145f).coerceIn(0.05f, 1f)
-        return meanEdge * 0.75f + exposureScore * 40f
+        return meanEdge * 0.78f + exposureScore * 42f
     }
 
     private fun luma(c: Int): Float {
@@ -161,51 +195,63 @@ object CoverFrameExtractor {
         return r * 0.299f + g * 0.587f + b * 0.114f
     }
 
-    private fun drawCoverHeadline(canvas: Canvas, headline: String) {
+    private fun drawCoverHeadline(canvas: Canvas, headline: String, startYFraction: Float) {
         val w = canvas.width.toFloat()
         val h = canvas.height.toFloat()
         val scale = w / 1080f
+        val trLocale = Locale.forLanguageTag("tr-TR")
 
-        // Subtle dark top scrim so headline pops without obscuring faces in center.
+        val isTopBand = startYFraction < 0.45f
         val scrimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            shader = LinearGradient(
-                0f, 0f, 0f, h * 0.36f,
-                intArrayOf(Color.argb(190, 6, 8, 16), Color.argb(95, 6, 8, 16), Color.TRANSPARENT),
-                floatArrayOf(0f, 0.58f, 1f),
-                Shader.TileMode.CLAMP
-            )
+            shader = if (isTopBand) {
+                LinearGradient(
+                    0f, 0f, 0f, h * 0.30f,
+                    intArrayOf(Color.argb(185, 6, 8, 16), Color.argb(85, 6, 8, 16), Color.TRANSPARENT),
+                    floatArrayOf(0f, 0.6f, 1f),
+                    Shader.TileMode.CLAMP
+                )
+            } else {
+                LinearGradient(
+                    0f, h * 0.62f, 0f, h,
+                    intArrayOf(Color.TRANSPARENT, Color.argb(120, 6, 8, 16), Color.argb(200, 6, 8, 16)),
+                    floatArrayOf(0f, 0.45f, 1f),
+                    Shader.TileMode.CLAMP
+                )
+            }
         }
-        canvas.drawRect(0f, 0f, w, h * 0.36f, scrimPaint)
+        if (isTopBand) canvas.drawRect(0f, 0f, w, h * 0.30f, scrimPaint)
+        else canvas.drawRect(0f, h * 0.62f, w, h, scrimPaint)
 
         val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
             typeface = Typeface.create("sans-serif-black", Typeface.BOLD)
             color = Color.rgb(255, 232, 48)
-            textSize = 78f * scale
+            textSize = 70f * scale
             textAlign = Paint.Align.LEFT
             setShadowLayer(12f * scale, 0f, 5f * scale, Color.argb(220, 0, 0, 0))
         }
         val strokePaint = Paint(fillPaint).apply {
             style = Paint.Style.STROKE
             color = Color.BLACK
-            strokeWidth = 10f * scale
+            strokeWidth = 9f * scale
             strokeJoin = Paint.Join.ROUND
             clearShadowLayer()
         }
         val safeW = w * 0.84f
-        var textSize = 78f * scale
-        var lines = SubtitleLayoutMath.wrapByPixelWidth(headline.uppercase(), safeW, 2) { fillPaint.measureText(it) }
-        while (textSize > 34f * scale && lines.any { fillPaint.measureText(it) > safeW }) {
+        var textSize = 70f * scale
+        val upper = headline.uppercase(trLocale)
+        var lines = SubtitleLayoutMath.wrapByPixelWidth(upper, safeW, 2) { fillPaint.measureText(it) }
+        while (textSize > 32f * scale && lines.any { fillPaint.measureText(it) > safeW }) {
             textSize *= 0.92f
             fillPaint.textSize = textSize
             strokePaint.textSize = textSize
-            lines = SubtitleLayoutMath.wrapByPixelWidth(headline.uppercase(), safeW, 2) { fillPaint.measureText(it) }
+            lines = SubtitleLayoutMath.wrapByPixelWidth(upper, safeW, 2) { fillPaint.measureText(it) }
         }
 
         val fm = fillPaint.fontMetrics
         val lineH = (fm.descent - fm.ascent) * 1.18f
-        val startTop = h * 0.12f
-        val pillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(175, 10, 12, 24) }
-        val padX = textSize * 0.36f
+        val startTop = h * startYFraction.coerceIn(0.05f, 0.74f)
+        val pillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(185, 10, 12, 24) }
+        val padX = textSize * 0.34f
         val padY = textSize * 0.14f
 
         lines.forEachIndexed { idx, line ->

@@ -17,23 +17,28 @@ data class AsrRunResult(
     val detectedLanguage: String,
     val succeededChunks: Int,
     val totalChunks: Int,
+    val hasRealWordTimestamps: Boolean = false,
+    val failedChunkRangesTr: List<String> = emptyList(),
     val errorDetail: String? = null
 )
 
 /**
- * Resilient, checkpointed, chunked ASR pipeline (Section 4):
- *  - Splits long audio into compact 6-minute mono AAC chunks (< 20 MB each).
- *  - Maps every chunk's timestamps accurately back to source video timeline.
- *  - Persists every succeeded chunk to [checkpointDir] keyed by [sourceFingerprint] so resume / retry
- *    never wastes quota re-transcribing completed chunks and NEVER leaks across different videos.
- *  - Retries failed chunks up to 2 times.
- *  - NEVER treats an empty transcript from a video with speech/audio as silent ASR success!
+ * V3 Resilient, Overlapped, Checkpointed Chunked ASR Pipeline (Section 6):
+ *  - Splits long audio into compact 6-minute mono AAC chunks with 4-second overlap so words at chunk
+ *    boundaries are NEVER clipped in half!
+ *  - Deduplicates overlap seam cues (`SubtitleParser.deduplicateOverlapCues`) preserving exact absolute timeline.
+ *  - Persists every succeeded chunk keyed by `sourceFingerprint` so resume/retry never wastes quota
+ *    and NEVER leaks across videos.
+ *  - Retries failed chunks (2 retries with exponential backoff) and preserves all succeeded chunks
+ *    even when 1 chunk fails — explicitly reporting failed chunk time ranges!
+ *  - NEVER treats an empty transcript as silent ASR success!
  */
 class AsrPipeline(private val orchestrator: AIOrchestrator) {
 
     companion object {
         private const val TAG = "AsrPipeline"
-        private const val CHUNK_DURATION_MS = 6 * 60_000L // 6 minutes -> ~2.2 MB @ 48kbps mono
+        private const val CHUNK_DURATION_MS = 6 * 60_000L // 6 min -> ~2.2 MB @ 48kbps mono (well under Groq 25MB cap)
+        private const val CHUNK_OVERLAP_MS = 4_000L       // 4 sec seam overlap prevents mid-word boundary cuts
         private const val MAX_RETRIES_PER_CHUNK = 2
     }
 
@@ -59,15 +64,16 @@ class AsrPipeline(private val orchestrator: AIOrchestrator) {
         }
 
         val safeFingerprint = sourceFingerprint.replace(Regex("[^a-zA-Z0-9._-]"), "_").take(64)
-        val fpDir = File(checkpointDir, safeFingerprint).apply { mkdirs() }
+        val fpDir = File(checkpointDir, "v3_$safeFingerprint").apply { mkdirs() }
         val audioDir = File(fpDir, "audio").apply { mkdirs() }
 
-        onProgress("Ses parçalara ayrılıyor (6 dk'lık kompakt parçalar)…", 0.05f)
+        onProgress("Ses örtüşmeli parçalara ayrılıyor (6 dk + 4 sn sınır örtüşmesi)…", 0.05f)
         val chunks = AudioExtractor.extractAudioChunksForAsr(
             sourcePath = sourcePath,
             outDir = audioDir,
             durationMs = durationMs,
-            maxChunkDurationMs = CHUNK_DURATION_MS
+            maxChunkDurationMs = CHUNK_DURATION_MS,
+            chunkOverlapMs = CHUNK_OVERLAP_MS
         )
         if (chunks.isEmpty()) {
             return AsrRunResult(
@@ -88,6 +94,7 @@ class AsrPipeline(private val orchestrator: AIOrchestrator) {
         var lastModel: String? = null
         var detectedLang = if (language == "auto") "tr" else language
         val chunkErrors = mutableListOf<String>()
+        val failedRanges = mutableListOf<String>()
 
         try {
             chunks.forEachIndexed { idx, chunk ->
@@ -122,25 +129,28 @@ class AsrPipeline(private val orchestrator: AIOrchestrator) {
                         lastErr = e.message ?: e.javaClass.simpleName
                         Log.w(TAG, "Chunk $idx attempt $attempt failed: $lastErr")
                         if (attempt < MAX_RETRIES_PER_CHUNK) {
-                            runCatching { Thread.sleep(1200L * (attempt + 1)) }
+                            runCatching { Thread.sleep(1300L * (attempt + 1)) }
                         }
                     }
                 }
                 if (!chunkOk) {
-                    chunkErrors += "Parça ${idx + 1}: ${lastErr ?: "bilinmeyen hata"}"
+                    val rangeLabel = "${formatTime(chunk.offsetMs)}–${formatTime(chunk.offsetMs + chunk.durationMs)}"
+                    failedRanges += rangeLabel
+                    chunkErrors += "Parça ${idx + 1} ($rangeLabel): ${lastErr ?: "bilinmeyen hata"}"
                 }
             }
         } finally {
-            // Delete extracted temporary M4A files immediately to preserve storage, keeping compact JSON checkpoints!
             chunks.forEach { runCatching { it.file.delete() } }
         }
 
-        val cleaned = SubtitleParser.filterHallucinations(allCues.sortedBy { it.startMs })
+        // Deduplicate 4s chunk-boundary overlaps, then filter Whisper silent-interval hallucinations
+        val deduped = SubtitleParser.deduplicateOverlapCues(allCues)
+        val cleaned = SubtitleParser.filterHallucinations(deduped)
+        val hasRealWords = cleaned.any { it.hasRealWordTimestamps && it.words.isNotEmpty() }
 
-        // Empty transcript is NOT silent ASR success!
         if (cleaned.isEmpty()) {
             val detail = if (chunkErrors.isNotEmpty()) {
-                "ASR başarısız (${succeeded}/${chunks.size} parça): ${chunkErrors.joinToString("; ")}"
+                "ASR başarısız ($succeeded/${chunks.size} parça): ${chunkErrors.joinToString("; ")}"
             } else {
                 "ASR yanıt verdi ancak konuşma metni boş döndü (ses çok kısık, müzik ağırlıklı veya konuşma algılanamadı)."
             }
@@ -152,12 +162,14 @@ class AsrPipeline(private val orchestrator: AIOrchestrator) {
                 detectedLanguage = detectedLang,
                 succeededChunks = succeeded,
                 totalChunks = chunks.size,
+                hasRealWordTimestamps = false,
+                failedChunkRangesTr = failedRanges,
                 errorDetail = detail
             )
         }
 
         val partialNote = if (chunkErrors.isNotEmpty()) {
-            "Kısmi başarı (${succeeded}/${chunks.size} parça): ${chunkErrors.joinToString("; ")}"
+            "Kısmi başarı ($succeeded/${chunks.size} parça; eksik aralıklar: ${failedRanges.joinToString(", ")}): ${chunkErrors.joinToString("; ")}"
         } else null
 
         return AsrRunResult(
@@ -168,8 +180,15 @@ class AsrPipeline(private val orchestrator: AIOrchestrator) {
             detectedLanguage = detectedLang,
             succeededChunks = succeeded,
             totalChunks = chunks.size,
+            hasRealWordTimestamps = hasRealWords,
+            failedChunkRangesTr = failedRanges,
             errorDetail = partialNote
         )
+    }
+
+    private fun formatTime(ms: Long): String {
+        val sec = (ms / 1000L).coerceAtLeast(0L)
+        return "%d:%02d".format(sec / 60L, sec % 60L)
     }
 
     private fun saveChunkCheckpoint(
@@ -185,12 +204,15 @@ class AsrPipeline(private val orchestrator: AIOrchestrator) {
             for (w in c.words) {
                 wArr.put(JSONObject().put("t", w.text).put("s", w.startMs).put("e", w.endMs))
             }
-            arr.put(JSONObject()
-                .put("s", c.startMs)
-                .put("e", c.endMs)
-                .put("t", c.text)
-                .put("sp", c.speakerLabel ?: "")
-                .put("w", wArr))
+            arr.put(
+                JSONObject()
+                    .put("s", c.startMs)
+                    .put("e", c.endMs)
+                    .put("t", c.text)
+                    .put("sp", c.speakerLabel ?: "")
+                    .put("rw", c.hasRealWordTimestamps)
+                    .put("w", wArr)
+            )
         }
         val root = JSONObject()
             .put("lang", language)
@@ -223,7 +245,8 @@ class AsrPipeline(private val orchestrator: AIOrchestrator) {
                     endMs = o.getLong("e"),
                     text = o.getString("t"),
                     speakerLabel = o.optString("sp", "").ifBlank { null },
-                    words = words
+                    words = words,
+                    hasRealWordTimestamps = o.optBoolean("rw", words.isNotEmpty())
                 )
             }
             Triple(cues, root.optString("lang", "tr"), root.optString("provider", "") to root.optString("model", ""))

@@ -6,18 +6,28 @@ plugins {
 
 def ksPath = System.getenv('RAVNEX_KEYSTORE_PATH')
 def hasReleaseKey = ksPath != null && new File(ksPath).exists()
+def strictReleaseSigning = (project.findProperty('ravnexStrictReleaseSigning') ?: System.getenv('RAVNEX_STRICT_RELEASE_SIGNING') ?: 'false').toString().toBoolean()
+def customVersionCode = (project.findProperty('ravnexVersionCode') ?: '30').toString().toInteger()
+def customVersionName = (project.findProperty('ravnexVersionName') ?: '3.0.0').toString()
+
+if (strictReleaseSigning && !hasReleaseKey) {
+    throw new GradleException(
+        'RAVNEX_STRICT_RELEASE_SIGNING=true ancak RAVNEX_KEYSTORE_PATH bulunamadi. ' +
+        'Nihai dagitim APK uretimi icin kalici RAVNEX_KEYSTORE_* sirlarini tanimlayin (gecici sertifika ile nihai release engellendi).'
+    )
+}
 
 android {
     namespace 'com.ravnex.clip'
     compileSdk 36
 
     defaultConfig {
-        // Keep exact package ID from V1 (2e9e4da) for upgrade compatibility & API key preservation
+        // Keep exact package ID from V1 (2e9e4da) and V2 (26628bd) for upgrade compatibility & encrypted store schema
         applicationId 'com.ravnex.clip'
         minSdk 26
         targetSdk 35
-        versionCode 20
-        versionName '2.0.0'
+        versionCode customVersionCode
+        versionName customVersionName
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
         ndk {
             abiFilters 'arm64-v8a', 'armeabi-v7a', 'x86_64'
@@ -38,10 +48,12 @@ android {
     buildTypes {
         debug {
             minifyEnabled false
+            buildConfigField 'boolean', 'IS_PERMANENT_RELEASE_SIGNED', 'false'
         }
         release {
             minifyEnabled false
-            // Uses persistent RAVNEX_KEYSTORE_PATH when provided in CI secrets; falls back to debug keystore so APK is always signed & installable.
+            buildConfigField 'boolean', 'IS_PERMANENT_RELEASE_SIGNED', hasReleaseKey ? 'true' : 'false'
+            // Uses persistent RAVNEX_KEYSTORE_PATH when provided; strictReleaseSigning blocks accidental fallback for final distribution.
             signingConfig hasReleaseKey ? signingConfigs.release : signingConfigs.debug
         }
     }
@@ -102,7 +114,7 @@ dependencies {
     implementation 'com.squareup.okhttp3:okhttp:4.12.0'
     implementation 'androidx.security:security-crypto:1.1.0'
 
-    // On-device, offline, free: ML Kit face detection (bundled with contour/landmark active speaker), language ID & translation
+    // On-device, offline, free: ML Kit face detection (trackingId + contours + classification), language ID & translation
     implementation 'com.google.mlkit:face-detection:16.1.7'
     implementation 'com.google.mlkit:language-id:17.0.6'
     implementation 'com.google.mlkit:translate:17.0.3'

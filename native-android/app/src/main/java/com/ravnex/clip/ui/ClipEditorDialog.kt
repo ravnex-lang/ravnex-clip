@@ -223,10 +223,17 @@ fun ClipEditorDialog(
                             .background(Color(0xFF1E2235))
                     ) {
                         Canvas(modifier = Modifier.fillMaxSize()) {
-                            val cropW = (size.height * (9f / 16f) / zoom).coerceAtMost(size.width)
-                            val cropH = (size.height / zoom).coerceAtMost(size.height)
-                            val left = (focusX * size.width - cropW / 2f).coerceIn(0f, size.width - cropW)
-                            val top = (focusY * size.height - cropH / 2f).coerceIn(0f, size.height - cropH)
+                            val rect = com.ravnex.clip.crop.CropTrackMath.toNormalizedCropRect(
+                                srcDisplayW = source.displayWidth,
+                                srcDisplayH = source.displayHeight,
+                                focusX = focusX,
+                                focusY = focusY,
+                                zoom = zoom
+                            )
+                            val left = rect.left * size.width
+                            val top = rect.top * size.height
+                            val cropW = rect.width * size.width
+                            val cropH = rect.height * size.height
                             drawRect(
                                 color = RavnexColors.Accent.copy(alpha = 0.25f),
                                 topLeft = Offset(left, top),

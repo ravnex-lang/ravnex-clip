@@ -45,7 +45,8 @@ object AudioExtractor {
         sourcePath: String,
         outDir: File,
         durationMs: Long,
-        maxChunkDurationMs: Long = 10 * 60_000L
+        maxChunkDurationMs: Long = 6 * 60_000L,
+        chunkOverlapMs: Long = 4_000L
     ): List<AudioChunk> {
         outDir.mkdirs()
         val extractor = MediaExtractor()
@@ -69,6 +70,7 @@ object AudioExtractor {
         val mime = audioFormat.getString(MediaFormat.KEY_MIME).orEmpty()
         val isAac = mime.equals(MediaFormat.MIMETYPE_AUDIO_AAC, ignoreCase = true)
         val totalDur = durationMs.coerceAtLeast(1000L)
+        val safeOverlap = chunkOverlapMs.coerceIn(0L, (maxChunkDurationMs / 4L).coerceAtMost(10_000L))
         val chunks = mutableListOf<AudioChunk>()
         var offset = 0L
         var idx = 0
@@ -97,7 +99,9 @@ object AudioExtractor {
             } else {
                 chunkFile.delete()
             }
-            offset = end
+            if (end >= totalDur) break
+            val nextOffset = (end - safeOverlap).coerceAtLeast(offset + 10_000L)
+            offset = nextOffset
             idx++
         }
         return chunks
@@ -345,25 +349,48 @@ object AudioExtractor {
     }
 
     /**
-     * Soft-knee PCM peak limiter: keeps normal speech untouched (<= 0.82 full scale) and smoothly
-     * compresses hot peaks toward 0.96 using tanh saturation to eliminate harsh digital clipping pops.
+     * V3 Speech-Safe Audio Cleaner & Soft-Knee Limiter:
+     *  1. Removes DC offset bias cleanly.
+     *  2. Applies gentle noise-gated speech leveling (only lifts genuinely quiet speech above noise floor
+     *     up to +4.5 dB max so background hiss is NEVER boosted!).
+     *  3. Smoothly limits hot peaks above 0.82 full scale via tanh knee toward 0.96 to eliminate harsh pops.
      */
     private fun applySoftPeakLimiterInPlace(pcm: ByteArray) {
         val buf = ByteBuffer.wrap(pcm).order(ByteOrder.LITTLE_ENDIAN)
         val count = pcm.size / 2
+        if (count < 4) return
+
+        // Measure chunk DC mean and RMS energy
+        var sum = 0.0
+        var sumSq = 0.0
+        for (i in 0 until count) {
+            val v = buf.getShort(i * 2) / 32768.0
+            sum += v
+            sumSq += v * v
+        }
+        val dc = sum / count
+        val rms = sqrt((sumSq / count - dc * dc).coerceAtLeast(0.0))
+
+        // Noise-gated gentle makeup gain: only lift active speech (rms > 0.025) that is quieter than target (0.16), capped at 1.65x (+4.3 dB)
+        val gain = if (rms in 0.025..0.15) {
+            (0.16 / rms).coerceIn(1.0, 1.65)
+        } else 1.0
+
         val knee = 0.82
         val ceiling = 0.96
         val head = ceiling - knee
         for (i in 0 until count) {
-            val s = buf.getShort(i * 2).toInt()
-            val norm = s / 32768.0
-            val absN = kotlin.math.abs(norm)
-            if (absN > knee) {
+            val s = buf.getShort(i * 2) / 32768.0
+            val centered = (s - dc) * gain
+            val absN = kotlin.math.abs(centered)
+            val finalNorm = if (absN > knee) {
                 val excess = (absN - knee) / head
                 val limited = knee + head * kotlin.math.tanh(excess)
-                val signed = if (norm < 0.0) -limited else limited
-                buf.putShort(i * 2, (signed * 32767.0).toInt().coerceIn(-32768, 32767).toShort())
+                if (centered < 0.0) -limited else limited
+            } else {
+                centered
             }
+            buf.putShort(i * 2, (finalNorm * 32767.0).toInt().coerceIn(-32768, 32767).toShort())
         }
     }
 

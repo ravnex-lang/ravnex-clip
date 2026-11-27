@@ -5,6 +5,7 @@ import android.util.Log
 import com.ravnex.clip.model.AiUsageEvent
 import com.ravnex.clip.model.LanguageOption
 import com.ravnex.clip.model.SubtitleCue
+import com.ravnex.clip.model.VideoContentType
 import com.ravnex.clip.subtitle.SubtitleParser
 import com.ravnex.clip.video.AudioChunk
 import okhttp3.MediaType.Companion.toMediaType
@@ -18,6 +19,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.sin
@@ -103,10 +105,10 @@ class AllProvidersFailedException(val errors: List<String>) :
     Exception("Hiçbir uygun AI sağlayıcısı yanıt veremedi:\n" + errors.joinToString("\n"))
 
 /**
- * V2 Multi-provider AI Orchestrator with strict Zero-Cost governance:
+ * V3 Multi-provider AI Orchestrator with strict Zero-Cost governance:
  *  - Free-Only Mode (default ON): NEVER calls PAID_API providers without explicit per-provider opt-in,
  *    and NEVER calls paid models on OpenRouter (strictly :free / pricing == 0 only!).
- *  - Complete HTTP error classification (400/401/402/403/404/429/5xx) with bounded retries & free failover.
+ *  - Provider-aware HTTP 400/401/402/403/404/429/5xx diagnostics + bounded transient backoff retry + secret redaction.
  *  - Separate 4-stage real testing (Key -> Catalog -> Real Chat -> Real WAV ASR).
  *  - Live AiUsageEvent audit trail showing exactly which provider & model ran each task.
  */
@@ -121,6 +123,7 @@ class AIOrchestrator(
     private val baseUrlOverrides: Map<Provider, String> = emptyMap(),
     private val catalog: ModelCatalog = ModelCatalog(),
     private val http: OkHttpClient = ModelCatalog.defaultClient(),
+    private val retryBackoffBaseMs: Long = 1_200L,
     private val onStatus: (String) -> Unit = {},
     private val onUsageEvent: (AiUsageEvent) -> Unit = {}
 ) {
@@ -200,7 +203,7 @@ class AIOrchestrator(
                 continue
             } catch (e: Exception) {
                 recordUsage(task, p, "catalog", false, e.message ?: "ağ hatası")
-                errors += "${p.displayName}: Katalog alınamadı (${e.message})"
+                errors += "${p.displayName}: Katalog alınamadı (${ModelCatalogParser.redactSecrets(e.message.orEmpty())})"
                 continue
             }
 
@@ -212,43 +215,49 @@ class AIOrchestrator(
             modelLoop@ for (model in models.take(4)) {
                 onStatus("${p.displayName} · $model çalışıyor…")
                 try {
-                    val text = when (p) {
-                        Provider.GEMINI -> callGemini(base, key!!, model, prompt, imagesJpegBase64, null)
-                        Provider.CLAUDE -> callClaude(base, key!!, model, prompt, imagesJpegBase64)
-                        else -> callOpenAiCompatible(p, base, key, model, prompt, imagesJpegBase64)
+                    val text = executeWithTransientRetry(p, model) {
+                        when (p) {
+                            Provider.GEMINI -> callGemini(base, key!!, model, prompt, imagesJpegBase64, null)
+                            Provider.CLAUDE -> callClaude(base, key!!, model, prompt, imagesJpegBase64)
+                            else -> callOpenAiCompatible(p, base, key, model, prompt, imagesJpegBase64)
+                        }
                     }
                     if (text.isBlank()) throw ApiException(p, 502, "Boş model yanıtı")
                     onStatus("Aktif AI: ${p.displayName} · $model")
                     recordUsage(task, p, model, true, "OK")
                     return AIResult(text, p, model)
                 } catch (e: ApiException) {
-                    Log.w(TAG, "task=$task provider=${p.id} model=$model code=${e.code}", e)
-                    recordUsage(task, p, model, false, "HTTP ${e.code}")
+                    val safeMsg = ModelCatalogParser.redactSecrets(e.message.orEmpty())
+                    Log.w(TAG, "task=$task provider=${p.id} model=$model code=${e.code} detail=$safeMsg")
+                    recordUsage(task, p, model, false, safeMsg.take(120))
                     when (e.code) {
                         400, 404 -> {
                             catalog.invalidate(p)
-                            errors += "${p.displayName}/$model: HTTP ${e.code}"
+                            errors += safeMsg
                             // Credit/balance 400 on Claude shouldn't loop all models
-                            if (e.code == 400 && p == Provider.CLAUDE) break@modelLoop
+                            if (e.code == 400 && (p == Provider.CLAUDE || "bakiye" in safeMsg.lowercase() || "kredi" in safeMsg.lowercase())) {
+                                break@modelLoop
+                            }
                             continue@modelLoop
                         }
                         401, 402, 403 -> {
-                            errors += "${p.displayName}: HTTP ${e.code} (${e.message?.take(90)})"
+                            errors += safeMsg
                             break@modelLoop
                         }
                         429 -> {
-                            errors += "${p.displayName}/$model: Kota/hız sınırı (HTTP 429)"
+                            errors += safeMsg
                             if (p == Provider.GEMINI || p == Provider.OPENROUTER) continue@modelLoop else break@modelLoop
                         }
                         else -> {
-                            errors += "${p.displayName}/$model: Servis hatası (HTTP ${e.code})"
+                            errors += safeMsg
                             break@modelLoop
                         }
                     }
                 } catch (e: Exception) {
-                    Log.e(TAG, "task=$task provider=${p.id} model=$model", e)
-                    recordUsage(task, p, model, false, e.javaClass.simpleName)
-                    errors += "${p.displayName}: ${e.javaClass.simpleName}: ${e.message}"
+                    val safeMsg = ModelCatalogParser.redactSecrets(e.message.orEmpty())
+                    Log.e(TAG, "task=$task provider=${p.id} model=$model err=${e.javaClass.simpleName}: $safeMsg")
+                    recordUsage(task, p, model, false, "${e.javaClass.simpleName}: $safeMsg")
+                    errors += "${p.displayName}: ${e.javaClass.simpleName}: $safeMsg"
                     break@modelLoop
                 }
             }
@@ -262,6 +271,46 @@ class AIOrchestrator(
             errors += hint
         }
         throw AllProvidersFailedException(errors)
+    }
+
+    /**
+     * Bounded exponential backoff retry ONLY for transient 429 (non-daily RPM/upstream bursts),
+     * 5xx server glitches, or IOExceptions. Never retries 400/401/402/403/404 or exhausted daily quota.
+     */
+    private fun <T> executeWithTransientRetry(
+        provider: Provider,
+        model: String,
+        maxRetries: Int = 2,
+        block: () -> T
+    ): T {
+        var attempt = 0
+        var lastError: Throwable? = null
+        while (attempt <= maxRetries) {
+            try {
+                return block()
+            } catch (e: ApiException) {
+                lastError = e
+                val msgLower = e.message.orEmpty().lowercase()
+                val isDailyQuotaExhausted = e.code == 429 &&
+                    ("günlük" in msgLower || "daily" in msgLower || "rpd" in msgLower || "exhausted" in msgLower)
+                val isRetryable = !isDailyQuotaExhausted && (e.code == 429 || e.code in 500..599)
+                if (!isRetryable || attempt >= maxRetries) throw e
+                val waitMs = when {
+                    e.retryAfterSec != null && e.retryAfterSec in 1..5 -> e.retryAfterSec * 1000L
+                    retryBackoffBaseMs <= 0L -> 0L
+                    else -> (retryBackoffBaseMs * (1L shl attempt)).coerceAtMost(4_000L)
+                }
+                onStatus("${provider.displayName} · $model yoğun (HTTP ${e.code}), kısa bekleme sonrası tekrar deneniyor…")
+                if (waitMs > 0L) Thread.sleep(waitMs)
+            } catch (e: IOException) {
+                lastError = e
+                if (attempt >= maxRetries) throw e
+                val waitMs = if (retryBackoffBaseMs <= 0L) 0L else (retryBackoffBaseMs * (1L shl attempt)).coerceAtMost(3_000L)
+                if (waitMs > 0L) Thread.sleep(waitMs)
+            }
+            attempt++
+        }
+        throw lastError ?: IllegalStateException("Beklenmeyen tekrar deneme hatası")
     }
 
     /**
@@ -449,7 +498,9 @@ class AIOrchestrator(
                 for (model in whisperModels) {
                     try {
                         onStatus("ASR: ${p.displayName} · $model")
-                        val raw = callWhisper(p, base, key, model, chunk.file, language, mime)
+                        val raw = executeWithTransientRetry(p, model) {
+                            callWhisper(p, base, key, model, chunk.file, language, mime)
+                        }
                         val obj = runCatching { JSONObject(raw) }.getOrNull()
                         val detectedLang = obj?.optString("language")?.takeIf { it.isNotBlank() }
                             ?: if (language == "auto") "tr" else language
@@ -457,12 +508,14 @@ class AIOrchestrator(
                         recordUsage(Task.TRANSCRIPTION, p, model, true, "${cues.size} satır ($detectedLang)")
                         return TranscriptionResult(cues, p, model, detectedLang)
                     } catch (e: ApiException) {
-                        recordUsage(Task.TRANSCRIPTION, p, model, false, "HTTP ${e.code}")
-                        errors += "${p.displayName}/$model: HTTP ${e.code} (${e.message?.take(80)})"
+                        val safe = ModelCatalogParser.redactSecrets(e.message.orEmpty())
+                        recordUsage(Task.TRANSCRIPTION, p, model, false, safe.take(120))
+                        errors += safe
                         if (e.code != 404 && e.code != 400) break
                     } catch (e: Exception) {
-                        recordUsage(Task.TRANSCRIPTION, p, model, false, e.javaClass.simpleName)
-                        errors += "${p.displayName}/$model: ${e.message}"
+                        val safe = ModelCatalogParser.redactSecrets(e.message.orEmpty())
+                        recordUsage(Task.TRANSCRIPTION, p, model, false, "${e.javaClass.simpleName}: $safe")
+                        errors += "${p.displayName}/$model: $safe"
                         break
                     }
                 }
@@ -488,17 +541,21 @@ class AIOrchestrator(
                             - YALNIZCA geçerli JSON dizisi döndür:
                             [{"startMs": 0, "endMs": 2400, "speaker": "K1", "text": "Konuşulan metin"}]
                         """.trimIndent()
-                        val raw = callGemini(base, key, model, prompt, emptyList(), mime to b64)
+                        val raw = executeWithTransientRetry(p, model) {
+                            callGemini(base, key, model, prompt, emptyList(), mime to b64)
+                        }
                         val cues = SubtitleParser.parseLlmTranscriptJson(raw, chunk.offsetMs)
                         recordUsage(Task.TRANSCRIPTION, p, model, true, "${cues.size} satır")
                         return TranscriptionResult(cues, p, model, if (language == "auto") "tr" else language)
                     } catch (e: ApiException) {
-                        recordUsage(Task.TRANSCRIPTION, p, model, false, "HTTP ${e.code}")
-                        errors += "Gemini/$model ses: HTTP ${e.code}"
+                        val safe = ModelCatalogParser.redactSecrets(e.message.orEmpty())
+                        recordUsage(Task.TRANSCRIPTION, p, model, false, safe.take(120))
+                        errors += safe
                         if (e.code != 404 && e.code != 400) break
                     } catch (e: Exception) {
-                        recordUsage(Task.TRANSCRIPTION, p, model, false, e.javaClass.simpleName)
-                        errors += "Gemini/$model ses: ${e.message}"
+                        val safe = ModelCatalogParser.redactSecrets(e.message.orEmpty())
+                        recordUsage(Task.TRANSCRIPTION, p, model, false, "${e.javaClass.simpleName}: $safe")
+                        errors += "Gemini/$model ses: $safe"
                         break
                     }
                 }
@@ -524,6 +581,74 @@ class AIOrchestrator(
             lang = r.detectedLanguage
         }
         return TranscriptionResult(SubtitleParser.filterHallucinations(allCues), lastProvider, lastModel, lang)
+    }
+
+    /**
+     * V3 Optional Safe Turkish Spelling & Punctuation Polish:
+     * Fixes obvious Turkish diacritics (ç,ğ,ı,İ,ö,ş,ü), punctuation, and proper nouns ONLY.
+     * Strictly preserves cue count, exact timestamps, word timings, and rejects hallucinated expansions!
+     */
+    fun polishTurkishSubtitles(cues: List<SubtitleCue>): Pair<List<SubtitleCue>, AIResult?> {
+        if (cues.isEmpty() || !hasAnyProviderFor(Task.TRANSLATION)) return cues to null
+        val polishedMap = mutableMapOf<Int, String>()
+        var lastRes: AIResult? = null
+        val batchSize = 40
+        var offset = 0
+        try {
+            while (offset < cues.size) {
+                val end = minOf(offset + batchSize, cues.size)
+                val payloadArr = JSONArray()
+                for (idx in offset until end) {
+                    payloadArr.put(JSONObject().put("i", idx).put("t", cues[idx].text))
+                }
+                val prompt = """
+                    Aşağıdaki Türkçe video altyazı satırlarında YALNIZCA açık yazım, Türkçe harf (ç, ğ, ı, İ, ö, ş, ü), özel isim ve noktalama hatalarını düzelt.
+                    KESİN KURALLAR:
+                    - Konuşulmayan yeni kelime veya cümle KESİNLİKLE ekleme; anlamı değiştirme.
+                    - Satır sırasını ve "i" indekslerini birebir koru.
+                    - YALNIZCA geçerli JSON dizisi döndür:
+                    [{"i": 0, "t": "Düzeltilmiş metin"}]
+
+                    Girdi:
+                    $payloadArr
+                """.trimIndent()
+                val res = complete(Task.TRANSLATION, prompt)
+                lastRes = res
+                val jsonStr = SubtitleParser.extractJsonArray(res.text) ?: return cues to null
+                val arr = JSONArray(jsonStr)
+                for (k in 0 until arr.length()) {
+                    val o = arr.optJSONObject(k) ?: continue
+                    val idx = o.optInt("i", -1)
+                    val fixed = o.optString("t", "").trim()
+                    if (idx in cues.indices && fixed.isNotEmpty()) {
+                        val origLen = cues[idx].text.length
+                        // Guard against LLM hallucinations or merged sentences
+                        if (fixed.length <= (origLen * 1.45 + 12).toInt() && fixed.length >= (origLen * 0.55).toInt()) {
+                            polishedMap[idx] = fixed
+                        }
+                    }
+                }
+                offset = end
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Optional Turkish subtitle polish skipped safely: ${ModelCatalogParser.redactSecrets(e.message.orEmpty())}")
+            return cues to null
+        }
+
+        val updated = cues.mapIndexed { idx, c ->
+            val fixed = polishedMap[idx]
+            if (fixed.isNullOrBlank() || fixed == c.text) c else {
+                // Keep exact timestamps; if word count matches, update word display tokens while keeping real Whisper timings!
+                val fixedTokens = fixed.split(Regex("\\s+")).filter { it.isNotBlank() }
+                val updatedWords = if (c.words.size == fixedTokens.size) {
+                    c.words.mapIndexed { wi, w -> w.copy(text = fixedTokens[wi]) }
+                } else {
+                    c.words
+                }
+                c.copy(text = fixed, words = updatedWords)
+            }
+        }
+        return updated to lastRes
     }
 
     /** Translates subtitle cues in batches preserving exact cue indices & timestamps. */
@@ -627,7 +752,13 @@ class AIOrchestrator(
         http.newCall(req).execute().use { resp ->
             val raw = resp.body?.string().orEmpty()
             if (!resp.isSuccessful) {
-                throw ApiException(Provider.GEMINI, resp.code, ModelCatalogParser.extractReadableError(raw, resp.code))
+                val retryAfter = resp.header("Retry-After")?.trim()?.toIntOrNull()
+                throw ApiException(
+                    Provider.GEMINI,
+                    resp.code,
+                    ModelCatalogParser.diagnoseHttpErrorTr(Provider.GEMINI, resp.code, raw, retryAfter),
+                    retryAfter
+                )
             }
             val candidates = JSONObject(raw).optJSONArray("candidates")
                 ?: throw ApiException(Provider.GEMINI, 502, "Boş Gemini yanıtı")
@@ -676,7 +807,13 @@ class AIOrchestrator(
         http.newCall(req).execute().use { resp ->
             val raw = resp.body?.string().orEmpty()
             if (!resp.isSuccessful) {
-                throw ApiException(Provider.CLAUDE, resp.code, ModelCatalogParser.extractReadableError(raw, resp.code))
+                val retryAfter = resp.header("Retry-After")?.trim()?.toIntOrNull()
+                throw ApiException(
+                    Provider.CLAUDE,
+                    resp.code,
+                    ModelCatalogParser.diagnoseHttpErrorTr(Provider.CLAUDE, resp.code, raw, retryAfter),
+                    retryAfter
+                )
             }
             val blocks = JSONObject(raw).getJSONArray("content")
             val sb = StringBuilder()
@@ -729,7 +866,13 @@ class AIOrchestrator(
         http.newCall(b.build()).execute().use { resp ->
             val raw = resp.body?.string().orEmpty()
             if (!resp.isSuccessful) {
-                throw ApiException(provider, resp.code, ModelCatalogParser.extractReadableError(raw, resp.code))
+                val retryAfter = resp.header("Retry-After")?.trim()?.toIntOrNull()
+                throw ApiException(
+                    provider,
+                    resp.code,
+                    ModelCatalogParser.diagnoseHttpErrorTr(provider, resp.code, raw, retryAfter),
+                    retryAfter
+                )
             }
             return raw
         }
@@ -743,7 +886,7 @@ class AIOrchestrator(
                 model = model,
                 costTier = provider.costTier.labelTr,
                 success = success,
-                detail = detail.take(120)
+                detail = ModelCatalogParser.redactSecrets(detail).take(120)
             )
         )
     }
@@ -795,7 +938,8 @@ class AIOrchestrator(
             minSec: Int,
             maxSec: Int,
             requestedCount: Int,
-            excludedRanges: List<Pair<Long, Long>> = emptyList()
+            excludedRanges: List<Pair<Long, Long>> = emptyList(),
+            contentType: VideoContentType = VideoContentType.AUTO
         ): String {
             val durSec = durationMs / 1000.0
             val excludeNote = if (excludedRanges.isEmpty()) "" else {
@@ -804,15 +948,31 @@ class AIOrchestrator(
                 }
                 "\n- ÖNEMLİ: Daha önce seçilen şu zaman aralıklarını KESİNLİKLE tekrar seçme: [$formatted]"
             }
+            val typeGuidance = when (contentType) {
+                VideoContentType.PODCAST_INTERVIEW ->
+                    "İçerik Türü: Podcast/Röportaj — Güçlü soru-cevap, fikir çatışması, şaşırtıcı itiraf veya net bir ders içeren eksiksiz diyalog bloklarını seç."
+                VideoContentType.ENTERTAINMENT_MULTI ->
+                    "İçerik Türü: Eğlence/Çok Kişili — Kurulum + espri/şaka patlaması + tepki (punchline) zincirini tam yakala; şakanın ortasında kesme."
+                VideoContentType.GAMING ->
+                    "İçerik Türü: Oyun/Yayın — Gerilimin yükseldiği, sürpriz hamle, komik hata veya zafer anının tamamını seç."
+                VideoContentType.VLOG ->
+                    "İçerik Türü: Vlog/Günlük — Net bir olay başlangıcı, duygusal doruk veya pratik deneyim paylaşımı içeren tek başına anlaşılır anları seç."
+                VideoContentType.EDUCATION ->
+                    "İçerik Türü: Eğitim/Bilgi — Net bir problem/soru ile başlayıp somut çözüm veya şaşırtıcı bilgi ile kapanan yoğun bilgi parçalarını seç."
+                VideoContentType.AUTO ->
+                    "İçerik Türü: Otomatik — Videonun türüne göre güçlü hook, merak, espri, tartışma, bilgi veya duygu zirvesi taşıyan en bağımsız bölümleri seç."
+            }
             return """
-                Sen profesyonel bir kısa video (Shorts/Reels/TikTok) yönetmeni ve kurgu editörüsün.
-                Toplam süresi ${"%.1f".format(durSec)} saniye olan videonun zaman damgalı transkriptini analiz et ve birbirinden bağımsız, çakışmayan, anlam bütünlüğü tam en iyi $requestedCount klibi seç.
-                Kurallar:
-                - Her klip $minSec ile $maxSec saniye arasında olmalı; TÜM klipleri aynı süreye (ör. 60 sn) sabitleme, her klip kendi hikayesinin doğal akışına göre farklı uzunlukta olabilir.
-                - Güçlü ilk 2-3 sn kancası (hook), mizah, merak, şaşkınlık, duygu, tartışma veya yoğun bilgi içeren bölümleri seç.
-                - Başlangıç ve bitiş cümle ortasında olmasın; doğal giriş ve tatmin edici kapanış olsun.$excludeNote
+                Sen yayın kalitesinde kısa video (Shorts/Reels/TikTok) yönetmeni ve anlatı kurgu editörüsün.
+                Toplam süresi ${"%.1f".format(durSec)} saniye olan videonun zaman damgalı transkriptini analiz et ve birbirinden bağımsız, çakışmayan, tek başına izlendiğinde tam anlaşılan en iyi $requestedCount klibi seç.
+                $typeGuidance
+                Kesin Kurallar:
+                - Her klip $minSec ile $maxSec saniye arasında olmalı; TÜM klipleri aynı süreye sabitleme, her klip kendi hikayesinin doğal akışına göre farklı uzunlukta olabilir.
+                - Sadece yüksek ses veya rastgele selamlama/geçiş cümlelerini seçme; gerçek kanca (ilk 2-3 sn hook) + gelişme + tatmin edici kapanış/çözüm (payoff) ara.
+                - Baştaki ve sondaki gereksiz sessizliği/dolgu ifadeleri alma; başlangıç ve bitiş cümle ortasında olmasın.
+                - Aynı sahneyi veya benzer konunun tekrarını iki kez seçme.$excludeNote
                 - YALNIZCA geçerli JSON dizisi döndür, ek açıklama yazma:
-                [{"title":"Kısa Türkçe başlık","startSec":12.5,"endSec":38.2,"score":92,"hookType":"Merak/Bilgi/Mizah/Tartışma","reason":"Neden seçildiğinin 1 cümle Türkçe özeti"}]
+                [{"title":"Kısa Türkçe başlık","startSec":12.5,"endSec":38.2,"score":92,"hookType":"Merak/Bilgi/Mizah/Tartışma/Çözüm","reason":"Neden seçildiğinin 1 cümle Türkçe özeti"}]
 
                 Transkript:
                 $transcript

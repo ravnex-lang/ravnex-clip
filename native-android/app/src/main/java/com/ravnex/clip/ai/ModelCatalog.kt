@@ -9,8 +9,9 @@ import java.util.concurrent.TimeUnit
 class ApiException(
     val provider: Provider,
     val code: Int,
-    message: String
-) : Exception("${provider.displayName}: HTTP $code — $message")
+    message: String,
+    val retryAfterSec: Int? = null
+) : Exception("${provider.displayName}: HTTP $code — ${ModelCatalogParser.redactSecrets(message)}")
 
 data class ModelCatalogEntry(
     val chatModels: List<String>,
@@ -25,14 +26,32 @@ data class ModelCatalogEntry(
  *  - Eliminates HTTP 404/400 from retired models (Gemini 1.5, Groq mixtral/llama-3.1-70b, orpheus/guard/tts/embed).
  *  - Strictly extracts OpenRouter verified-free models (`pricing.prompt == 0 && pricing.completion == 0` OR `:free` OR `openrouter/free`)
  *    so Free-Only Mode NEVER calls a paid OpenRouter model!
+ *  - V3: Provider-aware HTTP 400/402/429 root-cause diagnostics & strict secret redaction for logs/UI.
  */
 object ModelCatalogParser {
+
+    private val SECRET_REGEX = Regex(
+        """(?i)(Bearer\s+[A-Za-z0-9._\-+/=]{8,}|(?:sk-ant-|sk-or-v1-|sk-proj-|sk-|gsk_|nvapi-|AIza)[A-Za-z0-9_\-]{8,})"""
+    )
 
     data class ParsedCatalog(
         val allChat: List<String>,
         val verifiedFreeChat: List<String>,
         val whisper: List<String>
     )
+
+    /** Masks API keys and Bearer tokens so secrets can NEVER leak into logs, diagnostics, or UI audit trails. */
+    fun redactSecrets(text: String): String {
+        if (text.isBlank()) return text
+        return SECRET_REGEX.replace(text) { match ->
+            val raw = match.value
+            when {
+                raw.startsWith("Bearer ", ignoreCase = true) -> "Bearer [GİZLİ]"
+                raw.length > 8 -> "${raw.take(4)}…[GİZLİ]"
+                else -> "[GİZLİ]"
+            }
+        }
+    }
 
     fun parseModelsDetailed(provider: Provider, jsonBody: String): ParsedCatalog {
         val json = JSONObject(jsonBody)
@@ -56,8 +75,16 @@ object ModelCatalogParser {
         return chat to d.whisper
     }
 
-    /** Extracts a concise human-readable error message from OpenAI / Anthropic / Gemini JSON error bodies. */
-    fun extractReadableError(rawBody: String, httpCode: Int): String {
+    /**
+     * V3 provider-aware HTTP error diagnosis (400 Claude credit vs bad request, 402 DeepSeek/Mistral balance,
+     * 429 OpenRouter/Kimi/Groq/Gemini rate limit vs quota with Retry-After). Always redacts secrets.
+     */
+    fun diagnoseHttpErrorTr(
+        provider: Provider?,
+        httpCode: Int,
+        rawBody: String,
+        retryAfterSec: Int? = null
+    ): String {
         val parsed = runCatching {
             val root = JSONObject(rawBody)
             val errObj = root.optJSONObject("error")
@@ -68,17 +95,40 @@ object ModelCatalogParser {
                 else -> ""
             }
         }.getOrDefault("").trim()
-        val detail = parsed.ifEmpty { rawBody.replace(Regex("\\s+"), " ").trim().take(160) }
-        return when (httpCode) {
-            400 -> if ("credit" in detail.lowercase() || "balance" in detail.lowercase()) "Kredi/bakiye yetersiz: $detail" else "Geçersiz istek: $detail"
-            401 -> "API anahtarı geçersiz: $detail"
-            402 -> "Bakiye/ödeme gerekli (HTTP 402): $detail"
-            403 -> "Erişim yetkisi yok: $detail"
-            404 -> "Model veya uç nokta bulunamadı: $detail"
-            429 -> "Kota/hız sınırı aşıldı (HTTP 429): $detail"
-            else -> detail.ifEmpty { "HTTP $httpCode" }
-        }.take(220)
+        val detail = redactSecrets(parsed.ifEmpty { rawBody.replace(Regex("\\s+"), " ").trim().take(160) })
+        val lower = detail.lowercase()
+        val waitNote = if (retryAfterSec != null && retryAfterSec > 0) " (${retryAfterSec} sn bekle)" else ""
+        val provPrefix = provider?.displayName?.let { "$it · " }.orEmpty()
+
+        val diagnosed = when (httpCode) {
+            400 -> when {
+                "credit" in lower || "balance" in lower || "billing" in lower || "too low" in lower ->
+                    "${provPrefix}API kredi bakiyesi yetersiz (HTTP 400): $detail"
+                "decommissioned" in lower || "deprecated" in lower || "model" in lower && "not" in lower ->
+                    "${provPrefix}Model artık desteklenmiyor veya adı uyumsuz (HTTP 400): $detail"
+                else -> "${provPrefix}Geçersiz istek/parametre (HTTP 400): $detail"
+            }
+            401 -> "${provPrefix}API anahtarı geçersiz (HTTP 401): $detail"
+            402 -> "${provPrefix}Hesap bakiyesi yetersiz — ödeme/kredi gerekiyor (HTTP 402): $detail"
+            403 -> "${provPrefix}Erişim yetkisi veya bölge izni yok (HTTP 403): $detail"
+            404 -> "${provPrefix}Model veya uç nokta bulunamadı (HTTP 404): $detail"
+            429 -> when {
+                provider == Provider.OPENROUTER && ("upstream" in lower || "provider" in lower || "temporarily" in lower) ->
+                    "OpenRouter ücretsiz model havuzu geçici yoğun (HTTP 429)$waitNote: $detail"
+                "daily" in lower || "day" in lower || "rpd" in lower || "quota" in lower || "exhausted" in lower ->
+                    "${provPrefix}Günlük/hesap kotası doldu (HTTP 429)$waitNote: $detail"
+                else ->
+                    "${provPrefix}Dakikalık hız sınırı aşıldı (HTTP 429)$waitNote: $detail"
+            }
+            in 500..599 -> "${provPrefix}Sağlayıcı sunucusu geçici hata verdi (HTTP $httpCode): $detail"
+            else -> detail.ifEmpty { "${provPrefix}HTTP $httpCode" }
+        }
+        return redactSecrets(diagnosed).take(240)
     }
+
+    /** Backwards-compatible wrapper for concise error extraction. */
+    fun extractReadableError(rawBody: String, httpCode: Int): String =
+        diagnoseHttpErrorTr(null, httpCode, rawBody, null)
 
     private fun parseGemini(json: JSONObject): Pair<List<String>, List<String>> {
         val arr = json.optJSONArray("models") ?: return emptyList<String>() to emptyList()
@@ -344,7 +394,13 @@ class ModelCatalog(private val http: OkHttpClient = defaultClient()) {
         http.newCall(reqBuilder.build()).execute().use { resp ->
             val body = resp.body?.string().orEmpty()
             if (!resp.isSuccessful) {
-                throw ApiException(provider, resp.code, ModelCatalogParser.extractReadableError(body, resp.code))
+                val retryAfter = resp.header("Retry-After")?.trim()?.toIntOrNull()
+                throw ApiException(
+                    provider,
+                    resp.code,
+                    ModelCatalogParser.diagnoseHttpErrorTr(provider, resp.code, body, retryAfter),
+                    retryAfter
+                )
             }
             return ModelCatalogParser.parseModelsDetailed(provider, body)
         }

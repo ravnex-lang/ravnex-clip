@@ -1,6 +1,7 @@
 package com.ravnex.clip
 
 import com.ravnex.clip.ai.AIOrchestrator
+import com.ravnex.clip.ai.AiHighlightProposal
 import com.ravnex.clip.ai.ApiKeyStore
 import com.ravnex.clip.ai.HighlightSelectionMath
 import com.ravnex.clip.ai.ModelCatalog
@@ -14,17 +15,24 @@ import com.ravnex.clip.crop.RawFrameFocus
 import com.ravnex.clip.model.ClipCandidate
 import com.ravnex.clip.model.ClipStatus
 import com.ravnex.clip.model.CropMode
+import com.ravnex.clip.model.CropQualityMetrics
 import com.ravnex.clip.model.JobRecord
 import com.ravnex.clip.model.SubtitleCue
 import com.ravnex.clip.model.SubtitlePosition
 import com.ravnex.clip.model.SubtitlePreset
+import com.ravnex.clip.model.SubtitleStyle
 import com.ravnex.clip.model.SubtitleWord
 import com.ravnex.clip.model.TargetPlatform
+import com.ravnex.clip.model.VideoContentType
 import com.ravnex.clip.seo.SeoGenerator
+import com.ravnex.clip.storage.BackupRestoreManager
 import com.ravnex.clip.storage.JobHistoryStore
+import com.ravnex.clip.subtitle.SavedSubtitlePreset
 import com.ravnex.clip.subtitle.SubtitleLayoutMath
 import com.ravnex.clip.subtitle.SubtitleParser
 import com.ravnex.clip.video.AudioChunk
+import com.ravnex.clip.video.CoverFrameExtractor
+import org.json.JSONObject
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -541,10 +549,384 @@ class RavnexCoreUnitTest {
         assertEquals(CropMode.SPLIT_SCREEN, decoded.clips[0].resolvedCropMode)
         assertEquals("Kurgu Süresini Kısaltan Yöntem", decoded.clips[0].seo?.primaryTitle)
 
-        // V2 Product Spec & V1 Upgrade Compatibility Invariants
-        assertEquals("V1 EncryptedSharedPreferences filename MUST be preserved", "ravnex_clip_keys_v2", ApiKeyStore.FILE_NAME)
-        assertTrue("Must provide at least 12 subtitle presets", SubtitlePreset.entries.size >= 12)
+        // V3 Product Spec & V1/V2 Upgrade Compatibility Invariants
+        assertEquals("V1/V2 EncryptedSharedPreferences filename MUST be preserved", "ravnex_clip_keys_v2", ApiKeyStore.FILE_NAME)
+        assertTrue("Must provide at least 14 subtitle presets", SubtitlePreset.entries.size >= 14)
         assertEquals("Must provide all 8 smart crop modes", 8, CropMode.entries.size)
         assertNotEquals(CropMode.SPLIT_SCREEN, CropMode.GAMING_FACECAM)
+    }
+
+    // 13. V2 vs V3 Head-to-Head Multi-Speaker Benchmark: Silent Yawn / Brief Glance Eliminated!
+    @Test
+    fun v3AudioVisualActiveSpeakerBeatsV2OnSilentYawnAndSwitchesOnSustainedSpeech() {
+        // Scenario: Speaker A (id=101, left x=0.25) is speaking; during a brief silence pause (audioRms=0.05),
+        // Speaker B (id=202, right x=0.75) yawns wide (lip=0.14). V2 jumps wrongly to B; V3 MUST stay on A!
+        val speakerASilentPause = DetectedFaceSample(0.25f, 0.44f, 0.16f, 0.28f, lipApertureNorm = 0.01f, trackingId = 101)
+        val speakerBYawn = DetectedFaceSample(0.75f, 0.44f, 0.16f, 0.28f, lipApertureNorm = 0.14f, trackingId = 202)
+
+        val v2Choice = CropTrackMath.selectActiveSpeaker(
+            faces = listOf(speakerASilentPause, speakerBYawn),
+            prevLipBySlot = mapOf(1 to 0.02f, 3 to 0.01f),
+            prevPrimaryX = 0.25f
+        )
+        assertEquals("V2 baseline erroneously jumps to silent yawning face B", 0.75f, v2Choice!!.normX, 0.01f)
+
+        val lipHist = mutableMapOf(101 to listOf(0.06f, 0.02f, 0.07f), 202 to listOf(0.01f, 0.01f, 0.01f))
+        val (v3PauseDecision, _, _) = CropTrackMath.selectActiveSpeakerV3(
+            faces = listOf(speakerASilentPause, speakerBYawn),
+            lipHistoryByTrack = lipHist,
+            audioRms = 0.05f, // Silent pause -> yawn MUST NOT steal focus!
+            currentTrackKey = 101,
+            pendingSwitchTrackKey = null,
+            pendingSwitchStreak = 0
+        )
+        assertEquals("V3 MUST keep focus on speaker A during silent yawn", 0.25f, v3PauseDecision.selected!!.normX, 0.01f)
+        assertFalse("V3 MUST NOT switch during silent pause", v3PauseDecision.switchedFromPrevious)
+
+        // Now Speaker B genuinely starts speaking across 2 consecutive audio-active frames -> V3 switches cleanly!
+        var curTrack: Int? = 101
+        var pendTrack: Int? = null
+        var pendStreak = 0
+        val bLipWave = listOf(0.09f, 0.02f, 0.10f)
+        var switched = false
+        for (lipB in bLipWave) {
+            val fA = DetectedFaceSample(0.25f, 0.44f, 0.16f, 0.28f, lipApertureNorm = 0.01f, trackingId = 101)
+            val fB = DetectedFaceSample(0.75f, 0.44f, 0.16f, 0.28f, lipApertureNorm = lipB, trackingId = 202)
+            val (dec, nextPend, nextStreak) = CropTrackMath.selectActiveSpeakerV3(
+                faces = listOf(fA, fB),
+                lipHistoryByTrack = lipHist,
+                audioRms = 0.75f,
+                currentTrackKey = curTrack,
+                pendingSwitchTrackKey = pendTrack,
+                pendingSwitchStreak = pendStreak
+            )
+            lipHist[101] = lipHist.getValue(101) + 0.01f
+            lipHist[202] = lipHist.getValue(202) + lipB
+            if (dec.switchedFromPrevious) {
+                switched = true
+                curTrack = dec.selected?.trackingId
+            }
+            pendTrack = nextPend
+            pendStreak = nextStreak
+        }
+        assertTrue("V3 must switch cleanly once Speaker B sustains real speech", switched)
+        assertEquals(202, curTrack)
+    }
+
+    // 14. V3 Smart Crop Safety: 3+ Group -> BLUR_BG + Face-Safe Margin Zoom Clamping + CropQualityMetrics
+    @Test
+    fun v3SmartCropSelectsBlurBgFor3PlusGroupAndProtectsFaceMarginsFromZoomSlicing() {
+        val groupFrame = listOf(
+            DetectedFaceSample(0.18f, 0.45f, 0.12f, 0.22f, trackingId = 1),
+            DetectedFaceSample(0.50f, 0.44f, 0.12f, 0.22f, trackingId = 2),
+            DetectedFaceSample(0.82f, 0.45f, 0.12f, 0.22f, trackingId = 3)
+        )
+        val (mode, reason) = CropTrackMath.resolveAutoLayout(
+            frameFaces = List(8) { groupFrame },
+            motionFrameRatio = 0.2f,
+            contentType = VideoContentType.ENTERTAINMENT_MULTI
+        )
+        assertEquals("3+ person group MUST select BLUR_BG wide safe framing", CropMode.BLUR_BG, mode)
+        assertTrue(reason.contains("grup", ignoreCase = true) || reason.contains("Geniş", ignoreCase = true))
+
+        // Excessive 2.2x zoom requested on a large face -> toNormalizedCropRect MUST back off zoom so face stays uncut!
+        val rect = CropTrackMath.toNormalizedCropRect(
+            srcDisplayW = 1920,
+            srcDisplayH = 1080,
+            focusX = 0.50f,
+            focusY = 0.44f,
+            zoom = 2.2f,
+            faceW = 0.24f,
+            faceH = 0.38f
+        )
+        assertTrue("Crop width (${rect.width}) must stay >= faceW*1.35 to keep ears/face uncut", rect.width >= 0.24f * 1.30f)
+        assertTrue("Crop height (${rect.height}) must keep headroom + chin uncut", rect.height >= 0.38f * 1.50f)
+
+        val track = listOf(
+            com.ravnex.clip.model.CropKeyframe(0L, 0.50f, 0.44f, 1.0f, primaryFaceW = 0.16f, primaryFaceH = 0.28f),
+            com.ravnex.clip.model.CropKeyframe(1000L, 0.52f, 0.44f, 1.0f, primaryFaceW = 0.16f, primaryFaceH = 0.28f)
+        )
+        val faceSamples = listOf(
+            0L to listOf(DetectedFaceSample(0.50f, 0.44f, 0.16f, 0.28f)),
+            1000L to listOf(DetectedFaceSample(0.52f, 0.44f, 0.16f, 0.28f))
+        )
+        val metrics = CropTrackMath.evaluateCropQuality(
+            resolvedMode = CropMode.FACE_TRACK,
+            track = track,
+            frameFaces = faceSamples,
+            srcDisplayW = 1920,
+            srcDisplayH = 1080,
+            speakerSwitches = 0,
+            lowConfidenceFallbacks = 0,
+            analysisTimeMs = 145L
+        )
+        assertEquals(1.0f, metrics.faceInFrameRatio, 0.01f)
+        assertEquals(0, metrics.excessiveJumpCount)
+        assertEquals(2, metrics.totalFaceFrames)
+    }
+
+    // 15. V3 Overlapped ASR Chunk Seam Deduplication + Honest hasRealWordTimestamps Separation
+    @Test
+    fun v3OverlappedChunkDeduplicationAndHonestWordTimestampFlags() {
+        // 1) Whisper word-level JSON -> hasRealWordTimestamps = true
+        val whisperWordsJson = """{"language":"tr","words":[
+            {"word":"Merhaba","start":0.1,"end":0.4},
+            {"word":"arkadaşlar,","start":0.45,"end":0.9},
+            {"word":"başlıyoruz.","start":0.95,"end":1.4}
+        ]}"""
+        val realWordCues = SubtitleParser.parseWhisperVerboseJson(whisperWordsJson, 0L)
+        assertTrue(realWordCues.isNotEmpty())
+        assertTrue("Whisper words MUST mark hasRealWordTimestamps=true", realWordCues.all { it.hasRealWordTimestamps })
+
+        // 2) Whisper segments-only JSON & Gemini JSON & SRT -> hasRealWordTimestamps = false
+        val whisperSegJson = """{"language":"tr","segments":[{"start":0.0,"end":2.4,"text":"Sadece segment zaman damgalı altyazı."}]}"""
+        val segCues = SubtitleParser.parseWhisperVerboseJson(whisperSegJson, 0L)
+        assertTrue(segCues.isNotEmpty())
+        assertFalse("Segment-only cues MUST mark hasRealWordTimestamps=false", segCues.any { it.hasRealWordTimestamps })
+
+        val geminiCues = SubtitleParser.parseLlmTranscriptJson("""[{"startMs":0,"endMs":2200,"text":"Gemini segment satırı"}]""", 0L)
+        assertFalse("Gemini segment cues MUST mark hasRealWordTimestamps=false", geminiCues.any { it.hasRealWordTimestamps })
+
+        val srtCues = SubtitleParser.parseSrt("1\n00:00:00,000 --> 00:00:02,000\nSRT ithal altyazı\n")
+        assertFalse("Imported SRT MUST mark hasRealWordTimestamps=false", srtCues.any { it.hasRealWordTimestamps })
+
+        // 3) 4s overlapped chunk seam deduplication: identical/near-identical phrase at 358s from chunk 0 & chunk 1
+        val seamCues = listOf(
+            SubtitleCue(startMs = 355_000L, endMs = 357_500L, text = "Birinci parçanın son cümlesi."),
+            SubtitleCue(startMs = 358_000L, endMs = 360_000L, text = "Sınır cümlesi kesilmeden", hasRealWordTimestamps = false),
+            SubtitleCue(startMs = 358_100L, endMs = 360_800L, text = "Sınır cümlesi kesilmeden devam ediyor.", hasRealWordTimestamps = true),
+            SubtitleCue(startMs = 361_000L, endMs = 364_000L, text = "İkinci parçadan yeni cümle.")
+        )
+        val deduped = SubtitleParser.deduplicateOverlapCues(seamCues)
+        assertEquals("Duplicate seam cue must collapse cleanly from 4 to 3", 3, deduped.size)
+        assertTrue("Fuller real-word-timed seam cue must win", deduped[1].text.contains("devam ediyor"))
+        assertTrue(deduped[1].hasRealWordTimestamps)
+    }
+
+    // 16. V3 Anti-Orphan Pixel-Width Line Balancing (Avoids Dangling 1-Word 2nd Line!)
+    @Test
+    fun v3AntiOrphanPixelWrappingBalancesTwoLinesCleanly() {
+        val measure: (String) -> Float = { s -> s.length * 24f }
+        // Total ~41 chars * 24 = 984px > maxPixelWidth 860px -> must wrap into 2 balanced lines, NOT 8 words + 1 orphan word!
+        val text = "Türkiye'de akıllı video kurgusu artık çok hızlı"
+        val lines = SubtitleLayoutMath.wrapByPixelWidth(text, maxPixelWidth = 860f, maxLines = 2, measureWidth = measure)
+        assertEquals(2, lines.size)
+        val line1Words = lines[0].split(' ').size
+        val line2Words = lines[1].split(' ').size
+        assertTrue("Anti-orphan balancer must avoid lone 1-word trailing line (got $line1Words / $line2Words)", line2Words >= 2)
+        assertEquals(text, lines.joinToString(" "))
+    }
+
+    // 17. V3 Highlight Selection: Cross-Window Dedup + Dead-Air Trim + Strict Short-Source Guard
+    @Test
+    fun v3HighlightDeduplicationDeadAirTrimAndStrictShortSourceGuard() {
+        val cues = listOf(
+            SubtitleCue(startMs = 12_000L, endMs = 18_000L, text = "Yapay zeka video kurgusunu dakikalar içinde hızlandırıyor."),
+            SubtitleCue(startMs = 18_200L, endMs = 24_000L, text = "Böylece içerik üreticileri zamandan büyük tasarruf ediyor."),
+            SubtitleCue(startMs = 24_300L, endMs = 28_500L, text = "İşte bu yöntem tam burada fark yaratıyor!"),
+            SubtitleCue(startMs = 90_000L, endMs = 105_000L, text = "Bambaşka bir konuda yeni bir strateji paylaşıyoruz.")
+        )
+
+        // Two overlapping/duplicate proposals from adjacent chapters -> MUST collapse to the higher-scoring one!
+        val proposals = listOf(
+            AiHighlightProposal("Yapay Zeka Kurgu Hızı", 10_000L, 30_800L, 94f, "Güçlü kanca"),
+            AiHighlightProposal("Yapay Zeka Kurgu", 11_500L, 29_500L, 84f, "Tekrarlanan pencere adayı"),
+            AiHighlightProposal("Yeni Strateji", 90_000L, 105_000L, 88f, "Farklı konu")
+        )
+        val deduped = HighlightSelectionMath.deduplicateNarrativeProposals(proposals, cues)
+        assertEquals("Near-duplicate cross-window proposals must collapse to 2 unique clips", 2, deduped.size)
+        assertEquals(94f, deduped.first().score, 0.01f)
+
+        // Dead-air trimming: proposal starts at 10.0s (2.0s before first cue at 12.0s) & ends at 30.8s (2.3s after last cue at 28.5s)
+        val trimmed = HighlightSelectionMath.trimDeadAirToSpeech(deduped.first(), cues, 120_000L, minSec = 10, maxSec = 40)
+        assertTrue("Leading 2s dead air must be trimmed closer to 12.0s (got ${trimmed.startMs})", trimmed.startMs >= 11_500L)
+        assertTrue("Trailing 2.3s dead air must be trimmed closer to 28.5s (got ${trimmed.endMs})", trimmed.endMs <= 29_000L)
+
+        // Strict short-source guard: 17s source with minSec=30 and allowOutOfRangeShortSource=false -> 0 clips!
+        val blockedShort = HighlightSelectionMath.selectOfflineHighlights(
+            durationMs = 17_000L, minSec = 30, maxSec = 60, requestedCount = 3,
+            rmsEnvelope = FloatArray(68) { 0.8f }, windowMs = 250,
+            pauseTimestampsMs = emptyList(), sceneCutTimestampsMs = emptyList(),
+            allowOutOfRangeShortSource = false
+        )
+        assertTrue("Strict guard MUST NOT silently output out-of-range clips when source < minSec", blockedShort.isEmpty())
+
+        val confirmedShort = HighlightSelectionMath.selectOfflineHighlights(
+            durationMs = 17_000L, minSec = 30, maxSec = 60, requestedCount = 3,
+            rmsEnvelope = FloatArray(68) { 0.8f }, windowMs = 250,
+            pauseTimestampsMs = emptyList(), sceneCutTimestampsMs = emptyList(),
+            allowOutOfRangeShortSource = true
+        )
+        assertEquals("Explicitly confirmed short source should yield 1 honest full clip", 1, confirmedShort.size)
+    }
+
+    // 18. V3 Provider-Aware HTTP 400 / 402 / 429 Diagnostics + Strict Secret Redaction
+    @Test
+    fun v3DiagnosticsClassify400_402_429AccuratelyAndRedactAllSecrets() {
+        val claude400 = ModelCatalogParser.diagnoseHttpErrorTr(
+            Provider.CLAUDE, 400, """{"error":{"message":"Your credit balance is too low to access the Anthropic API."}}"""
+        )
+        assertTrue("Claude 400 credit error must report credit/balance cause: $claude400", claude400.contains("kredi", ignoreCase = true))
+
+        val ds402 = ModelCatalogParser.diagnoseHttpErrorTr(
+            Provider.DEEPSEEK, 402, """{"error":{"message":"Insufficient Balance"}}"""
+        )
+        assertTrue("DeepSeek 402 must report balance/payment required: $ds402", ds402.contains("402") && ds402.contains("bakiye", ignoreCase = true))
+
+        val or429Upstream = ModelCatalogParser.diagnoseHttpErrorTr(
+            Provider.OPENROUTER, 429, """{"error":{"message":"Provider returned error: upstream temporarily rate-limited"}}""", retryAfterSec = 3
+        )
+        assertTrue("OpenRouter upstream 429 must distinguish upstream congestion + Retry-After: $or429Upstream",
+            or429Upstream.contains("yoğun", ignoreCase = true) && or429Upstream.contains("3 sn"))
+
+        val leaked = "Authorization: Bearer sk-or-v1-abc1234567890xyz failed with gsk_secret987654321 and AIzaSyD1234567890abcdef and nvapi-9876543210abcdef"
+        val safe = ModelCatalogParser.redactSecrets(leaked)
+        assertFalse("OpenRouter key must be redacted: $safe", safe.contains("abc1234567890xyz"))
+        assertFalse("Groq key must be redacted: $safe", safe.contains("secret987654321"))
+        assertFalse("Gemini key must be redacted: $safe", safe.contains("AIzaSyD1234567890"))
+        assertFalse("NVIDIA key must be redacted: $safe", safe.contains("9876543210abcdef"))
+        assertTrue(safe.contains("[GİZLİ]"))
+    }
+
+    // 19. V3 Bounded Transient Backoff Retry on HTTP 429 / 503
+    @Test
+    fun v3OrchestratorRetriesTransient429AndSucceedsWithoutDroppingProvider() {
+        val server = MockWebServer()
+        server.start()
+        try {
+            val baseUrl = server.url("/v1").toString().trimEnd('/')
+            server.enqueue(MockResponse().setResponseCode(200).setBody("""{"data":[{"id":"llama-3.3-70b-versatile"}]}"""))
+            // Transient RPM 429 first -> then 200 OK!
+            server.enqueue(MockResponse().setResponseCode(429).setBody("""{"error":{"message":"Rate limit reached for requests per minute"}}"""))
+            server.enqueue(MockResponse().setResponseCode(200).setBody("""{"choices":[{"message":{"content":"Tekrar deneme başarılı"}}]}"""))
+
+            val orch = AIOrchestrator(
+                keyProvider = { if (it == Provider.GROQ) "gsk_test_retry" else null },
+                baseUrlOverrides = mapOf(Provider.GROQ to baseUrl),
+                catalog = ModelCatalog(OkHttpClient()),
+                http = OkHttpClient(),
+                retryBackoffBaseMs = 5L
+            )
+            val res = orch.complete(Task.CONTENT_ANALYSIS, "Test")
+            assertEquals(Provider.GROQ, res.provider)
+            assertEquals("Tekrar deneme başarılı", res.text)
+            assertEquals("Should execute 1 catalog + 2 inference requests (1 retry)", 3, server.requestCount)
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    // 20. V3 Optional Safe Turkish Subtitle Polish (Preserves Timestamps & Rejects Hallucinations!)
+    @Test
+    fun v3PolishTurkishSubtitlesFixesDiacriticsPreservesTimingsAndBlocksHallucinations() {
+        val server = MockWebServer()
+        server.start()
+        try {
+            val baseUrl = server.url("/v1").toString().trimEnd('/')
+            server.enqueue(MockResponse().setResponseCode(200).setBody("""{"data":[{"id":"llama-3.3-70b-versatile"}]}"""))
+            server.enqueue(MockResponse().setResponseCode(200).setBody(
+                """{"choices":[{"message":{"content":"[{\"i\":0,\"t\":\"İstanbul'da güneşli bir gün.\"},{\"i\":1,\"t\":\"Bu tamamen uydurulmuş aşırı uzun ve orijinalle ilgisiz bir halüsinasyon paragrafıdır ki reddedilmelidir!\"}]"}}]}"""
+            ))
+
+            val orch = AIOrchestrator(
+                keyProvider = { if (it == Provider.GROQ) "gsk_polish" else null },
+                baseUrlOverrides = mapOf(Provider.GROQ to baseUrl),
+                catalog = ModelCatalog(OkHttpClient()),
+                http = OkHttpClient(),
+                retryBackoffBaseMs = 5L
+            )
+            val input = listOf(
+                SubtitleCue(
+                    startMs = 1000L, endMs = 3000L, text = "Istanbulda gunesli bir gun",
+                    words = listOf(
+                        SubtitleWord("Istanbulda", 1000L, 1500L),
+                        SubtitleWord("gunesli", 1500L, 2000L),
+                        SubtitleWord("bir", 2000L, 2400L),
+                        SubtitleWord("gun", 2400L, 3000L)
+                    ),
+                    hasRealWordTimestamps = true
+                ),
+                SubtitleCue(startMs = 3200L, endMs = 4500L, text = "Kısa cümle.", hasRealWordTimestamps = true)
+            )
+            val (polished, res) = orch.polishTurkishSubtitles(input)
+            assertTrue(res != null)
+            assertEquals("İstanbul'da güneşli bir gün.", polished[0].text)
+            assertEquals("Original cue timestamps MUST remain identical", 1000L, polished[0].startMs)
+            assertEquals("Original word timestamps MUST remain identical", 1500L, polished[0].words[1].startMs)
+            assertTrue(polished[0].hasRealWordTimestamps)
+            assertEquals("Hallucinated length expansion MUST be rejected cleanly", "Kısa cümle.", polished[1].text)
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    // 21. V3 Face-Safe Cover Headline Placement Never Covers Faces
+    @Test
+    fun v3CoverHeadlinePlacementAvoidsDetectedFaceVerticalIntervals() {
+        val faceAtTop = listOf(0.05f to 0.38f)
+        val yWhenTopOccupied = CoverFrameExtractor.chooseFaceSafeHeadlineY(faceAtTop)
+        assertTrue("When face is near top, headline must move below face (got $yWhenTopOccupied)", yWhenTopOccupied >= 0.60f)
+
+        val faceInMiddle = listOf(0.36f to 0.72f)
+        val yWhenMidOccupied = CoverFrameExtractor.chooseFaceSafeHeadlineY(faceInMiddle)
+        assertTrue("When face is in middle, headline must sit safely above face (got $yWhenMidOccupied)", yWhenMidOccupied <= 0.14f)
+    }
+
+    // 22. V3 Safe Non-Secret Backup/Restore Roundtrip (Strictly Excludes API Keys!)
+    @Test
+    fun v3BackupRestoreRoundtripPreservesHistoryMetricsAndStylesWithoutApiKeys() {
+        val clip = ClipCandidate(
+            id = "clip-bkp-1",
+            jobId = "job-bkp-1",
+            sourceFingerprint = "fp_bkp",
+            sourceDisplayName = "studio_podcast.mp4",
+            index = 1,
+            title = "Yedek Test Klibi",
+            startMs = 5_000L,
+            endMs = 35_000L,
+            score = 91f,
+            reason = "Güçlü diyalog",
+            selectionSource = "AI: Gemini",
+            cropMode = CropMode.SMART_AUTO,
+            resolvedCropMode = CropMode.SPLIT_SCREEN,
+            cropMetrics = CropQualityMetrics(
+                faceInFrameRatio = 0.96f,
+                totalFaceFrames = 25,
+                speakerSwitchCount = 2,
+                excessiveJumpCount = 0,
+                lowConfidenceFallbackFrames = 0,
+                analysisTimeMs = 640L
+            ),
+            subtitles = listOf(SubtitleCue(startMs = 0L, endMs = 2400L, text = "Yedeklenen Türkçe satır", hasRealWordTimestamps = true)),
+            status = ClipStatus.READY
+        )
+        val job = JobRecord(
+            jobId = "job-bkp-1",
+            createdAtMs = 1795770000000L,
+            sourceFingerprint = "fp_bkp",
+            sourceDisplayName = "studio_podcast.mp4",
+            sourceDurationMs = 120_000L,
+            sourceResolution = "1920×1080",
+            sourceFps = 30f,
+            platform = TargetPlatform.YOUTUBE_SHORTS,
+            clips = listOf(clip),
+            completed = true
+        )
+        val presets = listOf(SavedSubtitlePreset("Stüdyo Özel", SubtitleStyle().withPreset(SubtitlePreset.CYAN_FLOW)))
+
+        val rawJson = BackupRestoreManager.buildBackupJson(listOf(job), presets)
+        val rootObj = JSONObject(rawJson)
+        assertFalse("Backup MUST declare containsApiKeys=false", rootObj.getBoolean("containsApiKeys"))
+        assertFalse("Backup MUST NOT contain apiKeys or secrets", rawJson.contains("gsk_") || rawJson.contains("AIza"))
+
+        val (restoredJobs, restoredStyles) = BackupRestoreManager.parseBackupJson(rawJson)
+        assertEquals(1, restoredJobs.size)
+        assertEquals(1, restoredStyles.size)
+        assertEquals("Stüdyo Özel", restoredStyles[0].name)
+        assertEquals(SubtitlePreset.CYAN_FLOW, restoredStyles[0].style.preset)
+        val rc = restoredJobs[0].clips[0]
+        assertEquals(0.96f, rc.cropMetrics!!.faceInFrameRatio, 0.001f)
+        assertEquals(25, rc.cropMetrics!!.totalFaceFrames)
+        assertTrue(rc.subtitles[0].hasRealWordTimestamps)
     }
 }

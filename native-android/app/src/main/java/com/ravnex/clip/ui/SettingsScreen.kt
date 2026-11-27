@@ -2,6 +2,8 @@ package com.ravnex.clip.ui
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -10,11 +12,18 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -23,14 +32,24 @@ import com.ravnex.clip.BuildConfig
 import com.ravnex.clip.ai.ApiKeyStore
 import com.ravnex.clip.model.ResolutionPreset
 import com.ravnex.clip.pipeline.ClipPipelineController
+import com.ravnex.clip.storage.BackupRestoreManager
+import com.ravnex.clip.storage.GallerySaver
 import com.ravnex.clip.video.DeviceCapabilities
 import com.ravnex.clip.video.SupportLevel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun SettingsScreen() {
+fun SettingsScreen(
+    onImportBackupJson: () -> Unit = {}
+) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val matrix = remember { DeviceCapabilities.fullMatrix() }
     val hwSummary = remember { DeviceCapabilities.summaryText() }
+    var backupBusy by remember { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
@@ -79,15 +98,65 @@ fun SettingsScreen() {
         }
 
         SectionCard(
-            title = "Güncelleme, İmza ve Veri Koruma (V1 -> V2)",
-            subtitle = "Mevcut API anahtarlarınız, ayarlarınız ve üretilen klipleriniz korunur."
+            title = "Güvenli Yedekleme & Geri Yükleme",
+            subtitle = "Klip geçmişi, SEO/meta verileri ve özel altyazı stillerini sürüm geçişlerinde güvenle taşıyın."
         ) {
             Text(
-                "• Paket Kimliği: ${context.packageName} (V1 ile birebir korunmuştur)\n" +
-                    "• Sürüm: ${BuildConfig.VERSION_NAME} (versionCode ${BuildConfig.VERSION_CODE})\n" +
-                    "• Şifreli Anahtar Deposu: ${ApiKeyStore.FILE_NAME} (V1 anahtarları otomatik okunur)\n" +
-                    "• Geri Dönüş: V1 başlangıç sürümü depoda stable/v1-2e9e4da dalı ve v1.0.0-baseline-2e9e4da etiketiyle korunmaktadır.\n" +
-                    "• Önemli İmza Notu: Farklı geçici CI anahtarıyla imzalanan APK doğrudan üstüne kurulursa Android imza uyuşmazlığı verir; veri kaybı yaşamamak için önce kliplerinizi Galeriye kaydedin veya GitHub Secrets'a kalıcı RAVNEX_KEYSTORE_BASE64 tanımlayın.",
+                "Güvenlik gereği API anahtarları ve OAuth jetonları yedek dosyasına KESİNLİKLE dahil edilmez (Android Keystore donanıma bağlıdır). Temiz kurulum sonrası API anahtarları bir defa yeniden girilir; medya dosyalarınız için önce klipleri Galeriye kaydedin.",
+                color = RavnexColors.TextSecondary,
+                fontSize = 12.sp
+            )
+            Spacer(Modifier.height(10.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                Button(
+                    enabled = !backupBusy,
+                    onClick = {
+                        backupBusy = true
+                        scope.launch {
+                            val summary = withContext(Dispatchers.IO) {
+                                runCatching { BackupRestoreManager.exportBackupFile(context) }.getOrNull()
+                            }
+                            backupBusy = false
+                            if (summary != null) {
+                                GallerySaver.shareFile(context, summary.file, "application/json", "RAVNEX Clip Yedeğini Kaydet/Paylaş")
+                                ClipPipelineController.postToast("Yedek hazırlandı (${summary.jobCount} iş, ${summary.customStyleCount} stil · ${formatFileSize(summary.file.length())}) — API anahtarı içermez ✓")
+                            } else {
+                                ClipPipelineController.postToast("Yedek dosyası oluşturulamadı.")
+                            }
+                        }
+                    },
+                    modifier = Modifier.weight(1f),
+                    colors = ButtonDefaults.buttonColors(containerColor = RavnexColors.Accent)
+                ) {
+                    Text(if (backupBusy) "Hazırlanıyor…" else "Yedekle (JSON)", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                }
+                OutlinedButton(
+                    enabled = !backupBusy,
+                    onClick = onImportBackupJson,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("Geri Yükle", fontSize = 12.sp, color = RavnexColors.TextPrimary)
+                }
+            }
+        }
+
+        SectionCard(
+            title = "İmza Durumu, Sürüm ve Geri Dönüş (V1 / V2 / V3)",
+            subtitle = "Şeffaf sertifika ve veri koruma durumu"
+        ) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                StatusPill(
+                    text = if (BuildConfig.IS_PERMANENT_RELEASE_SIGNED) "Kalıcı Dağıtım İmzası ✓" else "Geçici Test İmzası ⚠",
+                    color = if (BuildConfig.IS_PERMANENT_RELEASE_SIGNED) RavnexColors.Success else RavnexColors.Warning
+                )
+                StatusPill("v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})", RavnexColors.Purple)
+            }
+            Spacer(Modifier.height(8.dp))
+            Text(
+                "• Paket Kimliği: ${context.packageName} (V1/V2 ile birebir korunmuştur)\n" +
+                    "• Şifreli Anahtar Deposu: ${ApiKeyStore.FILE_NAME}\n" +
+                    "• Kararlı Yedekler: V1 (stable/v1-2e9e4da) ve V2 (stable/v2 · v2.0.0-baseline-26628bd) depoda dokunulmadan saklanır.\n" +
+                    "• Önemli İmza Gerçeği: V2 geçici bir CI sertifikasıyla imzalandığı için özel anahtarı geri getirilemez; bu nedenle V2'den kalıcı imzalı V3'e ilk geçişte bir defalık temiz kurulum gerekir. GitHub Secrets'a kalıcı RAVNEX_KEYSTORE_* eklendikten sonraki tüm V3+ güncellemeleri veri kayıpsız doğrudan üstüne kurulur.",
                 color = RavnexColors.TextSecondary,
                 fontSize = 12.sp
             )
@@ -99,8 +168,8 @@ fun SettingsScreen() {
         ) {
             Text(
                 "Anahtarsız tamamen çevrimdışı Türkçe ASR (örn. Sherpa-ONNX Whisper/Zipformer) için Android APK içine 75–240 MB model + özel yerel AAR kütüphanesi gömülmesi gerekir. " +
-                    "Uygulama boyutunu ve RAM kullanımını şişirmemek için V2 sürümünde otomatik Türkçe ASR ücretsiz Groq Whisper / Gemini Audio / kendi yerel sunucunuz üzerinden çalışır; " +
-                    "çevrimdışı senaryolarda SRT içe aktarımı ve tam manuel altyazı editörü eksiksiz desteklenir.",
+                    "Uygulama boyutunu ve RAM kullanımını şişirmemek için V3 sürümünde otomatik Türkçe ASR ücretsiz Groq Whisper / Gemini Audio / kendi yerel sunucunuz üzerinden çalışır; " +
+                    "ASR başarısız olduğunda sessizce atlanmaz, tekrar deneme veya altyazısız devam seçeneği sunulur. Çevrimdışı senaryolarda SRT içe aktarımı ve tam manuel altyazı editörü eksiksiz desteklenir.",
                 color = RavnexColors.TextSecondary,
                 fontSize = 12.sp
             )
@@ -121,13 +190,13 @@ fun SettingsScreen() {
             }
         }
 
-        SectionCard(title = "RAVNEX Clip Hakkında") {
+        SectionCard(title = "RAVNEX Clip V3 Hakkında") {
             Text("Sürüm: ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})", color = RavnexColors.TextPrimary, fontSize = 13.sp)
             Spacer(Modifier.height(4.dp))
             Text(
                 "• Reklamsız, filigransız, zorunlu ücretli API veya abonelik yoktur.\n" +
                     "• Varsayılan Ücretsiz Mod harcama koruması ücretli API çağrılarını açık izniniz olmadan engeller.\n" +
-                    "• Video kesme, 9:16 dinamik/bölünmüş ekran kadraj, CFR FPS kodlama, piksel genişlikli altyazı yakma ve kapak üretimi cihazınızda gerçekleşir.",
+                    "• Video kesme, 9:16 ses-görsel akıllı kadraj V3, BT.709 CFR FPS kodlama, dengeli 2 satır altyazı yakma ve yüz-güvenli kapak üretimi cihazınızda gerçekleşir.",
                 color = RavnexColors.TextSecondary,
                 fontSize = 12.sp
             )

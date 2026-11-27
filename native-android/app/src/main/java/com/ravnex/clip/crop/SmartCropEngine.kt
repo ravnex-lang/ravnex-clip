@@ -10,9 +10,12 @@ import com.google.mlkit.vision.face.FaceDetection
 import com.google.mlkit.vision.face.FaceDetectorOptions
 import com.ravnex.clip.model.CropKeyframe
 import com.ravnex.clip.model.CropMode
+import com.ravnex.clip.model.CropQualityMetrics
 import com.ravnex.clip.model.NormalizedCropRect
+import com.ravnex.clip.model.VideoContentType
 import kotlinx.coroutines.tasks.await
 import kotlin.math.abs
+import kotlin.math.sqrt
 
 data class DetectedFaceSample(
     val normX: Float,
@@ -20,8 +23,16 @@ data class DetectedFaceSample(
     val normW: Float,
     val normH: Float,
     val headYawDeg: Float = 0f,
-    /** Normalized lip opening height (lipGapPx / faceHeightPx), used to identify active speaker. */
-    val lipApertureNorm: Float = 0f
+    /** Normalized lip opening height (lipGapPx / faceHeightPx). */
+    val lipApertureNorm: Float = 0f,
+    /** Anonymous ML Kit persistent trackingId across consecutive frames (zero identity recognition). */
+    val trackingId: Int? = null
+)
+
+data class SpeakerDecision(
+    val selected: DetectedFaceSample?,
+    val confidence: Float,
+    val switchedFromPrevious: Boolean
 )
 
 data class RawFrameFocus(
@@ -32,30 +43,113 @@ data class RawFrameFocus(
     val isSceneCut: Boolean,
     val secondaryX: Float? = null,
     val secondaryY: Float? = null,
-    val secondaryZoom: Float = 1.15f
+    val secondaryZoom: Float = 1.15f,
+    val faceW: Float = 0f,
+    val faceH: Float = 0f
 )
 
 data class CropPlanResult(
     val resolvedMode: CropMode,
     val track: List<CropKeyframe>,
-    val sceneSummaryTr: String
+    val sceneSummaryTr: String,
+    val metrics: CropQualityMetrics = CropQualityMetrics()
 )
 
 /**
- * Pure-Kotlin V2 crop geometry, active-speaker lip-motion detector, scene layout auto-director,
- * and trajectory smoother (100% JVM unit-testable).
+ * Pure-Kotlin V3 Smart Crop geometry, audio-visual synchronized active-speaker estimator,
+ * persistent anonymous track-ID hysteresis, multi-person safe framing auto-director,
+ * face-margin / headroom / subtitle safe-zone clamping, and measurable quality evaluator.
+ * (100% JVM unit-testable for head-to-head V2 vs V3 benchmarking!)
  */
 object CropTrackMath {
 
     const val TARGET_ASPECT = 9f / 16f
 
     /**
-     * Selects the active speaker among multiple faces in a frame using:
-     *  - Lip-aperture temporal change (strongest indicator of who is actually talking)
-     *  - Face prominence (area)
-     *  - Forward-facing gaze bonus
-     *  - Smooth continuity hysteresis to avoid distracting speaker ping-ponging
+     * Resolves an anonymous track key per face: prefers ML Kit's persistent trackingId,
+     * falling back to coarse horizontal spatial slot when trackingId is unavailable.
      */
+    fun trackKeyFor(face: DetectedFaceSample): Int =
+        face.trackingId ?: (10_000 + (face.normX * 5f).toInt().coerceIn(0, 4))
+
+    /**
+     * V3 Audio-Visual Synchronized Active Speaker Estimator:
+     *  - Never relies on raw face size or single-frame lip gap alone.
+     *  - Credits multi-frame lip-aperture oscillation (variance + delta) ONLY when synchronized
+     *    clip PCM audio energy confirms actual speech (`audioRms >= 0.16f`).
+     *  - Combines anonymous track-ID persistence + hysteresis so brief 1-frame glances/yawns
+     *    never cause jarring speaker jumps.
+     *  - Outputs an honest confidence score [0..1] so ambiguous multi-person scenes trigger
+     *    safe wide/split framing instead of slicing faces!
+     */
+    fun selectActiveSpeakerV3(
+        faces: List<DetectedFaceSample>,
+        lipHistoryByTrack: Map<Int, List<Float>>,
+        audioRms: Float,
+        currentTrackKey: Int?,
+        pendingSwitchTrackKey: Int?,
+        pendingSwitchStreak: Int
+    ): Triple<SpeakerDecision, Int?, Int> {
+        if (faces.isEmpty()) {
+            return Triple(SpeakerDecision(null, 0f, false), null, 0)
+        }
+        if (faces.size == 1) {
+            val only = faces.first()
+            val key = trackKeyFor(only)
+            return Triple(SpeakerDecision(only, 0.92f, currentTrackKey != null && currentTrackKey != key), null, 0)
+        }
+
+        val speechActive = audioRms >= 0.16f
+        val scored = faces.map { f ->
+            val key = trackKeyFor(f)
+            val hist = lipHistoryByTrack[key].orEmpty() + f.lipApertureNorm
+            val recent = hist.takeLast(5)
+            val lipStd = stdDev(recent)
+            val lipDelta = if (recent.size >= 2) abs(recent.last() - recent[recent.size - 2]) else 0f
+
+            // Speech oscillation score ONLY activates when audio track actually has voice energy!
+            val avSpeechScore = if (speechActive) {
+                val energyWeight = ((audioRms - 0.12f) / 0.65f).coerceIn(0.35f, 1.2f)
+                ((lipStd * 22f + lipDelta * 12f) * energyWeight).coerceAtMost(1.65f)
+            } else {
+                0f
+            }
+
+            // Moderate prominence & forward-gaze priors (capped so a silent large face cannot beat an active speaker!)
+            val areaScore = (sqrt((f.normW * f.normH).toDouble()).toFloat() * 1.4f).coerceAtMost(0.55f)
+            val frontBonus = (1f - (abs(f.headYawDeg) / 90f).coerceIn(0f, 1f)) * 0.20f
+            val continuity = if (currentTrackKey != null && key == currentTrackKey) 0.34f else 0f
+
+            Triple(f, key, avSpeechScore + areaScore + frontBonus + continuity)
+        }.sortedByDescending { it.third }
+
+        val top = scored[0]
+        val second = scored[1]
+        val margin = (top.third - second.third).coerceAtLeast(0f)
+        val rawConfidence = when {
+            !speechActive -> 0.40f
+            margin >= 0.35f -> 0.90f
+            margin >= 0.18f -> 0.72f
+            else -> 0.45f
+        }
+
+        // Hysteresis gate: if currently locked on a valid face still in frame, require 2 consecutive wins
+        // (or overwhelming audio-visual lead >= 0.55) before cutting to another speaker!
+        val currentStillVisible = currentTrackKey != null && scored.any { it.second == currentTrackKey }
+        if (currentStillVisible && top.second != currentTrackKey) {
+            val newStreak = if (pendingSwitchTrackKey == top.second) pendingSwitchStreak + 1 else 1
+            val overwhelming = speechActive && margin >= 0.55f
+            if (!overwhelming && newStreak < 2) {
+                val stayFace = scored.first { it.second == currentTrackKey }.first
+                return Triple(SpeakerDecision(stayFace, 0.65f, false), top.second, newStreak)
+            }
+            return Triple(SpeakerDecision(top.first, rawConfidence, true), null, 0)
+        }
+
+        return Triple(SpeakerDecision(top.first, rawConfidence, currentTrackKey != null && currentTrackKey != top.second), null, 0)
+    }
+
+    /** Backwards-compatible V2 helper kept for comparative V2-vs-V3 regression tests. */
     fun selectActiveSpeaker(
         faces: List<DetectedFaceSample>,
         prevLipBySlot: Map<Int, Float>,
@@ -63,12 +157,10 @@ object CropTrackMath {
     ): DetectedFaceSample? {
         if (faces.isEmpty()) return null
         if (faces.size == 1) return faces.first()
-
         return faces.maxByOrNull { f ->
             val slot = (f.normX * 4f).toInt().coerceIn(0, 3)
             val prevLip = prevLipBySlot[slot] ?: f.lipApertureNorm
             val lipDelta = abs(f.lipApertureNorm - prevLip)
-            // Speaking lips move noticeably between 2.5 fps samples (0.015..0.12 normalized)
             val speakingScore = (lipDelta * 14f).coerceAtMost(1.2f) + (f.lipApertureNorm * 3.5f).coerceAtMost(0.45f)
             val areaScore = (f.normW * f.normH * 5.0f).coerceAtMost(1.0f)
             val frontBonus = (1f - (abs(f.headYawDeg) / 90f).coerceIn(0f, 1f)) * 0.22f
@@ -80,37 +172,49 @@ object CropTrackMath {
     }
 
     /**
-     * Automatically determines the optimal vertical framing layout for SMART_AUTO based on
-     * face counts, horizontal separation, corner webcam placement, and motion distribution.
+     * V3 Scene-Aware Auto Director:
+     *  - Prioritizes keeping ALL important people uncut when confidence is low or 3+ people share the frame.
+     *  - Distinguishes 2-speaker podcast/interview (SPLIT_SCREEN), 3+ group/entertainment banter (BLUR_BG wide),
+     *    gaming + corner webcam (GAMING_FACECAM), single/clear active speaker (FACE_TRACK), and face-free action (OBJECT_TRACK).
      */
     fun resolveAutoLayout(
         frameFaces: List<List<DetectedFaceSample>>,
-        motionFrameRatio: Float
+        motionFrameRatio: Float,
+        contentType: VideoContentType = VideoContentType.AUTO,
+        lowConfidenceMultiRatio: Float = 0f
     ): Pair<CropMode, String> {
         if (frameFaces.isEmpty()) return CropMode.OBJECT_TRACK to "Hareket / ana odak takibi"
         val total = frameFaces.size.toFloat()
 
         var dualSpeakerFrames = 0
+        var groupThreePlusFrames = 0
+        var closeDuoUncropSafeFrames = 0
         var cornerFacecamFrames = 0
         var anyFaceFrames = 0
 
         for (faces in frameFaces) {
             if (faces.isEmpty()) continue
             anyFaceFrames++
+            if (faces.size >= 3) {
+                val prominent = faces.count { it.normW >= 0.045f && it.normH >= 0.055f }
+                if (prominent >= 3) groupThreePlusFrames++
+            }
             if (faces.size >= 2) {
                 val sorted = faces.sortedByDescending { it.normW * it.normH }
                 val a = sorted[0]
                 val b = sorted[1]
                 val sep = abs(a.normX - b.normX)
                 val sizeRatio = minOf(a.normW, b.normW) / maxOf(a.normW, b.normW).coerceAtLeast(0.001f)
-                if (sep >= 0.22f && sizeRatio >= 0.42f && a.normW >= 0.055f && b.normW >= 0.055f) {
+                if (sep >= 0.22f && sizeRatio >= 0.40f && a.normW >= 0.05f && b.normW >= 0.05f) {
                     dualSpeakerFrames++
+                } else if (sep < 0.22f && sizeRatio >= 0.50f) {
+                    closeDuoUncropSafeFrames++
                 }
             } else if (faces.size == 1) {
                 val f = faces[0]
-                val inHorizontalCorner = f.normX <= 0.27f || f.normX >= 0.73f
-                val inVerticalCorner = f.normY <= 0.34f || f.normY >= 0.66f
-                val isSmallWebcam = f.normW in 0.045f..0.24f && f.normH <= 0.36f
+                val inHorizontalCorner = f.normX <= 0.28f || f.normX >= 0.72f
+                val inVerticalCorner = f.normY <= 0.36f || f.normY >= 0.64f
+                val isSmallWebcam = f.normW in 0.04f..0.25f && f.normH <= 0.38f
                 if (inHorizontalCorner && inVerticalCorner && isSmallWebcam) {
                     cornerFacecamFrames++
                 }
@@ -118,16 +222,35 @@ object CropTrackMath {
         }
 
         val dualRatio = dualSpeakerFrames / total
+        val groupRatio = groupThreePlusFrames / total
         val facecamRatio = cornerFacecamFrames / total
         val faceRatio = anyFaceFrames / total
+        val closeDuoRatio = closeDuoUncropSafeFrames / total
 
         return when {
-            dualRatio >= 0.34f ->
-                CropMode.SPLIT_SCREEN to "Çift konuşmacı algılandı -> Bölünmüş Ekran"
-            facecamRatio >= 0.38f && motionFrameRatio >= 0.25f ->
-                CropMode.GAMING_FACECAM to "Köşe yüz kamerası + geniş ekran -> Oyun/Yüz Kamerası"
-            faceRatio >= 0.22f ->
-                CropMode.FACE_TRACK to "Aktif konuşmacı / yüz takibi"
+            // 1. Gaming + corner webcam (highest priority when user chose GAMING or clear corner webcam detected)
+            facecamRatio >= 0.32f && (motionFrameRatio >= 0.20f || contentType == VideoContentType.GAMING) ->
+                CropMode.GAMING_FACECAM to "Köşe yüz kamerası + geniş oyun/ekran -> Oyun + Yüz Kamerası"
+
+            // 2. 3+ people group entertainment/panel -> NEVER slice faces; use clean BLUR_BG full-frame!
+            groupRatio >= 0.26f ->
+                CropMode.BLUR_BG to "Çok kişili grup sahnesi ($groupThreePlusFrames kare) -> Tüm Kişiler Güvenli Geniş Kadraj"
+
+            // 3. 2 well-separated speakers (podcast/interview/duo entertainment) -> SPLIT_SCREEN keeps both uncut!
+            dualRatio >= 0.30f && (contentType == VideoContentType.PODCAST_INTERVIEW ||
+                contentType == VideoContentType.ENTERTAINMENT_MULTI ||
+                lowConfidenceMultiRatio >= 0.30f || dualRatio >= 0.36f) ->
+                CropMode.SPLIT_SCREEN to "Çift konuşmacı algılandı -> Bölünmüş Ekran (iki yüz de kadrajda)"
+
+            // 4. Close multi-person reaction shot where active speaker confidence is low -> safe wide BLUR_BG!
+            (closeDuoRatio >= 0.32f && lowConfidenceMultiRatio >= 0.45f) ->
+                CropMode.BLUR_BG to "Yakın çok kişili reaksiyon sahnesi -> Yüz kesmeden geniş kadraj"
+
+            // 5. Clear single/alternating speaker
+            faceRatio >= 0.20f ->
+                CropMode.FACE_TRACK to "Ses-görüntü eşleşmeli aktif konuşmacı takibi"
+
+            // 6. Face-free video
             else ->
                 CropMode.OBJECT_TRACK to "Ana nesne ve hareket takibi"
         }
@@ -136,10 +259,10 @@ object CropTrackMath {
     fun smoothTrack(
         samples: List<RawFrameFocus>,
         defaultX: Float = 0.5f,
-        defaultY: Float = 0.45f,
-        deadband: Float = 0.024f,
-        smoothAlpha: Float = 0.36f,
-        maxPanPerSec: Float = 0.65f,
+        defaultY: Float = 0.44f,
+        deadband: Float = 0.028f,
+        smoothAlpha: Float = 0.32f,
+        maxPanPerSec: Float = 0.58f,
         speakerJumpThreshold: Float = 0.30f,
         zoom: Float = 1.0f
     ): List<CropKeyframe> {
@@ -151,6 +274,8 @@ object CropTrackMath {
         var curY = samples.first().detectedY ?: defaultY
         var curSecX = samples.first().secondaryX ?: 0.78f
         var curSecY = samples.first().secondaryY ?: 0.42f
+        var curFaceW = samples.first().faceW
+        var curFaceH = samples.first().faceH
         var prevTimeMs = samples.first().timeMs
 
         for ((idx, s) in samples.withIndex()) {
@@ -158,9 +283,9 @@ object CropTrackMath {
             val targetX = (s.detectedX ?: curX).coerceIn(0f, 1f)
             val targetY = (s.detectedY ?: curY).coerceIn(0f, 1f)
             val targetSecX = (s.secondaryX ?: curSecX).coerceIn(0f, 1f)
-            val targetSecY = (s.secondaryY ?: curSecY).coerceIn(0f, 1f)
+            val targetSecY = (s.secondaryY ?: curSecY).coerceAtLeast(0f).coerceAtMost(1f)
 
-            val isSpeakerJump = idx > 0 && s.detectedX != null && s.confidence >= 0.6f &&
+            val isSpeakerJump = idx > 0 && s.detectedX != null && s.confidence >= 0.65f &&
                 abs(targetX - curX) >= speakerJumpThreshold
             val hardCut = idx == 0 || s.isSceneCut || isSpeakerJump
 
@@ -169,25 +294,28 @@ object CropTrackMath {
                 curY = (s.detectedY ?: defaultY).coerceIn(0f, 1f)
                 curSecX = targetSecX
                 curSecY = targetSecY
+                curFaceW = s.faceW
+                curFaceH = s.faceH
             } else {
-                val maxStep = (maxPanPerSec * dtSec).coerceAtLeast(0.02f)
+                val maxStep = (maxPanPerSec * dtSec).coerceAtLeast(0.018f)
                 val dx = targetX - curX
                 val dy = targetY - curY
                 if (abs(dx) > deadband) {
                     curX = (curX + (dx * smoothAlpha).coerceIn(-maxStep, maxStep)).coerceIn(0f, 1f)
                 }
-                if (abs(dy) > deadband * 1.4f) {
-                    curY = (curY + (dy * smoothAlpha * 0.75f).coerceIn(-maxStep * 0.7f, maxStep * 0.7f)).coerceIn(0f, 1f)
+                if (abs(dy) > deadband * 1.45f) {
+                    curY = (curY + (dy * smoothAlpha * 0.70f).coerceIn(-maxStep * 0.65f, maxStep * 0.65f)).coerceIn(0f, 1f)
                 }
-
                 val sdx = targetSecX - curSecX
                 val sdy = targetSecY - curSecY
                 if (abs(sdx) > deadband) {
                     curSecX = (curSecX + (sdx * smoothAlpha).coerceIn(-maxStep, maxStep)).coerceIn(0f, 1f)
                 }
-                if (abs(sdy) > deadband * 1.4f) {
-                    curSecY = (curSecY + (sdy * smoothAlpha * 0.75f).coerceIn(-maxStep * 0.7f, maxStep * 0.7f)).coerceIn(0f, 1f)
+                if (abs(sdy) > deadband * 1.45f) {
+                    curSecY = (curSecY + (sdy * smoothAlpha * 0.70f).coerceIn(-maxStep * 0.65f, maxStep * 0.65f)).coerceIn(0f, 1f)
                 }
+                if (s.faceW > 0f) curFaceW = curFaceW * 0.6f + s.faceW * 0.4f
+                if (s.faceH > 0f) curFaceH = curFaceH * 0.6f + s.faceH * 0.4f
             }
 
             out += CropKeyframe(
@@ -198,7 +326,9 @@ object CropTrackMath {
                 isSceneCut = hardCut && idx > 0,
                 secondaryX = curSecX,
                 secondaryY = curSecY,
-                secondaryZoom = s.secondaryZoom.coerceIn(1.0f, 2.5f)
+                secondaryZoom = s.secondaryZoom.coerceIn(1.0f, 2.5f),
+                primaryFaceW = curFaceW,
+                primaryFaceH = curFaceH
             )
             prevTimeMs = s.timeMs
         }
@@ -207,7 +337,7 @@ object CropTrackMath {
 
     /** Evaluates smooth interpolated focus at clip-local timeMs (snapping cleanly on scene cuts). */
     fun evaluateAt(track: List<CropKeyframe>, timeMs: Long): CropKeyframe {
-        if (track.isEmpty()) return CropKeyframe(timeMs, 0.5f, 0.45f, 1.0f, false)
+        if (track.isEmpty()) return CropKeyframe(timeMs, 0.5f, 0.44f, 1.0f, false)
         if (track.size == 1 || timeMs <= track.first().timeMs) return track.first()
         if (timeMs >= track.last().timeMs) return track.last()
 
@@ -231,13 +361,16 @@ object CropTrackMath {
             isSceneCut = false,
             secondaryX = a.secondaryX + (b.secondaryX - a.secondaryX) * t,
             secondaryY = a.secondaryY + (b.secondaryY - a.secondaryY) * t,
-            secondaryZoom = a.secondaryZoom + (b.secondaryZoom - a.secondaryZoom) * t
+            secondaryZoom = a.secondaryZoom + (b.secondaryZoom - a.secondaryZoom) * t,
+            primaryFaceW = a.primaryFaceW + (b.primaryFaceW - a.primaryFaceW) * t,
+            primaryFaceH = a.primaryFaceH + (b.primaryFaceH - a.primaryFaceH) * t
         )
     }
 
     /**
-     * Converts a normalized focus center + zoom into a strict targetAspect NormalizedCropRect
-     * inside an upright source frame of (srcDisplayW x srcDisplayH).
+     * Converts focus center + zoom + optional detected face extents into a strict targetAspect
+     * NormalizedCropRect enforcing generous headroom, uncut left/right face margins, and bottom
+     * subtitle safe-zone clearance!
      */
     fun toNormalizedCropRect(
         srcDisplayW: Int,
@@ -245,13 +378,15 @@ object CropTrackMath {
         focusX: Float,
         focusY: Float,
         zoom: Float = 1.0f,
-        targetAspect: Float = TARGET_ASPECT
+        targetAspect: Float = TARGET_ASPECT,
+        faceW: Float = 0f,
+        faceH: Float = 0f
     ): NormalizedCropRect {
         if (srcDisplayW <= 0 || srcDisplayH <= 0) {
             return NormalizedCropRect(0f, 0f, 1f, 1f)
         }
         val srcAspect = srcDisplayW.toFloat() / srcDisplayH.toFloat()
-        val safeZoom = zoom.coerceIn(1.0f, 2.5f)
+        var safeZoom = zoom.coerceIn(1.0f, 2.5f)
 
         val baseW: Float
         val baseH: Float
@@ -263,19 +398,116 @@ object CropTrackMath {
             baseH = (srcAspect / targetAspect).coerceIn(0.05f, 1.0f)
         }
 
+        // Prevent excessive zoom from slicing the tracked face horizontally or vertically!
+        if (faceW > 0.02f) {
+            val neededW = (faceW * 1.55f).coerceAtMost(baseW)
+            val maxSafeZoomW = (baseW / neededW).coerceIn(1.0f, 2.5f)
+            if (safeZoom > maxSafeZoomW) safeZoom = maxSafeZoomW
+        }
+        if (faceH > 0.02f) {
+            val neededH = (faceH * 1.75f).coerceAtMost(baseH)
+            val maxSafeZoomH = (baseH / neededH).coerceIn(1.0f, 2.5f)
+            if (safeZoom > maxSafeZoomH) safeZoom = maxSafeZoomH
+        }
+
         val cropW = (baseW / safeZoom).coerceIn(0.08f, 1.0f)
         val cropH = (baseH / safeZoom).coerceIn(0.08f, 1.0f)
 
         val left = (focusX - cropW / 2f).coerceIn(0f, (1f - cropW).coerceAtLeast(0f))
-        val top = (focusY - cropH * 0.42f).coerceIn(0f, (1f - cropH).coerceAtLeast(0f))
+        // Place face in upper-middle rule-of-thirds (~38% from top) so crown has headroom AND chin stays above bottom subtitles!
+        val anchorFrac = if (faceH > 0.02f) 0.38f else 0.42f
+        val top = (focusY - cropH * anchorFrac).coerceIn(0f, (1f - cropH).coerceAtLeast(0f))
         return NormalizedCropRect(left, top, cropW, cropH)
+    }
+
+    /**
+     * Computes objective V3 framing quality metrics across a clip so V2 vs V3 performance
+     * can be verified numerically (face-in-frame %, speaker switches, excessive jumps).
+     */
+    fun evaluateCropQuality(
+        resolvedMode: CropMode,
+        track: List<CropKeyframe>,
+        frameFaces: List<Pair<Long, List<DetectedFaceSample>>>,
+        srcDisplayW: Int,
+        srcDisplayH: Int,
+        speakerSwitches: Int,
+        lowConfidenceFallbacks: Int,
+        analysisTimeMs: Long
+    ): CropQualityMetrics {
+        var faceFrames = 0
+        var keptUncut = 0
+        for ((tMs, faces) in frameFaces) {
+            if (faces.isEmpty()) continue
+            faceFrames++
+            if (resolvedMode == CropMode.FIT || resolvedMode == CropMode.BLUR_BG) {
+                keptUncut++
+                continue
+            }
+            val kf = evaluateAt(track, tMs)
+            if (resolvedMode == CropMode.SPLIT_SCREEN) {
+                val halfAspect = 1080f / (1920f * 0.498f)
+                val topR = toNormalizedCropRect(srcDisplayW, srcDisplayH, kf.centerX, kf.centerY, kf.zoom, halfAspect)
+                val botR = toNormalizedCropRect(srcDisplayW, srcDisplayH, kf.secondaryX, kf.secondaryY, kf.secondaryZoom, halfAspect)
+                val topTwo = faces.sortedByDescending { it.normW * it.normH }.take(2)
+                val allIn = topTwo.all { f -> isFaceInsideRect(f, topR) || isFaceInsideRect(f, botR) }
+                if (allIn) keptUncut++
+            } else {
+                val rect = toNormalizedCropRect(
+                    srcDisplayW, srcDisplayH, kf.centerX, kf.centerY, kf.zoom,
+                    faceW = kf.primaryFaceW, faceH = kf.primaryFaceH
+                )
+                val best = faces.minByOrNull { abs(it.normX - kf.centerX) }
+                if (best != null && isFaceInsideRect(best, rect)) keptUncut++
+            }
+        }
+
+        var excessiveJumps = 0
+        for (i in 1 until track.size) {
+            val prev = track[i - 1]
+            val cur = track[i]
+            val dist = abs(cur.centerX - prev.centerX)
+            if (!cur.isSceneCut && dist > 0.22f) excessiveJumps++
+        }
+
+        val ratio = if (faceFrames > 0) keptUncut.toFloat() / faceFrames.toFloat() else 1f
+        return CropQualityMetrics(
+            faceInFrameRatio = ratio,
+            totalFaceFrames = faceFrames,
+            speakerSwitchCount = speakerSwitches,
+            excessiveJumpCount = excessiveJumps,
+            lowConfidenceFallbackFrames = lowConfidenceFallbacks,
+            analysisTimeMs = analysisTimeMs
+        )
+    }
+
+    private fun isFaceInsideRect(f: DetectedFaceSample, r: NormalizedCropRect): Boolean {
+        val marginX = f.normW * 0.35f
+        val marginY = f.normH * 0.35f
+        return (f.normX - marginX >= r.left - 0.02f) &&
+            (f.normX + marginX <= r.left + r.width + 0.02f) &&
+            (f.normY - marginY >= r.top - 0.02f) &&
+            (f.normY + marginY <= r.top + r.height + 0.02f)
+    }
+
+    private fun stdDev(values: List<Float>): Float {
+        if (values.size < 2) return 0f
+        val mean = values.average().toFloat()
+        var sumSq = 0f
+        for (v in values) {
+            val d = v - mean
+            sumSq += d * d
+        }
+        return sqrt((sumSq / values.size).toDouble()).toFloat()
     }
 }
 
 /**
- * V2 On-device Smart Crop Engine using bundled offline ML Kit Face Detection with Lip Contours
- * (active speaker detection) + motion/edge saliency + scene-aware layout auto-director
- * (FACE_TRACK / SPLIT_SCREEN / GAMING_FACECAM / OBJECT_TRACK).
+ * V3 On-Device Smart Crop Engine:
+ *  - Bundled offline ML Kit Face Detection with anonymous persistent `trackingId` (enableTracking)
+ *    + lip contours (`CONTOUR_MODE_ALL`) + expression classification.
+ *  - Synchronized with clip PCM audio RMS envelope so lip motion only switches speaker during real voice!
+ *  - Safe multi-person / low-confidence framing fallback (SPLIT_SCREEN for duos, BLUR_BG for 3+ groups).
+ *  - Adaptive sampling rate on longer clips + objective CropQualityMetrics reporting.
  */
 class SmartCropEngine {
 
@@ -284,11 +516,13 @@ class SmartCropEngine {
         private const val SCENE_CUT_THRESHOLD = 0.24f
     }
 
-    // Contour mode provides UPPER_LIP_BOTTOM & LOWER_LIP_TOP for active speaker lip-aperture tracking!
+    // Anonymous trackingId + lip contours + classification (100% bundled offline, zero APK bloat!)
     private val faceDetector = FaceDetection.getClient(
         FaceDetectorOptions.Builder()
             .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_FAST)
             .setContourMode(FaceDetectorOptions.CONTOUR_MODE_ALL)
+            .setClassificationMode(FaceDetectorOptions.CLASSIFICATION_MODE_ALL)
+            .enableTracking()
             .setMinFaceSize(0.05f)
             .build()
     )
@@ -298,13 +532,10 @@ class SmartCropEngine {
         val faces: List<DetectedFaceSample>,
         val motionPos: Pair<Float, Float>?,
         val edgePos: Pair<Float, Float>?,
-        val isSceneCut: Boolean
+        val isSceneCut: Boolean,
+        val audioRms: Float
     )
 
-    /**
-     * Full V2 analyzer returning the resolved layout mode, smoothed keyframe track (primary + secondary),
-     * and a transparent Turkish scene summary.
-     */
     suspend fun analyzeCropPlan(
         sourcePath: String,
         startMs: Long,
@@ -314,15 +545,20 @@ class SmartCropEngine {
         manualFocusY: Float = 0.45f,
         manualZoom: Float = 1.0f,
         sampleFps: Float = 2.5f,
+        contentType: VideoContentType = VideoContentType.AUTO,
+        audioRmsEnvelope: FloatArray? = null,
+        audioWindowMs: Int = 250,
         onProgress: (Float) -> Unit = {}
     ): CropPlanResult {
+        val startedMs = System.currentTimeMillis()
         val durMs = (endMs - startMs).coerceAtLeast(500L)
         if (mode == CropMode.FIT || mode == CropMode.BLUR_BG) {
             onProgress(1f)
             return CropPlanResult(
                 resolvedMode = mode,
                 track = listOf(CropKeyframe(0L, 0.5f, 0.5f, 1.0f)),
-                sceneSummaryTr = mode.labelTr
+                sceneSummaryTr = mode.labelTr,
+                metrics = CropQualityMetrics(analysisTimeMs = System.currentTimeMillis() - startedMs)
             )
         }
         if (mode == CropMode.MANUAL) {
@@ -337,27 +573,45 @@ class SmartCropEngine {
                         manualZoom.coerceIn(1f, 2.5f)
                     )
                 ),
-                sceneSummaryTr = "Manuel odak (${(manualFocusX * 100).toInt()}%, ${(manualFocusY * 100).toInt()}%, ${String.format("%.1fx", manualZoom)})"
+                sceneSummaryTr = "Manuel odak (${(manualFocusX * 100).toInt()}%, ${(manualFocusY * 100).toInt()}%, ${String.format("%.1fx", manualZoom)})",
+                metrics = CropQualityMetrics(analysisTimeMs = System.currentTimeMillis() - startedMs)
             )
         }
 
-        val stepMs = (1000f / sampleFps.coerceIn(1f, 4f)).toLong().coerceAtLeast(250L)
-        val totalSamples = ((durMs / stepMs).toInt() + 1).coerceIn(2, 160)
+        // Adaptive sampling rate: crisp 2.5 fps on short clips, gentle 1.8 fps on long 60s+ clips to optimize battery/heat!
+        val effectiveFps = when {
+            durMs >= 55_000L -> minOf(sampleFps, 1.8f)
+            durMs >= 30_000L -> minOf(sampleFps, 2.2f)
+            else -> sampleFps
+        }.coerceIn(1.0f, 4.0f)
+
+        val stepMs = (1000f / effectiveFps).toLong().coerceAtLeast(250L)
+        val totalSamples = ((durMs / stepMs).toInt() + 1).coerceIn(2, 150)
 
         val observations = ArrayList<FrameObs>(totalSamples)
         val retriever = MediaMetadataRetriever()
         var prevLuma: ByteArray? = null
         var motionFrames = 0
+        var srcDisplayW = 1280
+        var srcDisplayH = 720
 
         try {
             retriever.setDataSource(sourcePath)
+            val rw = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 1280
+            val rh = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 720
+            val rot = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+            srcDisplayW = if (rot == 90 || rot == 270) rh else rw
+            srcDisplayH = if (rot == 90 || rot == 270) rw else rh
+
             for (i in 0 until totalSamples) {
                 val relMs = if (i == totalSamples - 1) durMs else (i * stepMs).coerceAtMost(durMs)
-                val absUs = (startMs + relMs) * 1000L
+                val absMs = startMs + relMs
+                val absUs = absMs * 1000L
+                val rmsAtFrame = sampleAudioRms(audioRmsEnvelope, audioWindowMs, absMs)
 
                 val bmp = extractScaledFrame(retriever, absUs, 320)
                 if (bmp == null) {
-                    observations += FrameObs(relMs, emptyList(), null, null, false)
+                    observations += FrameObs(relMs, emptyList(), null, null, false, rmsAtFrame)
                     onProgress((i + 1f) / totalSamples * 0.9f)
                     continue
                 }
@@ -378,7 +632,7 @@ class SmartCropEngine {
                         computeEdgeSaliencyCentroid(curLuma, 48, 27)
                     } else null
 
-                    observations += FrameObs(relMs, faces, motionPos, edgePos, isSceneCut)
+                    observations += FrameObs(relMs, faces, motionPos, edgePos, isSceneCut, rmsAtFrame)
                     prevLuma = curLuma
                 } finally {
                     bmp.recycle()
@@ -390,23 +644,31 @@ class SmartCropEngine {
             onProgress(1f)
             return CropPlanResult(
                 resolvedMode = if (mode == CropMode.SMART_AUTO) CropMode.FACE_TRACK else mode,
-                track = listOf(CropKeyframe(0L, 0.5f, 0.45f, 1.0f)),
-                sceneSummaryTr = "Varsayılan orta kadraj (kare tarama başarısız)"
+                track = listOf(CropKeyframe(0L, 0.5f, 0.44f, 1.0f)),
+                sceneSummaryTr = "Varsayılan orta kadraj (kare tarama başarısız)",
+                metrics = CropQualityMetrics(analysisTimeMs = System.currentTimeMillis() - startedMs)
             )
         } finally {
             runCatching { retriever.release() }
         }
 
+        // First probe active-speaker confidence ratio on multi-face frames so SMART_AUTO knows when single-crop is unsafe!
+        val lowConfMultiRatio = estimateLowConfidenceMultiRatio(observations)
         val motionRatio = motionFrames.toFloat() / observations.size.coerceAtLeast(1)
         val (resolvedMode, summary) = if (mode == CropMode.SMART_AUTO) {
-            CropTrackMath.resolveAutoLayout(observations.map { it.faces }, motionRatio)
+            CropTrackMath.resolveAutoLayout(
+                frameFaces = observations.map { it.faces },
+                motionFrameRatio = motionRatio,
+                contentType = contentType,
+                lowConfidenceMultiRatio = lowConfMultiRatio
+            )
         } else {
             mode to mode.labelTr
         }
 
-        val samples = buildRawSamplesForMode(observations, resolvedMode)
+        val (samples, switches, lowConfCount) = buildRawSamplesForMode(observations, resolvedMode)
         val defaultZoom = when (resolvedMode) {
-            CropMode.SPLIT_SCREEN -> 1.08f
+            CropMode.SPLIT_SCREEN -> 1.06f
             else -> 1.0f
         }
         val track = CropTrackMath.smoothTrack(
@@ -415,11 +677,22 @@ class SmartCropEngine {
             defaultY = 0.42f,
             zoom = defaultZoom
         )
+
+        val metrics = CropTrackMath.evaluateCropQuality(
+            resolvedMode = resolvedMode,
+            track = track,
+            frameFaces = observations.map { it.relMs to it.faces },
+            srcDisplayW = srcDisplayW,
+            srcDisplayH = srcDisplayH,
+            speakerSwitches = switches,
+            lowConfidenceFallbacks = lowConfCount,
+            analysisTimeMs = System.currentTimeMillis() - startedMs
+        )
         onProgress(1f)
-        return CropPlanResult(resolvedMode, track, summary)
+        return CropPlanResult(resolvedMode, track, summary, metrics)
     }
 
-    /** Convenience wrapper for tests/callers needing only the smoothed keyframe track. */
+    /** Convenience wrapper for callers/tests needing only the smoothed keyframe track. */
     suspend fun computeCropTrack(
         sourcePath: String,
         startMs: Long,
@@ -431,16 +704,53 @@ class SmartCropEngine {
         sampleFps: Float = 2.5f,
         onProgress: (Float) -> Unit = {}
     ): List<CropKeyframe> = analyzeCropPlan(
-        sourcePath, startMs, endMs, mode, manualFocusX, manualFocusY, manualZoom, sampleFps, onProgress
+        sourcePath, startMs, endMs, mode, manualFocusX, manualFocusY, manualZoom, sampleFps, onProgress = onProgress
     ).track
+
+    private fun estimateLowConfidenceMultiRatio(observations: List<FrameObs>): Float {
+        val multi = observations.filter { it.faces.size >= 2 }
+        if (multi.isEmpty()) return 0f
+        val lipHist = mutableMapOf<Int, MutableList<Float>>()
+        var curKey: Int? = null
+        var pendKey: Int? = null
+        var pendStreak = 0
+        var lowConf = 0
+
+        for (obs in multi) {
+            val (dec, nPend, nStreak) = CropTrackMath.selectActiveSpeakerV3(
+                faces = obs.faces,
+                lipHistoryByTrack = lipHist,
+                audioRms = obs.audioRms,
+                currentTrackKey = curKey,
+                pendingSwitchTrackKey = pendKey,
+                pendingSwitchStreak = pendStreak
+            )
+            pendKey = nPend
+            pendStreak = nStreak
+            dec.selected?.let { curKey = CropTrackMath.trackKeyFor(it) }
+            if (dec.confidence < 0.55f) lowConf++
+            for (f in obs.faces) {
+                val k = CropTrackMath.trackKeyFor(f)
+                val list = lipHist.getOrPut(k) { mutableListOf() }
+                list += f.lipApertureNorm
+                if (list.size > 6) list.removeAt(0)
+            }
+        }
+        return lowConf.toFloat() / multi.size.toFloat()
+    }
 
     private fun buildRawSamplesForMode(
         observations: List<FrameObs>,
         resolvedMode: CropMode
-    ): List<RawFrameFocus> {
+    ): Triple<List<RawFrameFocus>, Int, Int> {
         val out = ArrayList<RawFrameFocus>(observations.size)
-        val prevLipBySlot = mutableMapOf<Int, Float>()
-        var lastPrimaryX: Float? = null
+        val lipHist = mutableMapOf<Int, MutableList<Float>>()
+        var curTrackKey: Int? = null
+        var pendTrackKey: Int? = null
+        var pendStreak = 0
+        var switches = 0
+        var lowConfFrames = 0
+
         var lastLeftSpeaker = 0.27f to 0.40f
         var lastRightSpeaker = 0.73f to 0.40f
         var lastFacecam = 0.84f to 0.22f
@@ -468,12 +778,12 @@ class SmartCropEngine {
                         isSceneCut = obs.isSceneCut,
                         secondaryX = lastRightSpeaker.first,
                         secondaryY = lastRightSpeaker.second,
-                        secondaryZoom = 1.08f
+                        secondaryZoom = 1.06f
                     )
                 }
 
                 CropMode.GAMING_FACECAM -> {
-                    // Secondary = corner webcam (top pane); Primary = main gameplay center/motion (bottom pane)
+                    // Secondary = corner webcam (top pane); Primary = gameplay center/motion (bottom HUD-safe pane)
                     val camFace = obs.faces.minByOrNull { it.normW * it.normH }
                     if (camFace != null) {
                         lastFacecam = camFace.normX to camFace.normY
@@ -487,7 +797,7 @@ class SmartCropEngine {
                         isSceneCut = obs.isSceneCut,
                         secondaryX = lastFacecam.first,
                         secondaryY = lastFacecam.second,
-                        secondaryZoom = 1.65f
+                        secondaryZoom = 1.55f
                     )
                 }
 
@@ -502,25 +812,48 @@ class SmartCropEngine {
                     )
                 }
 
+                CropMode.BLUR_BG, CropMode.FIT -> {
+                    out += RawFrameFocus(obs.relMs, 0.5f, 0.5f, 1f, false)
+                }
+
                 else -> {
-                    // FACE_TRACK / SMART_AUTO resolved to active speaker tracking
-                    val active = CropTrackMath.selectActiveSpeaker(
-                        faces = obs.faces,
-                        prevLipBySlot = prevLipBySlot,
-                        prevPrimaryX = if (obs.isSceneCut) null else lastPrimaryX
-                    )
-                    for (f in obs.faces) {
-                        val slot = (f.normX * 4f).toInt().coerceIn(0, 3)
-                        prevLipBySlot[slot] = f.lipApertureNorm
+                    // FACE_TRACK with V3 audio-visual synchronized active-speaker tracking + persistent trackingId!
+                    if (obs.isSceneCut) {
+                        curTrackKey = null
+                        pendTrackKey = null
+                        pendStreak = 0
                     }
+                    val (decision, nextPendKey, nextPendStreak) = CropTrackMath.selectActiveSpeakerV3(
+                        faces = obs.faces,
+                        lipHistoryByTrack = lipHist,
+                        audioRms = obs.audioRms,
+                        currentTrackKey = curTrackKey,
+                        pendingSwitchTrackKey = pendTrackKey,
+                        pendingSwitchStreak = pendStreak
+                    )
+                    pendTrackKey = nextPendKey
+                    pendStreak = nextPendStreak
+                    if (decision.switchedFromPrevious) switches++
+                    if (decision.selected != null && decision.confidence < 0.55f) lowConfFrames++
+
+                    for (f in obs.faces) {
+                        val k = CropTrackMath.trackKeyFor(f)
+                        val list = lipHist.getOrPut(k) { mutableListOf() }
+                        list += f.lipApertureNorm
+                        if (list.size > 6) list.removeAt(0)
+                    }
+
+                    val active = decision.selected
                     if (active != null) {
-                        lastPrimaryX = active.normX
+                        curTrackKey = CropTrackMath.trackKeyFor(active)
                         out += RawFrameFocus(
                             timeMs = obs.relMs,
                             detectedX = active.normX,
                             detectedY = active.normY,
-                            confidence = 1.0f,
-                            isSceneCut = obs.isSceneCut
+                            confidence = decision.confidence,
+                            isSceneCut = obs.isSceneCut,
+                            faceW = active.normW,
+                            faceH = active.normH
                         )
                     } else {
                         val fallback = obs.motionPos ?: obs.edgePos
@@ -535,7 +868,18 @@ class SmartCropEngine {
                 }
             }
         }
-        return out
+        return Triple(out, switches, lowConfFrames)
+    }
+
+    private fun sampleAudioRms(envelope: FloatArray?, windowMs: Int, absMs: Long): Float {
+        if (envelope == null || envelope.isEmpty() || windowMs <= 0) return 0.50f
+        val idx = (absMs / windowMs).toInt().coerceIn(0, envelope.lastIndex)
+        // Take max over ±1 window (750ms) so lip-audio sync tolerates slight codec latency
+        val lo = (idx - 1).coerceAtLeast(0)
+        val hi = (idx + 1).coerceAtMost(envelope.lastIndex)
+        var best = 0f
+        for (i in lo..hi) if (envelope[i] > best) best = envelope[i]
+        return best
     }
 
     private fun extractScaledFrame(retriever: MediaMetadataRetriever, timeUs: Long, maxWidth: Int): Bitmap? {
@@ -578,7 +922,6 @@ class SmartCropEngine {
                 val normH = box.height() / h
                 if (normW < 0.04f || normH < 0.04f) return@mapNotNull null
 
-                // Compute lip opening height from ML Kit lip contours when present
                 val upperLip = face.getContour(FaceContour.UPPER_LIP_BOTTOM)?.points
                 val lowerLip = face.getContour(FaceContour.LOWER_LIP_TOP)?.points
                 val lipApertureNorm = if (!upperLip.isNullOrEmpty() && !lowerLip.isNullOrEmpty()) {
@@ -593,7 +936,8 @@ class SmartCropEngine {
                     normW = normW.coerceIn(0f, 1f),
                     normH = normH.coerceIn(0f, 1f),
                     headYawDeg = face.headEulerAngleY,
-                    lipApertureNorm = lipApertureNorm
+                    lipApertureNorm = lipApertureNorm,
+                    trackingId = face.trackingId
                 )
             }
         } catch (e: Exception) {

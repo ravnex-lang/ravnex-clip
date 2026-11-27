@@ -57,18 +57,28 @@ object SubtitleLayoutMath {
         // Fits comfortably on 1 single line -> NEVER break early!
         if (measureWidth(cleaned) <= maxPixelWidth) return listOf(cleaned)
 
-        // Try optimal balanced 2-line split first (best visual aesthetic for Shorts/Reels/TikTok).
+        // V3 Anti-Orphan Balanced 2-Line Split: minimizes |w1 - w2| AND heavily penalizes leaving
+        // a lone single short word stranded on line 2 (or line 1)!
         var bestSplitIdx = -1
-        var bestDiff = Float.MAX_VALUE
+        var bestCost = Float.MAX_VALUE
         for (i in 1 until words.size) {
-            val l1 = words.subList(0, i).joinToString(" ")
-            val l2 = words.subList(i, words.size).joinToString(" ")
+            val l1Words = words.subList(0, i)
+            val l2Words = words.subList(i, words.size)
+            val l1 = l1Words.joinToString(" ")
+            val l2 = l2Words.joinToString(" ")
             val w1 = measureWidth(l1)
             val w2 = measureWidth(l2)
             if (w1 <= maxPixelWidth && w2 <= maxPixelWidth) {
-                val diff = abs(w1 - w2)
-                if (diff < bestDiff) {
-                    bestDiff = diff
+                val balanceDiff = abs(w1 - w2)
+                // Heavy penalty if splitting leaves a lone 1-word orphan on line 2 when >= 3 words exist
+                val orphanPenalty = when {
+                    words.size >= 3 && l2Words.size == 1 -> maxPixelWidth * 0.65f
+                    words.size >= 3 && l1Words.size == 1 -> maxPixelWidth * 0.45f
+                    else -> 0f
+                }
+                val cost = balanceDiff + orphanPenalty
+                if (cost < bestCost) {
+                    bestCost = cost
                     bestSplitIdx = i
                 }
             }
@@ -290,8 +300,8 @@ class SubtitleRenderer(var style: SubtitleStyle = SubtitleStyle()) {
         if (w <= 0f || h <= 0f) return
 
         val scaleFactor = w / 1080f
-        // Use 86% horizontal safe area (7% left + 7% right) measured in ACTUAL pixels!
-        val safeWidth = w * 0.86f
+        // V3: Use 84% horizontal safe area (8% left + 8% right) measured in ACTUAL pixels for clean platform UI clearance!
+        val safeWidth = w * 0.84f
         val maxLines = style.maxLines.coerceIn(1, 3)
 
         val tf = Typeface.create(style.fontFamily.androidFamily, style.fontFamily.styleFlags)

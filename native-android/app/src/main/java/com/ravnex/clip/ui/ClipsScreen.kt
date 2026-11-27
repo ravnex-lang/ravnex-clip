@@ -387,8 +387,24 @@ private fun ClipCardItem(
                         StatusPill("${"%.1f".format(info.fps)} FPS", RavnexColors.Success)
                         StatusPill(formatFileSize(info.fileSizeBytes), RavnexColors.Purple)
                         StatusPill(if (info.hasAudio) "H.264 + AAC" else "H.264", RavnexColors.TextSecondary)
+                        if (info.hasAudio) {
+                            StatusPill(
+                                "A/V: ${info.avSyncDriftMs}ms",
+                                if (info.avSyncDriftMs <= 180L) RavnexColors.Success else RavnexColors.Warning
+                            )
+                        }
+                        clip.cropMetrics?.takeIf { it.totalFaceFrames > 0 }?.let { cm ->
+                            val pct = (cm.faceInFrameRatio * 100f).toInt().coerceIn(0, 100)
+                            StatusPill("Kadraj: %$pct", if (pct >= 85) RavnexColors.Success else RavnexColors.Warning)
+                        }
                         if (clip.subtitles.isNotEmpty() && clip.subtitleStyle.enabled) {
-                            StatusPill("${clip.subtitles.size} Altyazı ✓", RavnexColors.Warning)
+                            val hasRealWords = clip.subtitles.any { it.hasRealWordTimestamps }
+                            val subLabel = if (clip.subtitleStyle.wordHighlightAnimation) {
+                                "${clip.subtitles.size} Altyazı (${if (hasRealWords) "Gerçek Kelime" else "Tahmini Vurgu"})"
+                            } else {
+                                "${clip.subtitles.size} Altyazı ✓"
+                            }
+                            StatusPill(subLabel, RavnexColors.Warning)
                         }
                         if (clip.coverImageFile?.exists() == true) {
                             StatusPill("Kapak JPG ✓", RavnexColors.Success)
@@ -398,8 +414,12 @@ private fun ClipCardItem(
                         }
                     }
                     Spacer(Modifier.height(4.dp))
+                    val renderSecNote = if (info.renderDurationMs > 0L) " · Render: ${"%.1f".format(info.renderDurationMs / 1000.0)} sn" else ""
+                    val fallbackNote = clip.cropMetrics?.takeIf { it.lowConfidenceFallbackFrames > 0 }?.let {
+                        " · Güvenli odak: ${it.lowConfidenceFallbackFrames} kare"
+                    } ?: ""
                     Text(
-                        "Kodlayıcı: ${info.encoderUsed} · ~${info.bitrateKbps} kbps" +
+                        "Kodlayıcı: ${info.encoderUsed} · ~${info.bitrateKbps} kbps$renderSecNote$fallbackNote" +
                             (info.healthNote?.let { " · $it" } ?: ""),
                         color = RavnexColors.TextSecondary,
                         fontSize = 11.sp

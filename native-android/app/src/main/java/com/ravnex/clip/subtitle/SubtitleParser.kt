@@ -5,11 +5,14 @@ import com.ravnex.clip.model.SubtitleWord
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Locale
+import kotlin.math.abs
 
 /**
- * V2 SubtitleParser:
- *  - Parses Groq/OpenAI Whisper verbose_json (word + segment level), Gemini JSON (with speaker labels), & SRT.
- *  - Groups words naturally into clean 1-2 line chunks (avoiding 3-4 line walls of text) with exact timing.
+ * V3 SubtitleParser:
+ *  - Parses Groq/OpenAI Whisper verbose_json (marking real word timestamps honestly!), Gemini JSON, & SRT.
+ *  - Groups words into natural speech-rhythm 1-2 line phrases with anti-orphan merging (never leaves
+ *    a lone dangling trailing word in a separate micro-cue!).
+ *  - Deduplicates overlapping chunk seam cues accurately when merging 6-min overlapped ASR chunks.
  *  - Eliminates Whisper silent-interval hallucinations & repetitive loops.
  *  - Slices & rebases cues accurately for any clip boundary without cross-clip bleed!
  */
@@ -20,6 +23,7 @@ object SubtitleParser {
         "altyazı:",
         "abone olmayı unutmayın",
         "izlediğiniz için teşekkürler",
+        "izlediginiz icin tesekkurler",
         "teşekkür ederim.",
         "thank you for watching",
         "thanks for watching",
@@ -43,7 +47,7 @@ object SubtitleParser {
                 words += SubtitleWord(w, start, end)
             }
             if (words.isNotEmpty()) {
-                return filterHallucinations(groupWordsIntoCues(words))
+                return filterHallucinations(groupWordsIntoCues(words, hasRealWordTimestamps = true))
             }
         }
 
@@ -58,14 +62,22 @@ object SubtitleParser {
                 val start = (seg.optDouble("start", 0.0) * 1000.0).toLong() + offsetMs
                 val end = ((seg.optDouble("end", start / 1000.0 + 1.5) * 1000.0).toLong() + offsetMs)
                     .coerceAtLeast(start + 250L)
-                cues += splitSegmentIntoShortCues(text, start, end)
+                // Segment-level timing only -> mark hasRealWordTimestamps = false honestly!
+                cues += splitSegmentIntoShortCues(text, start, end, hasRealWordTimestamps = false)
             }
             return filterHallucinations(cues)
         }
 
         val plain = root.optString("text", "").trim()
         if (plain.isNotEmpty()) {
-            return filterHallucinations(splitSegmentIntoShortCues(plain, offsetMs, offsetMs + (plain.length * 65L).coerceAtLeast(2000L)))
+            return filterHallucinations(
+                splitSegmentIntoShortCues(
+                    plain,
+                    offsetMs,
+                    offsetMs + (plain.length * 65L).coerceAtLeast(2000L),
+                    hasRealWordTimestamps = false
+                )
+            )
         }
         return emptyList()
     }
@@ -90,41 +102,38 @@ object SubtitleParser {
                 else -> (obj.optDouble("end", (startMs - offsetMs) / 1000.0 + 1.5) * 1000.0).toLong()
             } + offsetMs
             if (endMs <= startMs) continue
-            out += splitSegmentIntoShortCues(text, startMs, endMs, speakerLabel = speaker)
+            // Gemini Audio returns segment timestamps, not real per-word alignment -> mark honestly!
+            out += splitSegmentIntoShortCues(text, startMs, endMs, speakerLabel = speaker, hasRealWordTimestamps = false)
         }
         return filterHallucinations(out)
     }
 
     /**
-     * Groups timed words into natural, punchy 1-2 line Shorts/Reels cues (up to 7 words / ~46 chars / 3.4s)
-     * so lines fill the safe width cleanly without exceeding 2 lines.
+     * V3 Speech-Rhythm Cue Grouping:
+     *  - Groups timed words into natural, punchy 1-2 line phrases respecting speech pauses (>= 380ms),
+     *    punctuation (. ! ? , ; :), max duration (3.1s), and max width (~44 chars / 7 words).
+     *  - Anti-orphan pass: prevents a lone trailing 1-word cue from dangling by itself when it belongs
+     *    to the preceding phrase (gap <= 320ms and merged cue stays compact!).
      */
     fun groupWordsIntoCues(
         words: List<SubtitleWord>,
-        maxChars: Int = 46,
+        maxChars: Int = 44,
         maxWords: Int = 7,
-        maxDurationMs: Long = 3400L,
-        speakerLabel: String? = null
+        maxDurationMs: Long = 3100L,
+        speakerLabel: String? = null,
+        hasRealWordTimestamps: Boolean = true
     ): List<SubtitleCue> {
         if (words.isEmpty()) return emptyList()
-        val cues = mutableListOf<SubtitleCue>()
-        val bucket = mutableListOf<SubtitleWord>()
+        val rawBuckets = mutableListOf<MutableList<SubtitleWord>>()
+        var bucket = mutableListOf<SubtitleWord>()
         var charLen = 0
 
         fun flush() {
-            if (bucket.isEmpty()) return
-            val text = bucket.joinToString(" ") { it.text }.replace(Regex("\\s+([,.!?;:])"), "$1").trim()
-            if (text.isNotEmpty()) {
-                cues += SubtitleCue(
-                    startMs = bucket.first().startMs,
-                    endMs = bucket.last().endMs.coerceAtLeast(bucket.first().startMs + 250L),
-                    text = text,
-                    speakerLabel = speakerLabel,
-                    words = bucket.toList()
-                )
+            if (bucket.isNotEmpty()) {
+                rawBuckets += bucket
+                bucket = mutableListOf()
+                charLen = 0
             }
-            bucket.clear()
-            charLen = 0
         }
 
         for (w in words) {
@@ -132,18 +141,53 @@ object SubtitleParser {
             val nextDur = if (bucket.isNotEmpty()) w.endMs - bucket.first().startMs else 0L
             val nextLen = if (bucket.isEmpty()) w.text.length else charLen + 1 + w.text.length
 
-            if (bucket.isNotEmpty() && (gap > 600L || nextLen > maxChars || nextDur > maxDurationMs || bucket.size >= maxWords)) {
+            if (bucket.isNotEmpty() && (gap > 420L || nextLen > maxChars || nextDur > maxDurationMs || bucket.size >= maxWords)) {
                 flush()
             }
             bucket += w
             charLen = if (bucket.size == 1) w.text.length else charLen + 1 + w.text.length
 
             val lastChar = w.text.lastOrNull()
-            if (lastChar == '.' || lastChar == '!' || lastChar == '?' || (lastChar == ',' && bucket.size >= 4)) {
+            val endsSentence = lastChar == '.' || lastChar == '!' || lastChar == '?' || lastChar == '…'
+            val clauseBreak = (lastChar == ',' || lastChar == ';' || lastChar == ':') && bucket.size >= 3 && charLen >= 20
+            if (endsSentence || clauseBreak) {
                 flush()
             }
         }
         flush()
+
+        // Anti-orphan balancing pass: absorb or borrow 1 word so lone single-word micro-cues don't flicker!
+        val balanced = mutableListOf<MutableList<SubtitleWord>>()
+        for (b in rawBuckets) {
+            val prev = balanced.lastOrNull()
+            if (b.size == 1 && prev != null) {
+                val gap = b.first().startMs - prev.last().endMs
+                val prevEndedSentence = prev.last().text.lastOrNull() in setOf('.', '!', '?', '…')
+                val mergedTextLen = prev.sumOf { it.text.length + 1 } + b.first().text.length
+                val mergedDur = b.last().endMs - prev.first().startMs
+                if (!prevEndedSentence && gap <= 350L && mergedTextLen <= maxChars + 8 && mergedDur <= maxDurationMs + 600L) {
+                    prev += b.first()
+                    continue
+                } else if (!prevEndedSentence && gap <= 350L && prev.size >= 4) {
+                    // Borrow last word from previous bucket so this cue becomes a clean 2-word unit!
+                    val borrowed = prev.removeAt(prev.lastIndex)
+                    b.add(0, borrowed)
+                }
+            }
+            balanced += b
+        }
+
+        val cues = balanced.mapNotNull { b ->
+            val text = b.joinToString(" ") { it.text }.replace(Regex("\\s+([,.!?;:…])"), "$1").trim()
+            if (text.isEmpty()) null else SubtitleCue(
+                startMs = b.first().startMs,
+                endMs = b.last().endMs.coerceAtLeast(b.first().startMs + 250L),
+                text = text,
+                speakerLabel = speakerLabel,
+                words = b.toList(),
+                hasRealWordTimestamps = hasRealWordTimestamps
+            )
+        }
         return enforceNonOverlapping(cues)
     }
 
@@ -151,8 +195,9 @@ object SubtitleParser {
         text: String,
         startMs: Long,
         endMs: Long,
-        maxChars: Int = 46,
-        speakerLabel: String? = null
+        maxChars: Int = 44,
+        speakerLabel: String? = null,
+        hasRealWordTimestamps: Boolean = false
     ): List<SubtitleCue> {
         val words = text.replace(Regex("\\s+"), " ").trim().split(' ').filter { it.isNotEmpty() }
         if (words.isEmpty()) return emptyList()
@@ -166,7 +211,44 @@ object SubtitleParser {
             val we = cursor.toLong().coerceAtLeast(ws + 80L)
             SubtitleWord(w, ws, we)
         }
-        return groupWordsIntoCues(timedWords, maxChars = maxChars, speakerLabel = speakerLabel)
+        return groupWordsIntoCues(
+            words = timedWords,
+            maxChars = maxChars,
+            speakerLabel = speakerLabel,
+            hasRealWordTimestamps = hasRealWordTimestamps
+        )
+    }
+
+    /**
+     * V3 Overlapped ASR Chunk Deduplicator:
+     * When 6-minute audio chunks overlap by 4s, strips duplicate/near-duplicate cues emitted at
+     * chunk boundaries while retaining the higher-quality / fuller cue and exact absolute timeline!
+     */
+    fun deduplicateOverlapCues(cues: List<SubtitleCue>): List<SubtitleCue> {
+        if (cues.size <= 1) return cues
+        val tr = Locale.forLanguageTag("tr-TR")
+        val sorted = cues.sortedBy { it.startMs }
+        val out = mutableListOf<SubtitleCue>()
+
+        for (cur in sorted) {
+            val prev = out.lastOrNull()
+            if (prev != null) {
+                val timeOverlap = minOf(prev.endMs, cur.endMs) - maxOf(prev.startMs, cur.startMs)
+                val closeInTime = abs(cur.startMs - prev.startMs) <= 2200L || timeOverlap > 150L
+                if (closeInTime) {
+                    val sim = tokenJaccard(prev.text.lowercase(tr), cur.text.lowercase(tr))
+                    if (sim >= 0.58f) {
+                        // Prefer the fuller cue (or one with real word timestamps)
+                        val curBetter = (cur.hasRealWordTimestamps && !prev.hasRealWordTimestamps) ||
+                            (cur.text.length > prev.text.length + 3)
+                        if (curBetter) out[out.lastIndex] = cur
+                        continue
+                    }
+                }
+            }
+            out += cur
+        }
+        return enforceNonOverlapping(out)
     }
 
     /** Guarantees strictly non-overlapping monotonic subtitle cues (prevents double-layered caption collision!). */
@@ -257,10 +339,20 @@ object SubtitleParser {
             val end = toMs(g[5], g[6], g[7], g[8]).coerceAtLeast(start + 200L)
             val text = lines.drop(matchLineIdx + 1).joinToString(" ").trim()
             if (text.isNotEmpty()) {
-                out += SubtitleCue(startMs = start, endMs = end, text = text)
+                // Imported SRT has cue-level timestamps only -> estimated word timing!
+                out += SubtitleCue(startMs = start, endMs = end, text = text, hasRealWordTimestamps = false)
             }
         }
         return enforceNonOverlapping(out)
+    }
+
+    private fun tokenJaccard(a: String, b: String): Float {
+        val ta = a.replace(Regex("[^a-zçğıöşü0-9\\s]"), " ").split(Regex("\\s+")).filter { it.isNotEmpty() }.toSet()
+        val tb = b.replace(Regex("[^a-zçğıöşü0-9\\s]"), " ").split(Regex("\\s+")).filter { it.isNotEmpty() }.toSet()
+        if (ta.isEmpty() || tb.isEmpty()) return 0f
+        val inter = ta.intersect(tb).size
+        val union = ta.union(tb).size
+        return inter.toFloat() / union.coerceAtLeast(1).toFloat()
     }
 
     private fun toMs(h: String, m: String, s: String, ms: String): Long =

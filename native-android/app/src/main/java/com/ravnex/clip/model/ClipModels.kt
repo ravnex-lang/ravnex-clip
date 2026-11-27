@@ -20,11 +20,21 @@ enum class TargetPlatform(
     X_VIDEO("x_video", "X (Twitter)", "X", 60, 200, listOf("com.twitter.android"))
 }
 
-enum class QualityProfile(val id: String, val labelTr: String, val multiplier: Float, val descTr: String) {
-    SOURCE_PRESERVE("source", "Kaynak Kaliteyi Koru", 0.95f, "Kaynak bitrate ve netliğini korur, gereksiz şişirmeyi önler"),
-    BALANCED("balanced", "Dengeli", 0.85f, "Hızlı kodlama ve sosyal medya için ideal dosya boyutu"),
-    HIGH("high", "Yüksek (Önerilen)", 1.15f, "Profesyonel netlik, keskin altyazı ve düşük sıkıştırma kaybı"),
-    MAXIMUM("maximum", "Maksimum", 1.55f, "En yüksek bitrate ve detay koruma (daha büyük MP4)")
+/** V3 Video Content Type for tailored clip selection, framing & Pro Mode presets. */
+enum class VideoContentType(val id: String, val labelTr: String, val aiGuidanceTr: String) {
+    AUTO("auto", "Otomatik Algıla", "İçerik türünü transkript ve sahne akışına göre otomatik belirle"),
+    PODCAST_INTERVIEW("podcast", "Podcast / Röportaj", "Güçlü fikir, tartışma, çarpıcı soru-cevap, hikaye ve net konuşmacı geçişleri"),
+    ENTERTAINMENT_MULTI("entertainment", "Eğlence / Çok Kişili", "Espri, şaşırtıcı tepki, grup dinamiği, yükselen enerji ve tam punchline bitişi"),
+    GAMING("gaming", "Oyun / Yayın", "Kritik oyun anı, yüksek gerilim, ani tepki, komik hata veya zafer anı (HUD güvenliği korunur)"),
+    VLOG("vlog", "Vlog / Günlük", "Merak uyandıran olay, mekan değişimi, samimi itiraf veya kısa hikaye arkı"),
+    EDUCATION("education", "Eğitim / Bilgi", "Net bilgi paketi, adım adım çözüm, şaşırtıcı gerçek veya uygulanabilir ipucu")
+}
+
+enum class QualityProfile(val id: String, val labelTr: String, val multiplier: Float, val iFrameIntervalSec: Int, val descTr: String) {
+    SOURCE_PRESERVE("source", "Kaynak Kaliteyi Koru", 0.95f, 2, "Kaynak bitrate ve netliğini korur, gereksiz dosya şişirmesini önler"),
+    BALANCED("balanced", "Dengeli", 0.82f, 2, "Hızlı kodlama ve sosyal medya yüklemesi için dengeli boyut"),
+    HIGH("high", "Yüksek (Önerilen)", 1.12f, 2, "Profesyonel netlik, keskin altyazı ve düşük sıkıştırma kaybı"),
+    MAXIMUM("maximum", "Maksimum", 1.48f, 1, "En yüksek bitrate + 1 sn anahtar kare (maksimum hareket keskinliği)")
 }
 
 enum class RenderEngineMode(val id: String, val labelTr: String, val descTr: String) {
@@ -47,28 +57,27 @@ enum class ResolutionPreset(
     fun recommendedBitrate(fps: Int, quality: QualityProfile = QualityProfile.HIGH, sourceBitrateBps: Long = 0L): Int {
         val base = when (this) {
             FHD_1080P -> when {
-                fps >= 90 -> 24_000_000
-                fps >= 45 -> 18_000_000
-                else -> 13_000_000
+                fps >= 90 -> 22_000_000
+                fps >= 45 -> 16_000_000
+                else -> 12_000_000
             }
             QHD_2K -> when {
-                fps >= 90 -> 40_000_000
-                fps >= 45 -> 30_000_000
-                else -> 22_000_000
+                fps >= 90 -> 38_000_000
+                fps >= 45 -> 28_000_000
+                else -> 20_000_000
             }
             UHD_4K -> when {
-                fps >= 90 -> 65_000_000
-                fps >= 45 -> 52_000_000
-                else -> 40_000_000
+                fps >= 90 -> 62_000_000
+                fps >= 45 -> 48_000_000
+                else -> 36_000_000
             }
         }
-        if (quality == QualityProfile.SOURCE_PRESERVE && sourceBitrateBps > 1_500_000L) {
-            // Preserve source clarity without blowing up low-bitrate sources or starving high-bitrate sources.
-            val fpsScale = (fps / 30f).coerceIn(0.8f, 2.2f)
-            val target = (sourceBitrateBps * 1.15f * fpsScale).toLong()
-            return target.coerceIn(6_000_000L, (base * 1.6f).toLong()).toInt()
+        if (quality == QualityProfile.SOURCE_PRESERVE && sourceBitrateBps > 1_200_000L) {
+            val fpsScale = (fps / 30f).coerceIn(0.8f, 2.0f)
+            val target = (sourceBitrateBps * 1.12f * fpsScale).toLong()
+            return target.coerceIn(5_500_000L, (base * 1.45f).toLong()).toInt()
         }
-        return (base * quality.multiplier).toInt().coerceIn(4_500_000, 75_000_000)
+        return (base * quality.multiplier).toInt().coerceIn(4_500_000, 72_000_000)
     }
 }
 
@@ -86,13 +95,13 @@ enum class FpsOption(val fps: Int, val optional: Boolean = false) {
 }
 
 enum class CropMode(val labelTr: String, val descriptionTr: String) {
-    SMART_AUTO("Akıllı Otomatik", "Sahneye göre aktif konuşmacı, çift ekran, oyun veya hareket modunu otomatik seçer"),
-    FACE_TRACK("Konuşmacı Takibi", "Aktif dudak hareketi ve yüz takibiyle konuşanı odakta tutar"),
+    SMART_AUTO("Akıllı Otomatik", "Ses-görüntü aktif konuşmacı, çift ekran, grup güvenliği veya oyun modunu otomatik seçer"),
+    FACE_TRACK("Konuşmacı Takibi", "Anonim yüz kimliği + ses eşleşmeli dudak hareketiyle konuşanı güvenli boşlukla takip eder"),
     OBJECT_TRACK("Ana Nesne & Hareket", "Hareketli nesneyi veya sahne odak noktasını takip eder"),
     SPLIT_SCREEN("Bölünmüş Ekran", "İki konuşmacılı podcast/röportajda üst-alt çift kadraj uygular"),
-    GAMING_FACECAM("Oyun + Yüz Kamerası", "Üstte yüz kamerası, altta ana oyun/ekran görüntüsü oluşturur"),
+    GAMING_FACECAM("Oyun + Yüz Kamerası", "Üstte yüz kamerası, altta HUD güvenli oyun/ekran görüntüsü oluşturur"),
     FIT("Tam Görüntü", "Yatay kareyi kesmeden 9:16 içine eksiksiz yerleştirir"),
-    BLUR_BG("Bulanık Arka Plan", "Yatay videoyu ortada net korur, arkayı bulanık 9:16 doldurur"),
+    BLUR_BG("Bulanık Arka Plan", "Grup sahnelerinde tüm kişileri net korur, arkayı bulanık 9:16 doldurur"),
     MANUAL("Manuel Kadraj", "Yatay/dikey odak ve yakınlaştırmayı siz belirlersiniz")
 }
 
@@ -107,7 +116,19 @@ data class CropKeyframe(
     /** Secondary focus point used in SPLIT_SCREEN (speaker B) or GAMING_FACECAM (corner webcam). */
     val secondaryX: Float = 0.78f,
     val secondaryY: Float = 0.42f,
-    val secondaryZoom: Float = 1.15f
+    val secondaryZoom: Float = 1.15f,
+    /** Optional detected primary face box extents (normalized) used to enforce uncut face margins! */
+    val primaryFaceW: Float = 0f,
+    val primaryFaceH: Float = 0f
+)
+
+data class CropQualityMetrics(
+    val faceInFrameRatio: Float = 1f,
+    val totalFaceFrames: Int = 0,
+    val speakerSwitchCount: Int = 0,
+    val excessiveJumpCount: Int = 0,
+    val lowConfidenceFallbackFrames: Int = 0,
+    val analysisTimeMs: Long = 0L
 )
 
 data class NormalizedCropRect(
@@ -130,13 +151,15 @@ data class SubtitleCue(
     val text: String,
     val translatedText: String? = null,
     val speakerLabel: String? = null,
-    val words: List<SubtitleWord> = emptyList()
+    val words: List<SubtitleWord> = emptyList(),
+    /** True ONLY when words came from real ASR word-level timestamps (e.g. Groq Whisper); false = estimated timing! */
+    val hasRealWordTimestamps: Boolean = false
 )
 
 enum class SubtitlePosition(val labelTr: String, val defaultYFraction: Float) {
     TOP("Üst", 0.14f),
     MIDDLE("Orta", 0.50f),
-    BOTTOM("Alt", 0.80f)
+    BOTTOM("Alt", 0.79f)
 }
 
 enum class SubtitleFontFamily(val id: String, val labelTr: String, val androidFamily: String, val styleFlags: Int) {
@@ -199,19 +222,20 @@ data class SubtitleStyle(
     val customVerticalY: Float? = null,
     /** Fine horizontal offset [-0.15..0.15]; 0.0 keeps strict independent center alignment. */
     val horizontalOffsetFraction: Float = 0f,
-    val textSizePx: Float = 62f,
+    /** V3 balanced mobile-legible default (58px at 1080p width — crisp without overwhelming faces). */
+    val textSizePx: Float = 58f,
     val textColor: Int = Color.WHITE,
     val highlightColor: Int = Color.rgb(255, 224, 51),
     val strokeColor: Int = Color.BLACK,
-    val strokeWidthPx: Float = 7f,
+    val strokeWidthPx: Float = 6.5f,
     val shadowRadiusPx: Float = 6f,
     val backgroundColor: Int = Color.rgb(10, 10, 16),
     val backgroundAlpha: Int = 155,
-    val lineSpacingMultiplier: Float = 1.24f,
+    val lineSpacingMultiplier: Float = 1.26f,
     /** Default max 2 lines per screen (user can customize 1..3). */
     val maxLines: Int = 2,
-    /** Legacy char hint kept only as fallback; V2 wraps by real Paint pixel width! */
-    val maxCharsPerLine: Int = 34,
+    /** Legacy char hint kept only as fallback; V3 wraps by real Paint pixel width + anti-orphan balancing! */
+    val maxCharsPerLine: Int = 36,
     val animation: SubtitleAnimation = SubtitleAnimation.NONE,
     val wordHighlightAnimation: Boolean = false,
     val translationMode: TranslationDisplayMode = TranslationDisplayMode.ORIGINAL_ONLY,
@@ -220,92 +244,92 @@ data class SubtitleStyle(
     fun withPreset(newPreset: SubtitlePreset): SubtitleStyle = when (newPreset) {
         SubtitlePreset.MODERN_BOLD -> copy(
             preset = newPreset, fontFamily = SubtitleFontFamily.SANS_BLACK,
-            textColor = Color.WHITE, highlightColor = Color.rgb(255, 224, 51),
-            strokeColor = Color.BLACK, strokeWidthPx = 7f, shadowRadiusPx = 6f,
+            textSizePx = 58f, textColor = Color.WHITE, highlightColor = Color.rgb(255, 224, 51),
+            strokeColor = Color.BLACK, strokeWidthPx = 6.5f, shadowRadiusPx = 6f,
             backgroundColor = Color.rgb(10, 10, 16), backgroundAlpha = 150,
             animation = SubtitleAnimation.NONE, wordHighlightAnimation = false
         )
         SubtitlePreset.HORMOZI_YELLOW -> copy(
             preset = newPreset, fontFamily = SubtitleFontFamily.SANS_BLACK,
-            textSizePx = 70f, textColor = Color.WHITE, highlightColor = Color.rgb(255, 232, 31),
-            strokeColor = Color.BLACK, strokeWidthPx = 10f, shadowRadiusPx = 8f,
+            textSizePx = 64f, textColor = Color.WHITE, highlightColor = Color.rgb(255, 232, 31),
+            strokeColor = Color.BLACK, strokeWidthPx = 9f, shadowRadiusPx = 8f,
             backgroundAlpha = 0, animation = SubtitleAnimation.KARAOKE_POP, wordHighlightAnimation = true
         )
         SubtitlePreset.NEON_PURPLE -> copy(
             preset = newPreset, fontFamily = SubtitleFontFamily.SANS_BLACK,
-            textColor = Color.WHITE, highlightColor = Color.rgb(164, 146, 255),
-            strokeColor = Color.rgb(24, 12, 54), strokeWidthPx = 8f, shadowRadiusPx = 10f,
+            textSizePx = 58f, textColor = Color.WHITE, highlightColor = Color.rgb(164, 146, 255),
+            strokeColor = Color.rgb(24, 12, 54), strokeWidthPx = 7.5f, shadowRadiusPx = 9f,
             backgroundColor = Color.rgb(26, 18, 52), backgroundAlpha = 140,
             animation = SubtitleAnimation.WORD_HIGHLIGHT, wordHighlightAnimation = true
         )
         SubtitlePreset.YELLOW_POP -> copy(
             preset = newPreset, fontFamily = SubtitleFontFamily.SANS_BLACK,
-            textColor = Color.rgb(255, 230, 48), highlightColor = Color.WHITE,
-            strokeColor = Color.BLACK, strokeWidthPx = 9f, shadowRadiusPx = 6f,
+            textSizePx = 60f, textColor = Color.rgb(255, 230, 48), highlightColor = Color.WHITE,
+            strokeColor = Color.BLACK, strokeWidthPx = 8f, shadowRadiusPx = 6f,
             backgroundAlpha = 90, animation = SubtitleAnimation.NONE, wordHighlightAnimation = false
         )
         SubtitlePreset.BOXED_CLEAN -> copy(
             preset = newPreset, fontFamily = SubtitleFontFamily.SANS_BOLD,
-            textColor = Color.WHITE, highlightColor = Color.rgb(108, 99, 255),
+            textSizePx = 56f, textColor = Color.WHITE, highlightColor = Color.rgb(108, 99, 255),
             strokeColor = Color.BLACK, strokeWidthPx = 2.5f, shadowRadiusPx = 2f,
             backgroundColor = Color.rgb(12, 14, 22), backgroundAlpha = 215,
             animation = SubtitleAnimation.NONE, wordHighlightAnimation = false
         )
         SubtitlePreset.MINIMAL_SHADOW -> copy(
             preset = newPreset, fontFamily = SubtitleFontFamily.SANS_MEDIUM,
-            textSizePx = 56f, textColor = Color.WHITE, highlightColor = Color.rgb(255, 224, 51),
+            textSizePx = 54f, textColor = Color.WHITE, highlightColor = Color.rgb(255, 224, 51),
             strokeColor = Color.BLACK, strokeWidthPx = 4f, shadowRadiusPx = 10f,
             backgroundAlpha = 0, animation = SubtitleAnimation.SOFT_FADE, wordHighlightAnimation = false
         )
         SubtitlePreset.CRIMSON_HOOK -> copy(
             preset = newPreset, fontFamily = SubtitleFontFamily.SANS_BLACK,
-            textColor = Color.WHITE, highlightColor = Color.rgb(255, 72, 102),
-            strokeColor = Color.BLACK, strokeWidthPx = 8f, shadowRadiusPx = 7f,
+            textSizePx = 60f, textColor = Color.WHITE, highlightColor = Color.rgb(255, 72, 102),
+            strokeColor = Color.BLACK, strokeWidthPx = 7.5f, shadowRadiusPx = 7f,
             backgroundColor = Color.rgb(34, 8, 16), backgroundAlpha = 145,
             animation = SubtitleAnimation.KARAOKE_POP, wordHighlightAnimation = true
         )
         SubtitlePreset.CYAN_FLOW -> copy(
             preset = newPreset, fontFamily = SubtitleFontFamily.SANS_BOLD,
-            textColor = Color.rgb(235, 252, 255), highlightColor = Color.rgb(46, 232, 255),
-            strokeColor = Color.rgb(6, 28, 38), strokeWidthPx = 7f, shadowRadiusPx = 8f,
+            textSizePx = 58f, textColor = Color.rgb(235, 252, 255), highlightColor = Color.rgb(46, 232, 255),
+            strokeColor = Color.rgb(6, 28, 38), strokeWidthPx = 6.5f, shadowRadiusPx = 8f,
             backgroundAlpha = 110, animation = SubtitleAnimation.WORD_HIGHLIGHT, wordHighlightAnimation = true
         )
         SubtitlePreset.GREEN_VIRAL -> copy(
             preset = newPreset, fontFamily = SubtitleFontFamily.SANS_BLACK,
-            textColor = Color.WHITE, highlightColor = Color.rgb(74, 245, 132),
-            strokeColor = Color.BLACK, strokeWidthPx = 9f, shadowRadiusPx = 7f,
+            textSizePx = 62f, textColor = Color.WHITE, highlightColor = Color.rgb(74, 245, 132),
+            strokeColor = Color.BLACK, strokeWidthPx = 8.5f, shadowRadiusPx = 7f,
             backgroundAlpha = 0, animation = SubtitleAnimation.KARAOKE_POP, wordHighlightAnimation = true
         )
         SubtitlePreset.CINEMA_SERIF -> copy(
             preset = newPreset, fontFamily = SubtitleFontFamily.SERIF_BOLD,
-            textSizePx = 58f, textColor = Color.rgb(250, 246, 236), highlightColor = Color.rgb(255, 214, 120),
+            textSizePx = 56f, textColor = Color.rgb(250, 246, 236), highlightColor = Color.rgb(255, 214, 120),
             strokeColor = Color.BLACK, strokeWidthPx = 4f, shadowRadiusPx = 12f,
             backgroundAlpha = 0, animation = SubtitleAnimation.SOFT_FADE, wordHighlightAnimation = false
         )
         SubtitlePreset.YELLOW_BOX_BLACK -> copy(
             preset = newPreset, fontFamily = SubtitleFontFamily.SANS_CONDENSED,
-            textSizePx = 64f, textColor = Color.rgb(14, 14, 18), highlightColor = Color.rgb(185, 20, 45),
+            textSizePx = 60f, textColor = Color.rgb(14, 14, 18), highlightColor = Color.rgb(185, 20, 45),
             strokeColor = Color.TRANSPARENT, strokeWidthPx = 0f, shadowRadiusPx = 0f,
             backgroundColor = Color.rgb(255, 218, 36), backgroundAlpha = 240,
             animation = SubtitleAnimation.NONE, wordHighlightAnimation = false
         )
         SubtitlePreset.GAMING_ARCADE -> copy(
             preset = newPreset, fontFamily = SubtitleFontFamily.MONO_BOLD,
-            textSizePx = 56f, textColor = Color.rgb(255, 255, 255), highlightColor = Color.rgb(0, 245, 212),
-            strokeColor = Color.rgb(120, 20, 140), strokeWidthPx = 7f, shadowRadiusPx = 10f,
+            textSizePx = 54f, textColor = Color.rgb(255, 255, 255), highlightColor = Color.rgb(0, 245, 212),
+            strokeColor = Color.rgb(120, 20, 140), strokeWidthPx = 6.5f, shadowRadiusPx = 10f,
             backgroundColor = Color.rgb(14, 8, 28), backgroundAlpha = 175,
             animation = SubtitleAnimation.WORD_HIGHLIGHT, wordHighlightAnimation = true
         )
         SubtitlePreset.NEWS_LOWER -> copy(
             preset = newPreset, fontFamily = SubtitleFontFamily.SANS_CONDENSED,
-            textSizePx = 58f, textColor = Color.WHITE, highlightColor = Color.rgb(255, 196, 0),
+            textSizePx = 56f, textColor = Color.WHITE, highlightColor = Color.rgb(255, 196, 0),
             strokeColor = Color.BLACK, strokeWidthPx = 2f, shadowRadiusPx = 0f,
             backgroundColor = Color.rgb(18, 22, 34), backgroundAlpha = 235,
             animation = SubtitleAnimation.NONE, wordHighlightAnimation = false
         )
         SubtitlePreset.DUAL_BILINGUAL_PRO -> copy(
             preset = newPreset, fontFamily = SubtitleFontFamily.SANS_BOLD,
-            textSizePx = 56f, textColor = Color.WHITE, highlightColor = Color.rgb(255, 224, 51),
+            textSizePx = 54f, textColor = Color.WHITE, highlightColor = Color.rgb(255, 224, 51),
             strokeColor = Color.BLACK, strokeWidthPx = 6f, shadowRadiusPx = 5f,
             backgroundColor = Color.rgb(10, 12, 20), backgroundAlpha = 180,
             animation = SubtitleAnimation.NONE, wordHighlightAnimation = false,
@@ -316,9 +340,9 @@ data class SubtitleStyle(
 
 data class EnhancementConfig(
     val enabled: Boolean = false,
-    val sharpness: Float = 0.25f,
-    val contrast: Float = 1.06f,
-    val saturation: Float = 1.08f,
+    val sharpness: Float = 0.18f,
+    val contrast: Float = 1.04f,
+    val saturation: Float = 1.05f,
     val audioNormalize: Boolean = true
 )
 
@@ -389,7 +413,9 @@ data class ExportedVideoInfo(
     val encoderUsed: String,
     val healthCheckPassed: Boolean = true,
     val healthNote: String? = null,
-    val savedGalleryUri: String? = null
+    val savedGalleryUri: String? = null,
+    val avSyncDriftMs: Long = 0L,
+    val renderDurationMs: Long = 0L
 )
 
 data class ClipCandidate(
@@ -405,8 +431,9 @@ data class ClipCandidate(
     val reason: String,
     val selectionSource: String,
     val cropMode: CropMode = CropMode.SMART_AUTO,
-    /** Resolved concrete layout chosen by SMART_AUTO director (e.g., FACE_TRACK, SPLIT_SCREEN, OBJECT_TRACK). */
+    /** Resolved concrete layout chosen by SMART_AUTO director (e.g., FACE_TRACK, SPLIT_SCREEN, BLUR_BG, GAMING_FACECAM). */
     val resolvedCropMode: CropMode = CropMode.FACE_TRACK,
+    val cropMetrics: CropQualityMetrics? = null,
     val manualFocusX: Float = 0.5f,
     val manualFocusY: Float = 0.5f,
     val manualZoom: Float = 1.0f,
@@ -449,6 +476,7 @@ data class JobRecord(
 
 data class ExportConfig(
     val autoProMode: Boolean = true,
+    val contentType: VideoContentType = VideoContentType.AUTO,
     val targetPlatform: TargetPlatform = TargetPlatform.YOUTUBE_SHORTS,
     val resolution: ResolutionPreset = ResolutionPreset.FHD_1080P,
     val fps: FpsOption = FpsOption.FPS_30,
@@ -465,6 +493,7 @@ data class ExportConfig(
     val subtitleStyle: SubtitleStyle = SubtitleStyle(),
     val speechLanguage: String = "auto",
     val translateTo: LanguageOption = LanguageOption.NONE,
+    val polishTurkishSubtitlesWithAi: Boolean = false,
     val enhancement: EnhancementConfig = EnhancementConfig(),
     val generateSeoAndCover: Boolean = true
 )

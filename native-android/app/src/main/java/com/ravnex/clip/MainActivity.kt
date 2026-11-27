@@ -37,14 +37,22 @@ import androidx.lifecycle.lifecycleScope
 import com.ravnex.clip.ai.ApiKeyStore
 import com.ravnex.clip.ai.OAuthPkceManager
 import com.ravnex.clip.model.ClipCandidate
+import com.ravnex.clip.model.ClipStatus
 import com.ravnex.clip.model.CropMode
 import com.ravnex.clip.model.FpsOption
+import com.ravnex.clip.model.JobRecord
 import com.ravnex.clip.model.QualityProfile
 import com.ravnex.clip.model.ResolutionPreset
 import com.ravnex.clip.model.SubtitleCue
 import com.ravnex.clip.model.SubtitlePosition
 import com.ravnex.clip.model.SubtitlePreset
+import com.ravnex.clip.model.SubtitleStyle
+import com.ravnex.clip.model.TargetPlatform
+import com.ravnex.clip.model.VideoContentType
 import com.ravnex.clip.pipeline.ClipPipelineController
+import com.ravnex.clip.storage.BackupRestoreManager
+import com.ravnex.clip.storage.JobHistoryStore
+import com.ravnex.clip.subtitle.SubtitleStyleStore
 import com.ravnex.clip.ui.AccountsScreen
 import com.ravnex.clip.ui.ClipsScreen
 import com.ravnex.clip.ui.RavnexColors
@@ -71,6 +79,22 @@ class MainActivity : ComponentActivity() {
                 contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
             ClipPipelineController.loadSourceVideo(this, uri)
+        }
+    }
+
+    private val pickBackupLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            lifecycleScope.launch {
+                val res = withContext(Dispatchers.IO) {
+                    runCatching { BackupRestoreManager.restoreFromUri(applicationContext, uri) }
+                }
+                res.onSuccess { summary ->
+                    ClipPipelineController.reloadHistory(applicationContext)
+                    ClipPipelineController.postToast(summary.noteTr)
+                }.onFailure { e ->
+                    ClipPipelineController.postToast("Yedek geri yüklenemedi: ${e.message}")
+                }
+            }
         }
     }
 
@@ -143,7 +167,11 @@ class MainActivity : ComponentActivity() {
                                 oauthRefreshTick = oauthRefreshTick,
                                 onNavigateToClips = { activeTab = 1 }
                             )
-                            3 -> SettingsScreen()
+                            3 -> SettingsScreen(
+                                onImportBackupJson = {
+                                    pickBackupLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                                }
+                            )
                         }
                     }
                 }
@@ -202,11 +230,76 @@ class MainActivity : ComponentActivity() {
             return
         }
 
-        // 3. Automated debug-only V2 E2E verification hook (multi-clip, FPS, dynamic/split-screen crop,
-        //    Turkish 2-line pixel-wrapped subtitles, SEO & cover JPG, short-source warning, and re-generation!)
+        // 3. Automated debug-only V3 E2E & Upgrade verification hooks
         val isDebuggable = (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
+        if (isDebuggable && intent.getBooleanExtra("ravnex_upgrade_probe", false)) {
+            runUpgradePersistenceProbe(intent)
+            return
+        }
         if (isDebuggable && (intent.getBooleanExtra("ravnex_local_smoke", false) || intent.getBooleanExtra("ravnex_e2e_test", false))) {
             runAutomatedEmulatorE2e(intent)
+        }
+    }
+
+    /**
+     * Debug-only 2-version in-place upgrade persistence probe:
+     *  - phase="seed" writes sentinel job history + custom subtitle preset on v30.
+     *  - phase="verify" checks after `adb install -r v31` that both survived with zero data loss!
+     */
+    private fun runUpgradePersistenceProbe(intent: Intent) {
+        val phase = intent.getStringExtra("probe_phase") ?: "verify"
+        val outFile = File(File(filesDir, "e2e").apply { mkdirs() }, "upgrade_probe_${phase}.json")
+        lifecycleScope.launch(Dispatchers.IO) {
+            val sentinelJobId = "upgrade_sentinel_job_v30"
+            val sentinelPresetName = "UpgradeSentinelStyle"
+            val styleStore = SubtitleStyleStore(applicationContext)
+            if (phase == "seed") {
+                JobHistoryStore.saveJobRecord(
+                    applicationContext,
+                    JobRecord(
+                        jobId = sentinelJobId,
+                        createdAtMs = 1795770000000L,
+                        sourceFingerprint = "fp_upgrade_sentinel",
+                        sourceDisplayName = "upgrade_sentinel.mp4",
+                        sourceDurationMs = 45_000L,
+                        sourceResolution = "1920x1080",
+                        sourceFps = 30f,
+                        platform = TargetPlatform.YOUTUBE_SHORTS,
+                        clips = listOf(
+                            ClipCandidate(
+                                id = "clip_upgrade_sentinel_1",
+                                jobId = sentinelJobId,
+                                sourceFingerprint = "fp_upgrade_sentinel",
+                                sourceDisplayName = "upgrade_sentinel.mp4",
+                                index = 1,
+                                title = "Upgrade Persistence Sentinel",
+                                startMs = 0L,
+                                endMs = 15_000L,
+                                score = 90f,
+                                reason = "Upgrade persistence test",
+                                selectionSource = "Test Sentinel",
+                                status = ClipStatus.READY
+                            )
+                        ),
+                        completed = true
+                    )
+                )
+                styleStore.saveCustomPreset(sentinelPresetName, SubtitleStyle().withPreset(SubtitlePreset.CYAN_FLOW))
+                ClipPipelineController.reloadHistory(applicationContext)
+            }
+            val history = JobHistoryStore.loadHistory(applicationContext)
+            val customStyles = styleStore.listCustomPresets()
+            val foundJob = history.any { it.jobId == sentinelJobId }
+            val foundStyle = customStyles.any { it.name == sentinelPresetName }
+            val report = JSONObject()
+                .put("phase", phase)
+                .put("versionCode", BuildConfig.VERSION_CODE)
+                .put("versionName", BuildConfig.VERSION_NAME)
+                .put("foundSentinelJob", foundJob)
+                .put("foundSentinelStyle", foundStyle)
+                .put("historyCount", history.size)
+                .put("customStyleCount", customStyles.size)
+            runCatching { outFile.writeText(report.toString(2), Charsets.UTF_8) }
         }
     }
 
@@ -225,7 +318,10 @@ class MainActivity : ComponentActivity() {
         val withTurkishSubtitles = intent.getBooleanExtra("with_subtitles", true)
         val cropModeName = intent.getStringExtra("crop_mode") ?: CropMode.SMART_AUTO.name
         val cropMode = runCatching { CropMode.valueOf(cropModeName) }.getOrDefault(CropMode.SMART_AUTO)
+        val contentTypeName = intent.getStringExtra("content_type") ?: VideoContentType.AUTO.name
+        val contentType = runCatching { VideoContentType.valueOf(contentTypeName) }.getOrDefault(VideoContentType.AUTO)
         val excludePrev = intent.getBooleanExtra("exclude_previous", true)
+        val allowShort = intent.getBooleanExtra("allow_short", false)
         val runSecondPass = intent.getBooleanExtra("run_second_pass", false)
         val reportName = intent.getStringExtra("report_name") ?: "e2e_result.json"
 
@@ -234,6 +330,7 @@ class MainActivity : ComponentActivity() {
                 resolution = ResolutionPreset.FHD_1080P,
                 fps = targetFps,
                 qualityProfile = QualityProfile.HIGH,
+                contentType = contentType,
                 clipCount = clipCount,
                 minDurationSec = minSec,
                 maxDurationSec = maxSec,
@@ -258,10 +355,10 @@ class MainActivity : ComponentActivity() {
                 buildList {
                     var t = 0L
                     val phrases = listOf(
-                        "RAVNEX Clip V2 gerçek piksel ölçümüyle tam ortalı Türkçe altyazı üretir.",
-                        "Uzun videoların tamamı kesilmeden analiz edilip anlamlı kliplere ayrılır.",
-                        "Aktif konuşmacı ve bölünmüş ekran kadrajı sahneye göre otomatik uyum sağlar.",
-                        "Her klip için kapak karesi ve dürüst SEO paketi tek dokunuşta hazır olur."
+                        "RAVNEX Clip V3 dengeli iki satır ölçümüyle tam ortalı Türkçe altyazı üretir.",
+                        "Uzun videoların tamamı örtüşen pencerelerle analiz edilip anlamlı kliplere ayrılır.",
+                        "Ses ve dudak senkronlu akıllı kadraj konuşmacıyı doğal şekilde takip eder.",
+                        "Yüz-güvenli kapak karesi ve dürüst SEO paketi her klip için otomatik hazırlanır."
                     )
                     var idx = 0
                     while (t < src.durationMs) {
@@ -276,7 +373,9 @@ class MainActivity : ComponentActivity() {
             val pass1Done = CompletableDeferred<List<ClipCandidate>>()
             ClipPipelineController.generateClips(
                 context = this@MainActivity,
-                overrideSubtitles = testSubtitles
+                overrideSubtitles = testSubtitles,
+                allowContinueWithoutAsr = true,
+                allowOutOfRangeShortSource = allowShort
             ) { pass1Done.complete(it) }
             val pass1Clips = pass1Done.await()
 
@@ -286,7 +385,9 @@ class MainActivity : ComponentActivity() {
                 val pass2Done = CompletableDeferred<List<ClipCandidate>>()
                 ClipPipelineController.generateClips(
                     context = this@MainActivity,
-                    overrideSubtitles = testSubtitles
+                    overrideSubtitles = testSubtitles,
+                    allowContinueWithoutAsr = true,
+                    allowOutOfRangeShortSource = allowShort
                 ) { pass2Done.complete(it) }
                 pass2Clips = pass2Done.await()
             }
@@ -296,6 +397,7 @@ class MainActivity : ComponentActivity() {
             writeE2eReport(
                 outFile = File(File(filesDir, "e2e").apply { mkdirs() }, reportName),
                 shortSourceWarning = finalState.shortSourceWarning,
+                burnedSubtitleRiskWarning = finalState.burnedSubtitleRiskWarning,
                 historyJobsCount = finalState.jobHistory.size,
                 pass1 = pass1Clips,
                 pass2 = pass2Clips
@@ -306,13 +408,14 @@ class MainActivity : ComponentActivity() {
     private fun writeE2eReport(
         outFile: File,
         shortSourceWarning: String?,
+        burnedSubtitleRiskWarning: String?,
         historyJobsCount: Int,
         pass1: List<ClipCandidate>,
         pass2: List<ClipCandidate>
     ) {
         fun encodeList(list: List<ClipCandidate>) = JSONArray().apply {
             list.forEach { c ->
-                put(JSONObject()
+                val obj = JSONObject()
                     .put("jobId", c.jobId)
                     .put("index", c.index)
                     .put("status", c.status.name)
@@ -327,11 +430,31 @@ class MainActivity : ComponentActivity() {
                     .put("healthPassed", c.exportInfo?.healthCheckPassed ?: false)
                     .put("fps", c.exportInfo?.fps?.toDouble() ?: 0.0)
                     .put("width", c.exportInfo?.width ?: 0)
-                    .put("height", c.exportInfo?.height ?: 0))
+                    .put("height", c.exportInfo?.height ?: 0)
+                    .put("avSyncDriftMs", c.exportInfo?.avSyncDriftMs ?: 0L)
+                    .put("renderDurationMs", c.exportInfo?.renderDurationMs ?: 0L)
+                    .put("hasRealWordTimestamps", c.subtitles.any { it.hasRealWordTimestamps })
+                c.cropMetrics?.let { cm ->
+                    obj.put(
+                        "cropMetrics",
+                        JSONObject()
+                            .put("faceInFrameRatio", cm.faceInFrameRatio.toDouble())
+                            .put("totalFaceFrames", cm.totalFaceFrames)
+                            .put("speakerSwitchCount", cm.speakerSwitchCount)
+                            .put("excessiveJumpCount", cm.excessiveJumpCount)
+                            .put("lowConfidenceFallbackFrames", cm.lowConfidenceFallbackFrames)
+                            .put("analysisTimeMs", cm.analysisTimeMs)
+                    )
+                }
+                put(obj)
             }
         }
         val root = JSONObject()
+            .put("versionCode", BuildConfig.VERSION_CODE)
+            .put("versionName", BuildConfig.VERSION_NAME)
+            .put("isPermanentReleaseSigned", BuildConfig.IS_PERMANENT_RELEASE_SIGNED)
             .put("shortSourceWarning", shortSourceWarning ?: "")
+            .put("burnedSubtitleRiskWarning", burnedSubtitleRiskWarning ?: "")
             .put("historyJobsCount", historyJobsCount)
             .put("pass1", encodeList(pass1))
             .put("pass2", encodeList(pass2))

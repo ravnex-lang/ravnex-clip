@@ -119,8 +119,12 @@ class ClipRenderEngine {
         for (attempt in attempts) {
             if (cancelled) return ClipRenderResult(false, null, errorMessage = "İşlem iptal edildi.")
             req.outputFile.delete()
+            val startedMs = System.currentTimeMillis()
             val res = renderWithAttempt(req, outW, outH, fps, bitrate, attempt, onProgress)
-            if (res.success) return res
+            if (res.success) {
+                val elapsed = (System.currentTimeMillis() - startedMs).coerceAtLeast(1L)
+                return res.copy(info = res.info?.copy(renderDurationMs = elapsed))
+            }
             errors += "${attempt.codecName ?: "default"}(profile=${attempt.profile ?: "auto"}): ${res.errorMessage}"
             Log.w(TAG, "Attempt failed -> ${errors.last()}")
         }
@@ -212,12 +216,16 @@ class ClipRenderEngine {
                 }
             }
 
-            // Configure H.264 encoder with Surface input
+            // Configure H.264 encoder with Surface input + V3 QualityProfile & BT.709 SDR color fidelity
             val encFormat = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, outW, outH).apply {
                 setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
                 setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
                 setInteger(MediaFormat.KEY_FRAME_RATE, fps)
-                setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
+                setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, req.qualityProfile.iFrameIntervalSec)
+                // Explicit BT.709 SDR limited range avoids washed-out gamma shifts across HyperOS/YouTube/Reels
+                setInteger(MediaFormat.KEY_COLOR_STANDARD, MediaFormat.COLOR_STANDARD_BT709)
+                setInteger(MediaFormat.KEY_COLOR_TRANSFER, MediaFormat.COLOR_TRANSFER_SDR_VIDEO)
+                setInteger(MediaFormat.KEY_COLOR_RANGE, MediaFormat.COLOR_RANGE_LIMITED)
                 if (attempt.profile != null) {
                     setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR)
                     setInteger(MediaFormat.KEY_PROFILE, attempt.profile)
@@ -762,13 +770,15 @@ class ClipRenderEngine {
                     )
                 }
                 else -> {
-                    // Single-pane dynamic 9:16 crop (SMART_AUTO / FACE_TRACK / OBJECT_TRACK / MANUAL)
+                    // Single-pane dynamic 9:16 crop enforcing face-safe headroom, uncut margins & subtitle clearance
                     val cropRect = CropTrackMath.toNormalizedCropRect(
                         srcDisplayW = srcDisplayW,
                         srcDisplayH = srcDisplayH,
                         focusX = kf.centerX,
                         focusY = kf.centerY,
-                        zoom = kf.zoom
+                        zoom = kf.zoom,
+                        faceW = kf.primaryFaceW,
+                        faceH = kf.primaryFaceH
                     )
                     drawVideoQuad(
                         left = cropRect.left,
