@@ -1,41 +1,48 @@
-# RAVNEX Clip — Bağımsız Android 9:16 Video Üretim Stüdyosu
+# RAVNEX Clip V2 — Bağımsız Android 9:16 Video Üretim Stüdyosu
 
-Reklamsız, filigransız, zorunlu ek ücret veya kişisel bilgisayar sunucusu gerektirmeden Android üzerinde (POCO X8 Pro / Android 8–16, `arm64-v8a` / `armeabi-v7a` / `x86_64`) çalışan yerel Kotlin + Jetpack Compose + OpenGL ES 2.0 + MediaCodec video klip uygulaması.
+Reklamsız, filigransız, zorunlu ücretli API veya kişisel bilgisayar sunucusu gerektirmeden Android üzerinde (POCO X8 Pro / Android 8–16, `arm64-v8a` / `armeabi-v7a` / `x86_64`) çalışan bağımsız Kotlin + Jetpack Compose + OpenGL ES 2.0 + MediaCodec video klip, akıllı kadraj, Türkçe altyazı ve SEO yayın stüdyosu.
 
-## Temel Özellikler
+## Sürüm Koruma ve Geri Dönüş (V1 -> V2)
 
-- **Gerçek 1080p 9:16 MP4 (opsiyonel 2K / 4K):** Tek geçişli OpenGL ES 2.0 + MediaCodec H.264/AAC kodlama, donanım kodlayıcısı (`MediaCodecInfo.VideoCapabilities`) canlı denetimi ve donanım → yazılım otomatik yedekleme.
-- **Gerçek Sabit Kare Hızı (CFR):** 24 / 30 / 45 / 60 FPS (ve cihaz desteklerse opsiyonel 90 / 120 FPS) — `EGLExt.eglPresentationTimeANDROID` ile kesin kare zamanlaması.
-- **Çoklu Anlamlı Klip (en az 3 klip, 10–60 sn ve opsiyonel 60–120+ sn):**
-  - Bağlı AI sağlayıcısı varsa transkript tabanlı anlamsal seçim.
-  - Çevrimdışı durumda cihaz içi PCM ses enerjisi + konuşma duraklaması + sahne kesme analizi.
-  - Her klip izole işlenir ve tamamlanınca tek tek önizlenebilir, kesilebilir ve yeniden üretilebilir.
-- **Dinamik Akıllı Kadraj + Manuel Düzenleme:** Gömülü çevrimdışı ML Kit yüz takibi + hareket/kenar algılama + sahne/konuşmacı geçişinde anında odaklama (`SmartCropEngine`), ayrıca Sığdır, Bulanık Arka Plan ve Manuel (X/Y/Zoom) modları.
-- **Türkçe Otomatik Altyazı, Çeviri ve Bağımsız Satır Ortalama:**
-  - `SubtitleRenderer` hiçbir zaman `StaticLayout` kullanmaz; her satır kendi ölçülen genişliğine göre `x = (canvasW - lineWidth) / 2` ile bağımsız ortalanır (2. ve 3. satır kayması yoktur).
-  - Otomatik konuşma tanıma: **Groq Whisper** (`whisper-large-v3-turbo` / `whisper-large-v3`, kelime zaman damgalı) → **OpenAI Whisper** → **Gemini Doğrudan Ses Analizi**.
-  - Çeviri: Bağlı AI sağlayıcıları veya **%100 ücretsiz çevrimdışı ML Kit Translate** (Türkçe ↔ İngilizce, Almanca, Fransızca, İspanyolca, Arapça, Rusça).
-  - Serbest altyazı düzenleme, SRT içe/dışa aktarma, 5 görsel stil ve 3 konum (Üst / Orta / Alt).
-- **Galeriden Yükleme, Önizleme, Tekli & Toplu Kaydetme:** Media3 ExoPlayer ile uygulama içi 9:16 önizleme, `MediaStore` üzerinden doğrudan `Movies/RAVNEX Clip` galerisine tekli/toplu kayıt, MP4+SRT ZIP paketi ve paylaşım.
+- **Aktif V2 geliştirme dalı:** `feature/ravnex-clip-v2` (`versionName 2.0.0`, `versionCode 20`, paket kimliği `com.ravnex.clip` korunmuştur).
+- **Korunan V1 kararlı başlangıç sürümü:** Commit `2e9e4da270a8fd6064ba1d75c54fb84f9581e45c` (fiziksel cihazda denenmiş sürüm) ayrı dal **`stable/v1-2e9e4da`** ve etiket **`v1.0.0-baseline-2e9e4da`** ile değiştirilmeden saklanmaktadır (`develop` dalı da korunmuştur).
+- **Ayar & Anahtar Uyumluluğu:** V1 şifreli anahtar deposu (`ravnex_clip_keys_v2`) ve tüm anahtar adları korunmuştur.
+- **İmza Notu:** GitHub Actions üzerinde kalıcı `RAVNEX_KEYSTORE_BASE64` sırrı tanımlanmadığında her CI koşusu geçici hata ayıklama sertifikası üretir; farklı imzalı bir APK'nın doğrudan üstüne kurulum Android tarafından engellenir (`INSTALL_FAILED_UPDATE_INCOMPATIBLE`). Kalıcı güncelleme imzası için depo sırlarına `RAVNEX_KEYSTORE_BASE64`, `RAVNEX_KEYSTORE_PASSWORD`, `RAVNEX_KEY_ALIAS`, `RAVNEX_KEY_PASSWORD` eklenebilir; aksi halde kurulumdan önce önemli kliplerinizi Galeriye kaydedin.
 
-## Hesap ve AI Entegrasyonları
+## V2 Temel Özellikler
 
-- **Doğrudan AI API + Canlı Model Keşfi (HTTP 404 korumalı, şifreli yerel saklama ve gerçek canlı test):**
-  - **Google Gemini** (`generativelanguage.googleapis.com/v1beta`), **Groq Cloud**, **NVIDIA NIM**, **OpenRouter** (**Tek Tıkla OAuth 2.0 PKCE Hesapla Giriş** + API anahtarı, `:free` modeller öncelikli), **Claude (Anthropic)**, **OpenAI API**, **DeepSeek**, **Kimi (Moonshot AI)**, **Mistral AI**, **Kendi Sunucun / Ollama / RAVNEX Backend**.
-- **Abonelik ve Web Hesabı Köprüleri (gizlenmez, şeffaf durum + canlı erişim/uygulama testi):**
-  - **Google AI Pro**, **ChatGPT Plus**, **Claude Pro / Web**, **Google Flow** — bu servisler tüketici web aboneliklerini 3. parti OAuth API olarak sunmadığı için dürüst biçimde etiketlenir; uygulama içi "İstemi Kopyala & Aç" + "JSON Yanıtı İçe Aktar" köprüsüyle ek API ücreti ödemeden kullanılabilir.
-- **Video Kurgu Uygulamaları:** **CapCut** ve **Alight Motion** için gerçek `PackageManager` kurulum algılama ve `FileProvider` ile tek tıkla MP4 aktarımı.
-- **Cihaz İçi Ücretsiz Motorlar:** ML Kit yüz takibi, ses+sahne analizi, ML Kit çevrimdışı çeviri ve donanım H.264/AAC kodlama her zaman çevrimdışı ve ücretsiz hazırdır.
+1. **Otomatik Pro Modu + Gelişmiş Ayarlar:** Varsayılan tek dokunuşlu akış (Kaynak + Hedef Platform + Klip Adedi + Süre -> 1080p 9:16 MP4 + Altyazı + Kapak JPG + SEO Paketi) ve genişletilebilir Gelişmiş Ayarlar.
+2. **İzole İş Yönetimi & Tekrar Üretim Koruması:**
+   - Her üretim benzersiz `jobId` (`files/ravnex_jobs/<jobId>/`) alır; önceki üretimler ve klipler silinmez.
+   - Aynı videodan tekrar klip üretirken **"Önceki Klipleri Hariç Tut"** seçeneğiyle farklı zaman aralıkları seçilir.
+   - Kısa veya daha önce dışa aktarılmış çıktı dosyası yanlışlıkla kaynak seçilirse açık uyarı ve onay penceresi gösterilir.
+   - Kaynak video değiştiğinde eski transkript anında geçersiz kılınır; iptal veya kesinti sonrası kontrol noktasından devam edilebilir.
+3. **Tüm Videoyu Kapsayan Akıllı Klip Seçimi:**
+   - 24.000 karakter kesmesi kaldırıldı; uzun videolar örtüşen pencerelere (`HighlightSelectionMath.partitionFullTranscript`) bölünerek baştan sona analiz edilir.
+   - 10–60 sn, 30–60 sn ve opsiyonel 60–120 sn aralıklarında içeriğe göre değişken doğal süreler seçilir (tüm klipler 60 sn'ye sabitlenmez).
+   - Yerel ses+sahne analizi her zaman açıkça **"Cihaz İçi Ses+Sahne Analizi (AI Değil)"** olarak etiketlenir.
+4. **Profesyonel Türkçe Altyazı Motoru (14 Modern Hazır Stil + Özel Stil Kaydı):**
+   - 6 dakikalık kompakt ses parçaları, kaynak parmak izli kontrol noktası ve parça başına tekrar deneme (`AsrPipeline`). Boş veya hatalı ASR sessizce başarı sayılmaz.
+   - Gerçek `Paint.measureText` piksel genişliğiyle satır kırma (erken karakter kırması yok), varsayılan en fazla 2 satır, her satırda bağımsız yatay ortalama (`x = (canvasW - lineWidth) / 2`) ve çakışmasız zaman damgası (`enforceNonOverlapping`).
+   - 14 hazır stil, 6 yazı tipi, renk/vurgu/kenarlık/gölge/kutu saydamlığı/satır aralığı/ince konum/karaoke pop/çift dil çeviri, SRT içe/dışa aktarma ve birebir WYSIWYG önizleme.
+5. **Akıllı Kadraj V2 (8 Mod):** ML Kit yüz + dudak konturuyla (`CONTOUR_MODE_ALL`) aktif konuşmacı algılama; sahneye göre otomatik **Konuşmacı Takibi**, **Bölünmüş Ekran** (üst-alt çift konuşmacı), **Oyun + Yüz Kamerası**, **Ana Nesne/Hareket**, **Tam Görüntü**, **Bulanık Arka Plan** ve **Manuel (X/Y/Zoom)**.
+6. **Görüntü & Ses Kalitesi:** 1080×1920 9:16 H.264/AAC MP4 (24/30/45/60 FPS zorunlu; opsiyonel 2K/4K ve 90/120 FPS canlı donanım denetimli), 4 kalite profili (`Kaynak Kaliteyi Koru`, `Dengeli`, `Yüksek`, `Maksimum`), yumuşak PCM tepe sınırlayıcı (ses patlamalarını azaltır) ve dışa aktarım sonrası siyah/bozuk kare sağlık kontrolü.
+7. **Sıfır Ek Maliyet / Ücretsiz Mod AI Yönetişimi:**
+   - Varsayılan **Ücretsiz Mod AÇIK**: OpenAI, Claude, DeepSeek ve Moonshot gibi ücretli API'ler açık izin olmadan çağrılmaz.
+   - OpenRouter canlı kataloğu yalnızca `pricing.prompt == 0 && pricing.completion == 0` / `:free` / `openrouter/free` modelleriyle filtrelenir.
+   - Ayrı 4 aşamalı gerçek bağlantı testi (**1. Anahtar · 2. Canlı Katalog · 3. Gerçek Sohbet · 4. Gerçek WAV ASR**); HTTP 402/429/400/401/404 asla yeşil gösterilmez.
+   - Canlı AI kullanım ve maliyet denetim kaydı + manuel tüketici abonelik köprüsü (**Google AI Pro, ChatGPT Plus, Claude Pro, Google Flow**).
+8. **Harici Video Editörleri, SEO Yayın Paketi, Kapak JPG & Sosyal Paylaşım Merkezi:**
+   - **CapCut** ve **Alight Motion** için `MediaStore` + `PackageManager.queryIntentActivities` + `ClipData` + `grantUriPermission` kontrollü aktarım; doğrudan Intent desteklemeyen sürümlerde videoyu `Movies/RAVNEX Clip` klasörüne kaydedip dürüst yönlendirme verir.
+   - Otomatik **SEO Yayın Paketi** (platform başlığı + 3 alternatif, açıklama, hashtagler, YouTube etiketleri, kanca ve açıkça `tahmini` etiketli tutma analizi) + düzenlenebilir en net **9:16 Kapak JPG** (`CoverFrameExtractor`).
+   - **YouTube Shorts, TikTok, Instagram Reels, Facebook Reels, X** için 2026 resmi API şartlarının şeffaf açıklaması, tek dokunuş **Paylaşım Paketi** ve onaylı opsiyonel **YouTube Data API v3** yükleme.
 
-## Android APK Kurulumu (POCO X8 Pro / Android 8–16)
+## Kurulum (POCO X8 Pro / Android 8–16)
 
-1. GitHub Releases veya GitHub Actions → **Build RAVNEX Clip APK** (`develop` dalı) son yeşil çalıştırmadan **`RAVNEX-Clip-release-APK`** (`app-release.apk`) dosyasını indirin.
-2. Android cihazınızda bilinmeyen kaynaklardan APK kurulumuna izin verip kurun (imzalıdır).
-3. İsteğe bağlı: **Hesaplar** sekmesine girip hazır **Gemini**, **Groq** ve **NVIDIA** API anahtarlarınızı girin ve **"Gerçek Bağlantı Testi"** ile doğrulayın; dilerseniz **OpenRouter** ile tek tıkla hesap girişi yapın.
+1. GitHub Actions → **Build RAVNEX Clip APK** (`feature/ravnex-clip-v2` dalı) son yeşil çalıştırmasından **`RAVNEX-Clip-V2-release-APK`** (`app-release.apk`) dosyasını indirin (90 gün saklanır).
+2. Bilinmeyen kaynak kurulum izniyle APK'yı yükleyin.
+3. İsteğe bağlı olarak **Hesaplar** sekmesinden ücretsiz **Gemini**, **Groq**, **NVIDIA** anahtarlarınızı veya **OpenRouter OAuth** girişinizi ekleyin ve **"4 Aşamalı Test"** ile doğrulayın.
 
-## Doğrulama
+## Doğrulama ve Dürüst Sınırlamalar
 
-- `.github/workflows/build-apk.yml`: 10/10 JVM birim testi (anti-404 canlı katalog, HTTP 404/429/401 failover, Claude/Groq Whisper, bağımsız satır ortalama matematiği, akıllı kadraj ve çoklu klip seçimi) + imzalı Debug & Release APK derlemesi ve `apksigner` doğrulaması.
-- `.github/workflows/android-local-video.yml`: KVM x86_64 Android emülatöründe gerçek 40 sn hareketli yüzlü H.264/AAC video ile 3 bağımsız 1080×1920 klip, 24/30/45/60 FPS `ffprobe` doğrulaması, piksel düzeyinde bağımsız Türkçe altyazı ortalama testi ve dinamik sol→sağ yüz takibi testi.
-- `.github/workflows/android-emulator-smoke.yml`: Android emülatörde kurulum, açılış, sıfır çökme ve ekran görüntüsü doğrulaması.
-- Ayrıntılı test kanıtları ve dürüst kısıtlamalar: `verification/TEST_REPORT.md`.
+Tüm gerçek Android emülatör MP4, `ffprobe`, ekran görüntüsü, birim testi ve PASS/FAIL/BLOCKED kanıtları [`verification/TEST_REPORT.md`](verification/TEST_REPORT.md) dosyasında belgelenmiştir.
