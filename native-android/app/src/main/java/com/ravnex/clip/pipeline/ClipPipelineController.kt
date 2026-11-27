@@ -988,7 +988,11 @@ object ClipPipelineController {
     private fun buildShortSourceWarning(meta: VideoMetadata?, cfg: ExportConfig): String? {
         if (meta == null) return null
         val durSec = meta.durationMs / 1000.0
-        val looksLikePreviousOutput = meta.displayName.contains("ravnex", ignoreCase = true) && durSec <= 65.0
+        val looksLikePreviousOutput = (
+            meta.displayName.contains("ravnex_clip", ignoreCase = true) ||
+                meta.displayName.contains("ravnex_edit", ignoreCase = true) ||
+                (meta.displayHeight > meta.displayWidth && durSec <= 62.0)
+            ) && durSec <= 65.0
         return when {
             looksLikePreviousOutput ->
                 "Dikkat: '${meta.displayName}' (${"%.1f".format(durSec)} sn) daha önce üretilmiş bir çıktı klibine benziyor! Yanlışlıkla kısa çıktı videosunu kaynak seçmiş olabilirsiniz."

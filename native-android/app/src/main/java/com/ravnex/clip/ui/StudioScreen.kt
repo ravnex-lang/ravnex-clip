@@ -122,15 +122,16 @@ fun StudioScreen(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("RAVNEX", color = RavnexColors.TextPrimary, fontSize = 26.sp, fontWeight = FontWeight.Black)
-                    Text("CLIP", color = RavnexColors.Accent, fontSize = 26.sp, fontWeight = FontWeight.Black)
-                    Text("V2", color = RavnexColors.Purple, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Text("RAVNEX", color = RavnexColors.TextPrimary, fontSize = 22.sp, fontWeight = FontWeight.Black, maxLines = 1, softWrap = false)
+                    Text("CLIP", color = RavnexColors.Accent, fontSize = 22.sp, fontWeight = FontWeight.Black, maxLines = 1, softWrap = false)
+                    Text("V2", color = RavnexColors.Purple, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, softWrap = false)
                 }
                 Text(
-                    "Reklamsız · Filigransız · Sıfır Ek Maliyet Korumalı",
+                    "Reklamsız · Filigransız · Sıfır Ek Maliyet",
                     color = RavnexColors.TextSecondary,
-                    fontSize = 12.sp
+                    fontSize = 11.sp,
+                    maxLines = 1
                 )
             }
             Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -175,23 +176,27 @@ fun StudioScreen(
             val proSelected = cfg.autoProMode
             Button(
                 onClick = { ClipPipelineController.updateConfig { it.copy(autoProMode = true) } },
-                modifier = Modifier.weight(1f).height(44.dp),
+                modifier = Modifier.weight(1f).height(46.dp),
                 shape = RoundedCornerShape(12.dp),
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 8.dp),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = if (proSelected) RavnexColors.Accent else RavnexColors.SurfaceElevated
                 )
             ) {
                 Text(
-                    "Otomatik Pro Modu",
+                    "Otomatik Pro",
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    softWrap = false,
                     color = if (proSelected) Color.White else RavnexColors.TextSecondary
                 )
             }
             Button(
                 onClick = { ClipPipelineController.updateConfig { it.copy(autoProMode = false) } },
-                modifier = Modifier.weight(1f).height(44.dp),
+                modifier = Modifier.weight(1f).height(46.dp),
                 shape = RoundedCornerShape(12.dp),
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 8.dp),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = if (!proSelected) RavnexColors.Purple else RavnexColors.SurfaceElevated
                 )
@@ -200,6 +205,8 @@ fun StudioScreen(
                     "Gelişmiş Ayarlar",
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    softWrap = false,
                     color = if (!proSelected) Color.White else RavnexColors.TextSecondary
                 )
             }

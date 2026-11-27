@@ -150,7 +150,7 @@ object HighlightSelectionMath {
                 val snappedEnd = snapToNearestBoundary(rawEnd, boundaries, 2_400L)
                     .coerceIn(snappedStart + hardMinMs, (snappedStart + hardMaxMs).coerceAtMost(safeDur))
 
-                if (!overlapsAny(snappedStart, snappedEnd, excludedRanges, 0.45f)) {
+                if (!overlapsAny(snappedStart, snappedEnd, excludedRanges, 0.25f)) {
                     val energy = averageEnergy(rmsEnvelope, windowMs, snappedStart, snappedEnd)
                     val variance = energyVariance(rmsEnvelope, windowMs, snappedStart, snappedEnd)
                     val hookEnergy = averageEnergy(rmsEnvelope, windowMs, snappedStart, (snappedStart + 3_000L).coerceAtMost(snappedEnd))
@@ -188,7 +188,7 @@ object HighlightSelectionMath {
             if (chosen.size >= finalCount) break
             val overlapsChosen = chosen.any { existing ->
                 val ov = minOf(existing.endMs, cand.endMs) - maxOf(existing.startMs, cand.startMs)
-                ov > 1_500L
+                ov > 250L
             }
             if (!overlapsChosen) chosen += cand
         }
@@ -199,8 +199,8 @@ object HighlightSelectionMath {
             var probe = 0L
             while (chosen.size < finalCount && probe + hardMinMs <= safeDur) {
                 val e = (probe + defaultLen).coerceAtMost(safeDur)
-                val collidesChosen = chosen.any { minOf(it.endMs, e) - maxOf(it.startMs, probe) > 1_000L }
-                val collidesExcluded = overlapsAny(probe, e, excludedRanges, 0.45f)
+                val collidesChosen = chosen.any { minOf(it.endMs, e) - maxOf(it.startMs, probe) > 250L }
+                val collidesExcluded = overlapsAny(probe, e, excludedRanges, 0.25f)
                 if (!collidesChosen && !collidesExcluded && (e - probe) >= hardMinMs) {
                     chosen += RawHighlightSegment(
                         title = "",
@@ -212,7 +212,7 @@ object HighlightSelectionMath {
                     )
                     probe = e + 500L
                 } else {
-                    probe += 2_000L
+                    probe += 1_500L
                 }
             }
         }
