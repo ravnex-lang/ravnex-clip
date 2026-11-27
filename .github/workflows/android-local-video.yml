@@ -23,6 +23,11 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.13'
+      - name: Free Runner Disk Space for Android Emulator AVD & E2E MP4s
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/local/lib/android/sdk/ndk /usr/share/swift || true
+          sudo apt-get clean || true
+          df -h /
       - name: KVM permission
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -32,6 +37,7 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq ffmpeg espeak-ng python3-pil
+          sudo apt-get clean || true
 
           # Generate real spoken Turkish human-cadence voice bursts via espeak-ng -v tr (4 distinct speech bursts + natural pauses)
           espeak-ng -v tr -s 145 -w /tmp/tr_b1.wav "Merhaba arkadaslar! Bugun uzun videolardan coklu formatta kisa klipler uretmenin en hizli ve kaliteli yolunu inceliyoruz. Ilk uc saniyede izleyiciyi yakalamak cok onemlidir."
@@ -148,6 +154,7 @@ jobs:
           # 7) 17s Short Source Fixture
           ffmpeg -hide_banner -loglevel error -y \
             -i /tmp/ravnex-fixture.mp4 -t 17 -c copy /tmp/ravnex-short-17s.mp4
+          rm -f /tmp/tr_b*.wav /tmp/tr_55s.wav
 
           for f in ravnex-fixture.mp4 ravnex-podcast-2speaker.mp4 ravnex-group-3person.mp4 ravnex-gaming-hud.mp4 ravnex-portrait-9x16.mp4 ravnex-tutorial-screen.mp4 ravnex-short-17s.mp4; do
             echo "--- Fixture: $f ---"
@@ -167,6 +174,7 @@ jobs:
           cp app/build/outputs/apk/debug/app-debug.apk /tmp/app-debug-v41.apk
           # Restore v40 as main app-debug.apk for E2E suite
           cp /tmp/app-debug-v40.apk app/build/outputs/apk/debug/app-debug.apk
+          df -h /
       - name: Run Full V4 Multi-Format Emulator E2E Suite (8 Aspect Ratios, 360p-1080p, 24-60 FPS, 26 Presets, Multi-Format Single-Job Batch, PSNR/SSIM & v40->v41 Upgrade)
         uses: reactivecircus/android-emulator-runner@v2
         with:
@@ -174,6 +182,7 @@ jobs:
           arch: x86_64
           target: google_apis
           ram-size: 4096M
+          disk-size: 4000M
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
           script: bash .github/scripts/offline_mp4_test.sh
