@@ -213,6 +213,15 @@ object CropTrackMath {
         for (faces in frameFaces) {
             if (faces.isEmpty()) continue
             anyFaceFrames++
+            val hasCornerWebcam = faces.any { f ->
+                val inHorizontalCorner = f.normX <= 0.28f || f.normX >= 0.72f
+                val inVerticalCorner = f.normY <= 0.36f || f.normY >= 0.64f
+                val isSmallWebcam = f.normW in 0.04f..0.26f && f.normH <= 0.40f
+                inHorizontalCorner && inVerticalCorner && isSmallWebcam
+            }
+            if (hasCornerWebcam && (faces.size == 1 || contentType == VideoContentType.GAMING)) {
+                cornerFacecamFrames++
+            }
             if (faces.size >= 3) {
                 val prominent = faces.count { it.normW >= 0.045f && it.normH >= 0.055f }
                 if (prominent >= 3) groupThreePlusFrames++
@@ -227,14 +236,6 @@ object CropTrackMath {
                     dualSpeakerFrames++
                 } else if (sep < 0.22f && sizeRatio >= 0.50f) {
                     closeDuoUncropSafeFrames++
-                }
-            } else if (faces.size == 1) {
-                val f = faces[0]
-                val inHorizontalCorner = f.normX <= 0.28f || f.normX >= 0.72f
-                val inVerticalCorner = f.normY <= 0.36f || f.normY >= 0.64f
-                val isSmallWebcam = f.normW in 0.04f..0.25f && f.normH <= 0.38f
-                if (inHorizontalCorner && inVerticalCorner && isSmallWebcam) {
-                    cornerFacecamFrames++
                 }
             }
         }
@@ -579,7 +580,8 @@ class SmartCropEngine {
     }
 
     // Anonymous trackingId + lip contours + classification (100% bundled offline, zero APK bloat!)
-    private val faceDetector = FaceDetection.getClient(
+    // Created fresh per clip plan so ML Kit enableTracking() state NEVER leaks across unrelated clips/videos!
+    private fun createFaceDetector() = FaceDetection.getClient(
         FaceDetectorOptions.Builder()
             .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_FAST)
             .setContourMode(FaceDetectorOptions.CONTOUR_MODE_ALL)
@@ -654,6 +656,7 @@ class SmartCropEngine {
 
         val observations = ArrayList<FrameObs>(totalSamples)
         val retriever = MediaMetadataRetriever()
+        val clipFaceDetector = if (mode != CropMode.OBJECT_TRACK) createFaceDetector() else null
         var prevLuma: ByteArray? = null
         var motionFrames = 0
         var srcDisplayW = 1280
@@ -698,7 +701,7 @@ class SmartCropEngine {
                 val absUs = absMs * 1000L
                 val rmsAtFrame = sampleAudioRms(audioRmsEnvelope, audioWindowMs, absMs)
 
-                val bmp = extractScaledFrame(retriever, absUs, 320)
+                val bmp = extractScaledFrame(retriever, absUs, 420)
                 if (bmp == null) {
                     observations += FrameObs(relMs, emptyList(), null, null, false, rmsAtFrame)
                     onProgress((i + 1f) / totalSamples * 0.9f)
@@ -710,8 +713,7 @@ class SmartCropEngine {
                     val sceneDiff = prevLuma?.let { meanAbsDiff(it, curLuma) } ?: 0f
                     val isSceneCut = prevLuma != null && sceneDiff > SCENE_CUT_THRESHOLD
 
-                    val needsFaces = mode != CropMode.OBJECT_TRACK
-                    val faces = if (needsFaces) detectAllFaces(bmp) else emptyList()
+                    val faces = if (clipFaceDetector != null) detectAllFaces(clipFaceDetector, bmp) else emptyList()
 
                     val motionPos = if (prevLuma != null && !isSceneCut) {
                         computeMotionCentroid(prevLuma, curLuma, 48, 27)
@@ -738,6 +740,7 @@ class SmartCropEngine {
                 metrics = CropQualityMetrics(analysisTimeMs = System.currentTimeMillis() - startedMs)
             )
         } finally {
+            runCatching { clipFaceDetector?.close() }
             runCatching { retriever.release() }
         }
 
@@ -1002,9 +1005,12 @@ class SmartCropEngine {
         }
     }
 
-    private suspend fun detectAllFaces(bmp: Bitmap): List<DetectedFaceSample> {
+    private suspend fun detectAllFaces(
+        detector: com.google.mlkit.vision.face.FaceDetector,
+        bmp: Bitmap
+    ): List<DetectedFaceSample> {
         return try {
-            val faces = faceDetector.process(InputImage.fromBitmap(bmp, 0)).await()
+            val faces = detector.process(InputImage.fromBitmap(bmp, 0)).await()
             if (faces.isEmpty()) return emptyList()
             val w = bmp.width.toFloat().coerceAtLeast(1f)
             val h = bmp.height.toFloat().coerceAtLeast(1f)
@@ -1113,6 +1119,6 @@ class SmartCropEngine {
     }
 
     fun close() {
-        runCatching { faceDetector.close() }
+        // Per-clip FaceDetector instances are closed in analyzeCropPlan's finally block.
     }
 }
