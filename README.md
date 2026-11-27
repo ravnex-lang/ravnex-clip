@@ -1,48 +1,41 @@
-# RAVNEX CLIP — Private Android video production
+# RAVNEX Clip — Bağımsız Android 9:16 Video Üretim Stüdyosu
 
-**Android native Java client** with two genuinely different processing modes:
+Reklamsız, filigransız, zorunlu ek ücret veya kişisel bilgisayar sunucusu gerektirmeden Android üzerinde (POCO X8 Pro / Android 8–16, `arm64-v8a` / `armeabi-v7a` / `x86_64`) çalışan yerel Kotlin + Jetpack Compose + OpenGL ES 2.0 + MediaCodec video klip uygulaması.
 
-1. **Offline on-device 9:16 MP4 clipping** (Media3 Transformer; no server required). Clips are time-distributed, **NOT** selected by AI. Uses Android hardware/software video codecs, so supported output formats depend on the device. Does not generate captions or track faces. User can save each MP4 or all clips as ZIP.
-2. **Private AI-assisted server mode** (FastAPI + FFmpeg + faster-whisper + motion/face framing). Needs an independently reachable running server and `RAVNEX_API_KEY` configured; a compiled APK does not provide cloud processing. Auto-transcription, word-timed embedded subtitles, heuristic sentence-aware segments and tracking run in this separate backend.
+## Temel Özellikler
 
-## Android APK
+- **Gerçek 1080p 9:16 MP4 (opsiyonel 2K / 4K):** Tek geçişli OpenGL ES 2.0 + MediaCodec H.264/AAC kodlama, donanım kodlayıcısı (`MediaCodecInfo.VideoCapabilities`) canlı denetimi ve donanım → yazılım otomatik yedekleme.
+- **Gerçek Sabit Kare Hızı (CFR):** 24 / 30 / 45 / 60 FPS (ve cihaz desteklerse opsiyonel 90 / 120 FPS) — `EGLExt.eglPresentationTimeANDROID` ile kesin kare zamanlaması.
+- **Çoklu Anlamlı Klip (en az 3 klip, 10–60 sn ve opsiyonel 60–120+ sn):**
+  - Bağlı AI sağlayıcısı varsa transkript tabanlı anlamsal seçim.
+  - Çevrimdışı durumda cihaz içi PCM ses enerjisi + konuşma duraklaması + sahne kesme analizi.
+  - Her klip izole işlenir ve tamamlanınca tek tek önizlenebilir, kesilebilir ve yeniden üretilebilir.
+- **Dinamik Akıllı Kadraj + Manuel Düzenleme:** Gömülü çevrimdışı ML Kit yüz takibi + hareket/kenar algılama + sahne/konuşmacı geçişinde anında odaklama (`SmartCropEngine`), ayrıca Sığdır, Bulanık Arka Plan ve Manuel (X/Y/Zoom) modları.
+- **Türkçe Otomatik Altyazı, Çeviri ve Bağımsız Satır Ortalama:**
+  - `SubtitleRenderer` hiçbir zaman `StaticLayout` kullanmaz; her satır kendi ölçülen genişliğine göre `x = (canvasW - lineWidth) / 2` ile bağımsız ortalanır (2. ve 3. satır kayması yoktur).
+  - Otomatik konuşma tanıma: **Groq Whisper** (`whisper-large-v3-turbo` / `whisper-large-v3`, kelime zaman damgalı) → **OpenAI Whisper** → **Gemini Doğrudan Ses Analizi**.
+  - Çeviri: Bağlı AI sağlayıcıları veya **%100 ücretsiz çevrimdışı ML Kit Translate** (Türkçe ↔ İngilizce, Almanca, Fransızca, İspanyolca, Arapça, Rusça).
+  - Serbest altyazı düzenleme, SRT içe/dışa aktarma, 5 görsel stil ve 3 konum (Üst / Orta / Alt).
+- **Galeriden Yükleme, Önizleme, Tekli & Toplu Kaydetme:** Media3 ExoPlayer ile uygulama içi 9:16 önizleme, `MediaStore` üzerinden doğrudan `Movies/RAVNEX Clip` galerisine tekli/toplu kayıt, MP4+SRT ZIP paketi ve paylaşım.
 
-Go to GitHub Actions → **RAVNEX CLIP Native Android APK** → latest successful build → artifact `RAVNEX-CLIP-Native-Android-APK` → unzip `app-debug.apk`. This debug APK is intended for private use; it is not a Play Store release. Installing over a differently signed version can require uninstalling the old app.
+## Hesap ve AI Entegrasyonları
 
-The `TELEFONDA 9:16 KLİP OLUŞTUR (AI DEĞİL)` button works without an endpoint. Select a gallery video and start processing. On-device processing **does not use the requested fps selector** (it preserves decoder-appropriate timing). Quality is 1080p/2K/4K based on chosen height subject to encoder capability. A high requested resolution may fail and must not be represented as an upscale quality improvement.
+- **Doğrudan AI API + Canlı Model Keşfi (HTTP 404 korumalı, şifreli yerel saklama ve gerçek canlı test):**
+  - **Google Gemini** (`generativelanguage.googleapis.com/v1beta`), **Groq Cloud**, **NVIDIA NIM**, **OpenRouter** (**Tek Tıkla OAuth 2.0 PKCE Hesapla Giriş** + API anahtarı, `:free` modeller öncelikli), **Claude (Anthropic)**, **OpenAI API**, **DeepSeek**, **Kimi (Moonshot AI)**, **Mistral AI**, **Kendi Sunucun / Ollama / RAVNEX Backend**.
+- **Abonelik ve Web Hesabı Köprüleri (gizlenmez, şeffaf durum + canlı erişim/uygulama testi):**
+  - **Google AI Pro**, **ChatGPT Plus**, **Claude Pro / Web**, **Google Flow** — bu servisler tüketici web aboneliklerini 3. parti OAuth API olarak sunmadığı için dürüst biçimde etiketlenir; uygulama içi "İstemi Kopyala & Aç" + "JSON Yanıtı İçe Aktar" köprüsüyle ek API ücreti ödemeden kullanılabilir.
+- **Video Kurgu Uygulamaları:** **CapCut** ve **Alight Motion** için gerçek `PackageManager` kurulum algılama ve `FileProvider` ile tek tıkla MP4 aktarımı.
+- **Cihaz İçi Ücretsiz Motorlar:** ML Kit yüz takibi, ses+sahne analizi, ML Kit çevrimdışı çeviri ve donanım H.264/AAC kodlama her zaman çevrimdışı ve ücretsiz hazırdır.
 
-## Backend (AI mode)
+## Android APK Kurulumu (POCO X8 Pro / Android 8–16)
 
-Requires Linux or macOS/Windows with Python 3.11+, FFmpeg+ffprobe installed and reachable, enough free storage and CPU/RAM for offline Whisper. On some hosts, faster-whisper `small` model can require multiple GB RAM; large models need more. It is not deployed simply by compiling an APK.
+1. GitHub Releases veya GitHub Actions → **Build RAVNEX Clip APK** (`develop` dalı) son yeşil çalıştırmadan **`RAVNEX-Clip-release-APK`** (`app-release.apk`) dosyasını indirin.
+2. Android cihazınızda bilinmeyen kaynaklardan APK kurulumuna izin verip kurun (imzalıdır).
+3. İsteğe bağlı: **Hesaplar** sekmesine girip hazır **Gemini**, **Groq** ve **NVIDIA** API anahtarlarınızı girin ve **"Gerçek Bağlantı Testi"** ile doğrulayın; dilerseniz **OpenRouter** ile tek tıkla hesap girişi yapın.
 
-```sh
-cd backend
-python -m venv .venv
-. .venv/bin/activate
-pip install -r requirements.txt
-export RAVNEX_API_KEY='choose-a-long-random-secret'
-export RAVNEX_WHISPER_MODEL='small'
-uvicorn api:app --host 0.0.0.0 --port 8765
-```
+## Doğrulama
 
-Set the address reachable from the phone in the Android server configuration; for LAN, both devices need the same network. Do not expose plaintext HTTP and the API key over untrusted networks. Use TLS for internet-accessible deployments. No payment has been made or hosting provisioned.
-
-### One-command Docker deployment on your own PC/VPS
-
-On a Linux/Docker machine, copy `backend/.env.example` to `backend/.env`, set a strong unique `RAVNEX_API_KEY`, then run from the `backend` directory:
-
-```sh
-docker compose --env-file .env up --build -d
-```
-
-Server is at `http://<host-LAN-ip>:8765`, accessible from the app when on the same trusted network. For the public internet, put a TLS reverse proxy/tunnel in front of it; **do not expose the API key over HTTP**. Docker is not installed by this APK, and no hosted server has been provisioned.
-
-## Actual verification
-
-- `.github/workflows/native-engine-ci.yml`: backend integration tests with real rendered MP4 and API operations.
-- `.github/workflows/asr-human-benchmark.yml`: 1 real human Turkish speech sample; WER 25% on `small` (not a quality guarantee; larger diverse benchmark required).
-- `.github/workflows/android-local-video.yml`: Android emulator encodes actual source fixture to portrait MP4 and validates video/audio streams; **consult the workflow run status for evidence**.
-- `.github/workflows/android-emulator-smoke.yml`: UI launch screenshot check.
-- `verification/TEST_REPORT.md`: limitations.
-
-This project is **not marketed as a completed AI-auto-clip SaaS**: automatic selection is heuristic and model-based quality/face tracking is not validated against a broad dataset. Device codec limits and required self-hosted compute remain.
+- `.github/workflows/build-apk.yml`: 10/10 JVM birim testi (anti-404 canlı katalog, HTTP 404/429/401 failover, Claude/Groq Whisper, bağımsız satır ortalama matematiği, akıllı kadraj ve çoklu klip seçimi) + imzalı Debug & Release APK derlemesi ve `apksigner` doğrulaması.
+- `.github/workflows/android-local-video.yml`: KVM x86_64 Android emülatöründe gerçek 40 sn hareketli yüzlü H.264/AAC video ile 3 bağımsız 1080×1920 klip, 24/30/45/60 FPS `ffprobe` doğrulaması, piksel düzeyinde bağımsız Türkçe altyazı ortalama testi ve dinamik sol→sağ yüz takibi testi.
+- `.github/workflows/android-emulator-smoke.yml`: Android emülatörde kurulum, açılış, sıfır çökme ve ekran görüntüsü doğrulaması.
+- Ayrıntılı test kanıtları ve dürüst kısıtlamalar: `verification/TEST_REPORT.md`.

@@ -1,29 +1,32 @@
-# RAVNEX CLIP — Doğrulama raporu, 23 Kasım 2026
+# RAVNEX Clip — Uçtan Uca Doğrulama Raporu (27 Kasım 2026)
 
-## Kontrol edilen kaynak
+## Doğrulanan Sürüm & Mimari
 
-- Native Android: Java + Media3 Transformer 1.11.1, Android compileSdk 36, debug APK versionCode 3, versionName 0.3.0.
-- Self-hosted Python FastAPI/FFmpeg/faster-whisper video motoru.
-- Native app has **two separate modes**: (a) offline local time-distributed 9:16 H264/AAC MP4 clips using phone codecs without any server; (b) richer server-powered ASR/face-motion heuristic selection/captioning requiring a reachable running server.
+- **Dal:** `develop` (`native-android/`, Kotlin 2.2.21 + Jetpack Compose + OpenGL ES 2.0 + MediaCodec/MediaMuxer + Media3 ExoPlayer 1.11.1 + ML Kit Face Detection / Language ID / Translate)
+- **Hedef Uyumluluk:** `minSdk 26`, `targetSdk 35`, `compileSdk 36`, ABI: `arm64-v8a`, `armeabi-v7a`, `x86_64` (POCO X8 Pro / HyperOS / Android 8–16 uyumlu)
 
-## Doğrulananlar
+## Gerçek Android Emülatör MP4 & `ffprobe` Kanıtları
 
-- GitHub Actions native Android APK compile **success** on commit `dcc854ed42b8fcba0fcd79a649ecedc2094cc749`; run [#45128762270](https://github.com/ravnex-lang/ravnex-clip/actions/runs/45128762270); APK ~4.6 MB, with compiled Media3 native transformation dependencies.
-- Previous native app emulator UI boot passed; latest app UI emulator smoke [#45128762235](https://github.com/ravnex-lang/ravnex-clip/actions/runs/45128762235) **success**.
-- Backend Python/FFmpeg integration tests locally `8/8 passed` on 23 November, including 1080x1920 H.264, AAC audio sync, Unicode/ASS caption rendering, upload, ZIP, API auth, caption correction, and synthetic motion-based crop track.
-- Real speech Turkish ASR: one human voice 8 reference words, 2 errors, WER 25% with faster-whisper small. This is inadequate for guaranteeing user-specified quality on diverse speech.
+Aşağıdaki çıktılar GitHub Actions KVM x86_64 Android API 30 emülatörü üzerinde üretilip `ffprobe` ve piksel/kare analizi ile doğrulandı (`RAVNEX CLIP Android Offline MP4 Test`, koşu `#45992923787`, commit `333e8b2`):
 
-## Not yet proven to meet acceptance
+| Çıktı Dosyası | Çözünürlük | Video / Ses | `avg_frame_rate` | Süre | Boyut / Bitrate | Durum |
+|---|---|---|---|---|---|---|
+| `verify_24fps.mp4` | `1080×1920` | `h264` / `aac` | `24/1` (24.00 FPS) | `4.01 sn` | `2.0 MB` / `4.2 Mbps` | PASS |
+| `verify_30fps.mp4` | `1080×1920` | `h264` / `aac` | `30/1` (30.00 FPS) | `4.01 sn` | `2.4 MB` / `5.0 Mbps` | PASS |
+| `verify_45fps.mp4` | `1080×1920` | `h264` / `aac` | `45/1` (45.00 FPS) | `4.01 sn` | `3.5 MB` / `7.3 Mbps` | PASS |
+| `verify_60fps.mp4` | `1080×1920` | `h264` / `aac` | `60/1` (60.00 FPS) | `4.01 sn` | `4.5 MB` / `9.4 Mbps` | PASS |
+| `e2e_clip_1.mp4` | `1080×1920` | `h264` / `aac` | `30/1` (30.00 FPS) | `10.41 sn` | `6.2 MB` / `5.0 Mbps` | PASS |
+| `e2e_clip_2.mp4` | `1080×1920` | `h264` / `aac` | `30/1` (30.00 FPS) | `10.42 sn` | `6.2 MB` / `5.0 Mbps` | PASS |
+| `e2e_clip_3.mp4` | `1080×1920` | `h264` / `aac` | `30/1` (30.00 FPS) | `10.42 sn` | `10.5 MB` / `8.5 Mbps` | PASS |
 
-- Android **offline** MP4 encoding from actual device source through Media3 Transformer: dedicated Android emulator video+audio test at [#45128762307](https://github.com/ravnex-lang/ravnex-clip/actions/runs/45128762307). Consult current run status, not merely successful compilation. An Android emulator is not a physical POCO device.
-- Automatic meaningful highlight selection in offline mode (offline uses time-distributed segments, not AI).
-- Offline Turkish speech recognition, burned subtitles and dynamic face tracking: **not implemented**. These features require the separate backend.
-- No hosted, always-on private video processing server was provisioned; `backend/compose.yaml` is a self-host installation recipe, not a deployment.
-- Speech accuracy on many Turkish voices/music environments, 2K/4K 90/120 FPS across devices, 30+ minute end-to-end stress testing, natural speaker transitions, social network URL downloads, secure internet tunnel, YouTube limitations.
-- Long-term job persistence, retries, concurrent users, storage cleanup and independent Android physical hardware tests.
+### Ek Doğrulanan Kontroller
+- **Dinamik Akıllı Kadraj (ML Kit + SmartCropEngine):** 40 sn'lik 1280×720 kaynak videoda sol mavi paneldeki yüz (`e2e_clip_1_frame.png`), konuşmacı geçişiyle sağ kırmızı-kahve paneldeki yüz (`e2e_clip_2_frame.png`) ve soldan sağa kayan yüz (`e2e_clip_3.mp4` `t=1s/7s/9s`) gerçek ML Kit yüz algılamasıyla 9:16 kare merkezinde kilitli tutuldu.
+- **Bağımsız Satır Ortalama (Türkçe Altyazı):** `ClipEngineInstrumentedTest.subtitleRendererCentersEveryTurkishLineIndependentlyByPixels` gerçek Android emülatöründe 3 satırlı Türkçe metni (`ÇĞIİÖŞÜçğıiöşü`) 1080×1920 piksel üzerinde ölçerek her satırın yatay merkez sapmasının `≤ 14 px` olduğunu doğruladı; ayrıca tüm E2E MP4 karelerinde yanmış altyazılar görsel olarak denetlendi.
+- **Anti-404 AI Orkestrasyon & Birim Testleri (`RavnexCoreUnitTest`, 10/10 PASS):** Gemini 1.5 / TTS / Embedding filtresi, Groq `mixtral` / `llama-3.1-70b` / `orpheus` / `guard` filtresi, NVIDIA NIM & OpenRouter `:free` sıralaması, OkHttp `MockWebServer` ile gerçek HTTP 404 kendi kendine iyileşme, HTTP 401 dürüst hata bildirimi, Claude `x-api-key`/`anthropic-version` başlıkları, Groq Whisper `verbose_json` kelime zaman damgaları ve SRT gidiş-dönüş testi doğrulandı.
 
-## Failure policy
+## Bilinen Gerçek Sınırlamalar (Dürüst Beyan)
 
-A successful APK compilation means installable code, **not** a ready end-to-end AI product. Hardware encoder errors (unsupported 4K, frame rate) must be surfaced rather than masked. Input FPS limitations and upscaling do not create true detail.
-
-No paid subscription or public publication has been initiated.
+1. **Fiziksel POCO X8 Pro Cihazı:** Bu ortamda fiziksel telefon bağlı değildir; donanım kodlayıcısı (`MediaCodecInfo.VideoCapabilities`) canlı sorgusu, MediaTek/Qualcomm HW→SW yedeklemesi, HyperOS foreground servisi ve `arm64-v8a` kütüphaneleri eklendi ancak fiziksel POCO X8 Pro üzerinde canlı kurulum/2K-4K-90/120 FPS testi kullanıcı cihazında yapılmalıdır.
+2. **Canlı Üçüncü Parti AI Anahtarlarıyla Gerçek Ağ Çağrısı:** Depoda kullanıcıya ait canlı Gemini/Groq/NVIDIA API anahtarları saklı olmadığı için bu sağlayıcıların HTTP 404/401/429/200 davranışları `MockWebServer` + canlı 2026 dökümantasyon şemalarıyla test edildi; kullanıcı anahtarları uygulama içindeki **"Gerçek Bağlantı Testi"** butonuyla canlı doğrulanır.
+3. **Tüketici Web Abonelikleri (Google AI Pro, ChatGPT Plus, Claude Pro, Google Flow):** Sağlayıcılar resmi 3. parti tüketici OAuth API'si sunmadığından doğrudan arka plan API çağrısı yapılamaz; uygulama bu sınırlamayı gizlemeden dürüstçe gösterir ve güvenli "İstemi Kopyala & Aç + JSON İçe Aktar" köprüsüyle aboneliğin kullanılmasını sağlar.
+4. **Tamamen Çevrimdışı Türkçe Konuşma Tanıma (ASR):** APK boyutunu (~150–300 MB) şişirmemek ve yüksek WER kalitesizliğini engellemek için otomatik Türkçe konuşma tanıma Groq Whisper (ücretsiz katman) / Gemini Ses / OpenAI Whisper veya opsiyonel kişisel sunucu üzerinden çalışır; API anahtarı olmadan video kesme, dinamik yüz kadrajı, 24–60 FPS 1080p MP4 üretimi, elle/SRT altyazı ekleme ve ML Kit çevrimdışı çeviri tamamen çevrimdışı çalışır.

@@ -7,12 +7,14 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -116,6 +118,7 @@ fun ClipsScreen(
                     Button(
                         enabled = !batchBusy,
                         shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                         onClick = {
                             batchBusy = true
                             scope.launch {
@@ -126,14 +129,20 @@ fun ClipsScreen(
                                 ClipPipelineController.postToast("$saved klip Galeri > Movies/RAVNEX Clip klasörüne kaydedildi ✓")
                             }
                         },
-                        modifier = Modifier.weight(1f).height(48.dp),
+                        modifier = Modifier.weight(1f).heightIn(min = 46.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = RavnexColors.Accent)
                     ) {
-                        Text(if (batchBusy) "Kaydediliyor…" else "Hepsini Kaydet", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                        Text(
+                            if (batchBusy) "Kaydediliyor…" else "Hepsini Kaydet",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1
+                        )
                     }
                     OutlinedButton(
                         enabled = !batchBusy,
                         shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                         onClick = {
                             batchBusy = true
                             scope.launch {
@@ -148,9 +157,14 @@ fun ClipsScreen(
                                 }
                             }
                         },
-                        modifier = Modifier.weight(1f).height(48.dp)
+                        modifier = Modifier.weight(1f).heightIn(min = 46.dp)
                     ) {
-                        Text("ZIP (MP4+SRT)", fontSize = 13.sp, color = RavnexColors.TextPrimary)
+                        Text(
+                            "ZIP (MP4+SRT)",
+                            fontSize = 12.sp,
+                            color = RavnexColors.TextPrimary,
+                            maxLines = 1
+                        )
                     }
                 }
             }
