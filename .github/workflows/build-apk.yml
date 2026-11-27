@@ -2,9 +2,9 @@ name: Build RAVNEX Clip APK
 
 on:
   push:
-    branches: [ develop, main ]
+    branches: [ develop, main, feature/ravnex-clip-v2 ]
   pull_request:
-    branches: [ develop, main ]
+    branches: [ develop, main, feature/ravnex-clip-v2 ]
   workflow_dispatch:
 
 permissions:
@@ -12,7 +12,7 @@ permissions:
 
 jobs:
   build:
-    name: Unit Tests + Debug & Installable Release APK
+    name: V2 Unit Tests + Debug & Signed Release APK
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -34,7 +34,23 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.13'
-      - name: Run JVM Unit Tests (Anti-404 AI, Subtitle Centering, Smart Crop, Multi-Clip)
+      - name: Configure Deterministic Release Keystore (if secret provided)
+        shell: bash
+        env:
+          RAVNEX_KEYSTORE_BASE64: ${{ secrets.RAVNEX_KEYSTORE_BASE64 }}
+          RAVNEX_KEYSTORE_PASSWORD: ${{ secrets.RAVNEX_KEYSTORE_PASSWORD }}
+          RAVNEX_KEY_ALIAS: ${{ secrets.RAVNEX_KEY_ALIAS }}
+          RAVNEX_KEY_PASSWORD: ${{ secrets.RAVNEX_KEY_PASSWORD }}
+        run: |
+          if [ -n "$RAVNEX_KEYSTORE_BASE64" ]; then
+            echo "$RAVNEX_KEYSTORE_BASE64" | base64 -d > /tmp/ravnex-release.keystore
+            echo "RAVNEX_KEYSTORE_PATH=/tmp/ravnex-release.keystore" >> "$GITHUB_ENV"
+            echo "Using persistent RAVNEX release keystore from repository secrets."
+          else
+            echo "Notice: RAVNEX_KEYSTORE_BASE64 secret not set — signing with ephemeral CI debug keystore."
+            echo "Direct in-place upgrade over a differently signed APK requires matching keystore certificate."
+          fi
+      - name: Run V2 JVM Unit Tests (Zero-Cost AI, 4-Stage Probes, Full-Video Selection, Pixel Subtitles, SmartCrop V2, SEO, JobHistory)
         working-directory: native-android
         run: gradle :app:testDebugUnitTest --no-daemon --stacktrace
       - name: Build Debug APK
@@ -42,8 +58,12 @@ jobs:
         run: gradle :app:assembleDebug --no-daemon --stacktrace
       - name: Build Signed Installable Release APK
         working-directory: native-android
+        env:
+          RAVNEX_KEYSTORE_PASSWORD: ${{ secrets.RAVNEX_KEYSTORE_PASSWORD }}
+          RAVNEX_KEY_ALIAS: ${{ secrets.RAVNEX_KEY_ALIAS }}
+          RAVNEX_KEY_PASSWORD: ${{ secrets.RAVNEX_KEY_PASSWORD }}
         run: gradle :app:assembleRelease --no-daemon --stacktrace
-      - name: Verify APK Signing & Sizes
+      - name: Verify APK Signing Certificate & Sizes
         shell: bash
         run: |
           ls -lh native-android/app/build/outputs/apk/debug/*.apk native-android/app/build/outputs/apk/release/*.apk
@@ -51,20 +71,20 @@ jobs:
           "$APKSIGNER" verify --print-certs native-android/app/build/outputs/apk/release/app-release.apk
       - uses: actions/upload-artifact@v4
         with:
-          name: RAVNEX-Clip-release-APK
+          name: RAVNEX-Clip-V2-release-APK
           path: native-android/app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
           retention-days: 90
       - uses: actions/upload-artifact@v4
         with:
-          name: RAVNEX-Clip-debug-APK
+          name: RAVNEX-Clip-V2-debug-APK
           path: native-android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 90
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: RAVNEX-Clip-unit-test-results
+          name: RAVNEX-Clip-V2-unit-test-results
           path: native-android/app/build/test-results/testDebugUnitTest/
           if-no-files-found: warn
           retention-days: 30

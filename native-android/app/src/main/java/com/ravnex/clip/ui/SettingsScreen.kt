@@ -20,6 +20,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ravnex.clip.BuildConfig
+import com.ravnex.clip.ai.ApiKeyStore
 import com.ravnex.clip.model.ResolutionPreset
 import com.ravnex.clip.pipeline.ClipPipelineController
 import com.ravnex.clip.video.DeviceCapabilities
@@ -78,17 +79,45 @@ fun SettingsScreen() {
         }
 
         SectionCard(
-            title = "Depolama ve Geçici Dosyalar",
-            subtitle = "Galeriye kaydedilmiş klipleriniz silinmez; yalnızca uygulama içi önbellek temizlenir."
+            title = "Güncelleme, İmza ve Veri Koruma (V1 -> V2)",
+            subtitle = "Mevcut API anahtarlarınız, ayarlarınız ve üretilen klipleriniz korunur."
+        ) {
+            Text(
+                "• Paket Kimliği: ${context.packageName} (V1 ile birebir korunmuştur)\n" +
+                    "• Sürüm: ${BuildConfig.VERSION_NAME} (versionCode ${BuildConfig.VERSION_CODE})\n" +
+                    "• Şifreli Anahtar Deposu: ${ApiKeyStore.FILE_NAME} (V1 anahtarları otomatik okunur)\n" +
+                    "• Geri Dönüş: V1 başlangıç sürümü depoda stable/v1-2e9e4da dalı ve v1.0.0-baseline-2e9e4da etiketiyle korunmaktadır.\n" +
+                    "• Önemli İmza Notu: Farklı geçici CI anahtarıyla imzalanan APK doğrudan üstüne kurulursa Android imza uyuşmazlığı verir; veri kaybı yaşamamak için önce kliplerinizi Galeriye kaydedin veya GitHub Secrets'a kalıcı RAVNEX_KEYSTORE_BASE64 tanımlayın.",
+                color = RavnexColors.TextSecondary,
+                fontSize = 12.sp
+            )
+        }
+
+        SectionCard(
+            title = "Çevrimdışı Türkçe Konuşma Tanıma (ASR) Durumu",
+            subtitle = "Şeffaf teknik değerlendirme"
+        ) {
+            Text(
+                "Anahtarsız tamamen çevrimdışı Türkçe ASR (örn. Sherpa-ONNX Whisper/Zipformer) için Android APK içine 75–240 MB model + özel yerel AAR kütüphanesi gömülmesi gerekir. " +
+                    "Uygulama boyutunu ve RAM kullanımını şişirmemek için V2 sürümünde otomatik Türkçe ASR ücretsiz Groq Whisper / Gemini Audio / kendi yerel sunucunuz üzerinden çalışır; " +
+                    "çevrimdışı senaryolarda SRT içe aktarımı ve tam manuel altyazı editörü eksiksiz desteklenir.",
+                color = RavnexColors.TextSecondary,
+                fontSize = 12.sp
+            )
+        }
+
+        SectionCard(
+            title = "Depolama ve Geçici Önbellek",
+            subtitle = "Üretilmiş klipleriniz, geçmiş kayıtlarınız ve galeri dosyalarınız SİLİNMEZ; yalnızca geçici dosyalar temizlenir."
         ) {
             OutlinedButton(
                 onClick = {
                     val freed = ClipPipelineController.clearCache(context)
-                    ClipPipelineController.postToast("Önbellek temizlendi (${formatFileSize(freed)} açıldı) ✓")
+                    ClipPipelineController.postToast("Geçici önbellek temizlendi (${formatFileSize(freed)} açıldı) ✓")
                 },
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Text("Geçici Video Önbelleğini Temizle", color = RavnexColors.TextPrimary)
+                Text("Geçici Video & ASR Önbelleğini Temizle", color = RavnexColors.TextPrimary)
             }
         }
 
@@ -96,9 +125,9 @@ fun SettingsScreen() {
             Text("Sürüm: ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})", color = RavnexColors.TextPrimary, fontSize = 13.sp)
             Spacer(Modifier.height(4.dp))
             Text(
-                "• Reklamsız, filigransız, zorunlu ek ücret veya uygulama içi abonelik yoktur.\n" +
-                    "• Tüm video kesme, 9:16 dinamik akıllı kadraj, sabit FPS kodlama ve altyazı yakma doğrudan cihazınızda gerçekleşir.\n" +
-                    "• API anahtarları yalnızca Android KeyStore ile şifrelenerek telefonunuzda saklanır.",
+                "• Reklamsız, filigransız, zorunlu ücretli API veya abonelik yoktur.\n" +
+                    "• Varsayılan Ücretsiz Mod harcama koruması ücretli API çağrılarını açık izniniz olmadan engeller.\n" +
+                    "• Video kesme, 9:16 dinamik/bölünmüş ekran kadraj, CFR FPS kodlama, piksel genişlikli altyazı yakma ve kapak üretimi cihazınızda gerçekleşir.",
                 color = RavnexColors.TextSecondary,
                 fontSize = 12.sp
             )

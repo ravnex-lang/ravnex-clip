@@ -4,7 +4,8 @@ enum class Task {
     TRANSCRIPTION,
     CONTENT_ANALYSIS,
     VISION,
-    TRANSLATION
+    TRANSLATION,
+    SEO
 }
 
 enum class AuthMode(val labelTr: String) {
@@ -13,9 +14,17 @@ enum class AuthMode(val labelTr: String) {
     CUSTOM_ENDPOINT("Özel Sunucu URL + İsteğe Bağlı Anahtar")
 }
 
+enum class CostTier(val labelTr: String, val safeInFreeMode: Boolean) {
+    FREE_TIER("Ücretsiz Katman", true),
+    FREE_FILTERED("Yalnızca :free Modeller", true),
+    SELF_HOSTED("Yerel / Kendi Sunucun ($0)", true),
+    PAID_API("Ücretli API (Onay Gerekir)", false)
+}
+
 /**
- * Direct programmatic AI providers supported with REAL live /models discovery and connection testing.
- * Live /models discovery is ALWAYS preferred over fallback lists to prevent HTTP 404 on retired models.
+ * Direct programmatic AI providers with REAL live /models discovery and 4-stage testing.
+ * Strict Free Mode (enabled by default) NEVER calls PAID_API providers without explicit user opt-in,
+ * and strictly filters OpenRouter to verified free ($0 / :free) models.
  */
 enum class Provider(
     val id: String,
@@ -24,20 +33,24 @@ enum class Provider(
     val baseUrl: String,
     val consoleUrl: String,
     val authMode: AuthMode,
+    val costTier: CostTier,
     val freeTierNoteTr: String,
     val supportsAudioAsr: Boolean,
+    val supportsVision: Boolean,
     val chatFallbacks: List<String>,
     val whisperFallbacks: List<String> = emptyList()
 ) {
     GEMINI(
         id = "gemini",
         displayName = "Google Gemini",
-        subtitleTr = "Google AI Studio · Metin, Görsel, Çeviri & Ses Transkripsiyonu",
+        subtitleTr = "Google AI Studio · Metin, Görsel, Çeviri, SEO & Ses ASR",
         baseUrl = "https://generativelanguage.googleapis.com/v1beta",
         consoleUrl = "https://aistudio.google.com/apikey",
         authMode = AuthMode.API_KEY,
-        freeTierNoteTr = "Ücretsiz katman mevcut · Anahtarınız hazır",
+        costTier = CostTier.FREE_TIER,
+        freeTierNoteTr = "Ücretsiz AI Studio katmanı · Ücretsiz modda aktif",
         supportsAudioAsr = true,
+        supportsVision = true,
         chatFallbacks = listOf(
             "gemini-2.5-flash-lite",
             "gemini-2.5-flash",
@@ -49,12 +62,14 @@ enum class Provider(
     GROQ(
         id = "groq",
         displayName = "Groq Cloud",
-        subtitleTr = "Ultra Hızlı Türkçe Whisper Altyazı + LLM Analiz",
+        subtitleTr = "Ultra Hızlı Türkçe Whisper Altyazı + Ücretsiz LLM",
         baseUrl = "https://api.groq.com/openai/v1",
         consoleUrl = "https://console.groq.com/keys",
         authMode = AuthMode.API_KEY,
-        freeTierNoteTr = "Ücretsiz Whisper + LLM kotası · Anahtarınız hazır",
+        costTier = CostTier.FREE_TIER,
+        freeTierNoteTr = "Ücretsiz Whisper + LLM kotası · Ücretsiz modda aktif",
         supportsAudioAsr = true,
+        supportsVision = false,
         chatFallbacks = listOf(
             "llama-3.3-70b-versatile",
             "openai/gpt-oss-120b",
@@ -66,12 +81,14 @@ enum class Provider(
     NVIDIA(
         id = "nvidia",
         displayName = "NVIDIA NIM",
-        subtitleTr = "NVIDIA Build API · Yüksek Kaliteli Açık Modeller",
+        subtitleTr = "NVIDIA Build API · Ücretsiz Geliştirici Kredisi ile Açık Modeller",
         baseUrl = "https://integrate.api.nvidia.com/v1",
         consoleUrl = "https://build.nvidia.com/settings/api-keys",
         authMode = AuthMode.API_KEY,
-        freeTierNoteTr = "Ücretsiz geliştirici kredisi · Anahtarınız hazır",
+        costTier = CostTier.FREE_TIER,
+        freeTierNoteTr = "Ücretsiz geliştirici katmanı · Ücretsiz modda aktif",
         supportsAudioAsr = false,
+        supportsVision = true,
         chatFallbacks = listOf(
             "meta/llama-3.3-70b-instruct",
             "qwen/qwen2.5-72b-instruct",
@@ -82,105 +99,115 @@ enum class Provider(
     OPENROUTER(
         id = "openrouter",
         displayName = "OpenRouter",
-        subtitleTr = "Tek Tıkla Hesapla Giriş (OAuth PKCE) · Ücretsiz + Çoklu Model",
+        subtitleTr = "Tek Tıkla Hesapla Giriş (OAuth PKCE) · Yalnızca :free / $0 Modeller",
         baseUrl = "https://openrouter.ai/api/v1",
         consoleUrl = "https://openrouter.ai/keys",
         authMode = AuthMode.OAUTH_PKCE_AND_KEY,
-        freeTierNoteTr = "Hesabınızla tek tıkla bağlanın · :free modeller öncelikli",
+        costTier = CostTier.FREE_FILTERED,
+        freeTierNoteTr = "Ücretsiz modda YALNIZCA pricing=0 ve :free modeller çağrılır (kota: 50/gün)",
         supportsAudioAsr = false,
+        supportsVision = true,
         chatFallbacks = listOf(
+            "openrouter/free",
             "meta-llama/llama-3.3-70b-instruct:free",
             "google/gemini-2.0-flash-exp:free",
             "deepseek/deepseek-chat-v3-0324:free"
         )
     ),
-    CLAUDE(
-        id = "claude",
-        displayName = "Claude (Anthropic)",
-        subtitleTr = "Anthropic API · Doğal Türkçe Analiz & Çeviri",
-        baseUrl = "https://api.anthropic.com/v1",
-        consoleUrl = "https://console.anthropic.com/settings/keys",
+    MISTRAL(
+        id = "mistral",
+        displayName = "Mistral AI",
+        subtitleTr = "Mistral Deneysel Katman · HTTP 402 durumunda otomatik atlanır",
+        baseUrl = "https://api.mistral.ai/v1",
+        consoleUrl = "https://console.mistral.ai/api-keys",
         authMode = AuthMode.API_KEY,
-        freeTierNoteTr = "Anthropic Console API anahtarı ile doğrudan bağlantı",
+        costTier = CostTier.FREE_TIER,
+        freeTierNoteTr = "Ücretsiz deneysel katman (bakiye/402 hatasında ücretli çağrı yapılmaz)",
         supportsAudioAsr = false,
-        chatFallbacks = listOf(
-            "claude-sonnet-4-5",
-            "claude-haiku-4-5",
-            "claude-3-7-sonnet-latest",
-            "claude-3-5-haiku-latest"
-        )
+        supportsVision = false,
+        chatFallbacks = listOf("mistral-small-latest", "open-mistral-nemo")
+    ),
+    CUSTOM_SERVER(
+        id = "custom_server",
+        displayName = "Kendi Sunucun / Ollama / LM Studio",
+        subtitleTr = "OpenAI-uyumlu yerel PC/VPS sunucu veya RAVNEX Backend",
+        baseUrl = "",
+        consoleUrl = "",
+        authMode = AuthMode.CUSTOM_ENDPOINT,
+        costTier = CostTier.SELF_HOSTED,
+        freeTierNoteTr = "Sıfır API ücreti · Kendi bilgisayarınız veya sunucunuz",
+        supportsAudioAsr = false,
+        supportsVision = false,
+        chatFallbacks = emptyList()
     ),
     OPENAI(
         id = "openai",
-        displayName = "OpenAI API",
-        subtitleTr = "GPT + Whisper API · Analiz, Çeviri & Transkripsiyon",
+        displayName = "OpenAI API (Ücretli)",
+        subtitleTr = "GPT + Whisper API · Kullanım başına ücret oluşturabilir",
         baseUrl = "https://api.openai.com/v1",
         consoleUrl = "https://platform.openai.com/api-keys",
         authMode = AuthMode.API_KEY,
-        freeTierNoteTr = "OpenAI API hesabı (ChatGPT Plus aboneliğinden ayrıdır)",
+        costTier = CostTier.PAID_API,
+        freeTierNoteTr = "Ücretli API — Varsayılan Ücretsiz Modda kapalıdır; yalnızca izninizle açılır",
         supportsAudioAsr = true,
-        chatFallbacks = listOf("gpt-4o-mini", "gpt-4o", "gpt-4.1-mini"),
+        supportsVision = true,
+        chatFallbacks = listOf("gpt-4o-mini", "gpt-4.1-mini", "gpt-4o"),
         whisperFallbacks = listOf("whisper-1")
+    ),
+    CLAUDE(
+        id = "claude",
+        displayName = "Claude / Anthropic (Ücretli)",
+        subtitleTr = "Anthropic API · Kredi bakiyesi gerektirir",
+        baseUrl = "https://api.anthropic.com/v1",
+        consoleUrl = "https://console.anthropic.com/settings/keys",
+        authMode = AuthMode.API_KEY,
+        costTier = CostTier.PAID_API,
+        freeTierNoteTr = "Ücretli API — Varsayılan Ücretsiz Modda kapalıdır; bakiye yoksa 400 döner",
+        supportsAudioAsr = false,
+        supportsVision = true,
+        chatFallbacks = listOf("claude-sonnet-4-5", "claude-haiku-4-5", "claude-3-7-sonnet-latest")
     ),
     DEEPSEEK(
         id = "deepseek",
-        displayName = "DeepSeek",
-        subtitleTr = "DeepSeek Chat & Reasoner API",
+        displayName = "DeepSeek API (Ücretli)",
+        subtitleTr = "DeepSeek Chat & Reasoner · Bakiye gerektirir (yoksa HTTP 402)",
         baseUrl = "https://api.deepseek.com/v1",
         consoleUrl = "https://platform.deepseek.com/api_keys",
         authMode = AuthMode.API_KEY,
-        freeTierNoteTr = "Düşük maliyetli analiz ve çeviri",
+        costTier = CostTier.PAID_API,
+        freeTierNoteTr = "Ücretli API — Varsayılan Ücretsiz Modda kapalıdır",
         supportsAudioAsr = false,
+        supportsVision = false,
         chatFallbacks = listOf("deepseek-chat", "deepseek-reasoner")
     ),
     MOONSHOT(
         id = "moonshot",
-        displayName = "Kimi (Moonshot AI)",
-        subtitleTr = "Kimi / Moonshot Uzun Bağlam API",
+        displayName = "Kimi / Moonshot AI (Ücretli / Kotalı)",
+        subtitleTr = "Moonshot Uzun Bağlam API · Sık 429 hız sınırı veya bakiye gerektirebilir",
         baseUrl = "https://api.moonshot.ai/v1",
         consoleUrl = "https://platform.moonshot.ai/console/api-keys",
         authMode = AuthMode.API_KEY,
-        freeTierNoteTr = "Uzun video transkriptleri için geniş bağlam penceresi",
+        costTier = CostTier.PAID_API,
+        freeTierNoteTr = "Varsayılan Ücretsiz Modda kapalıdır; yalnızca izninizle çağrılır",
         supportsAudioAsr = false,
+        supportsVision = false,
         chatFallbacks = listOf("kimi-k2-0711-preview", "moonshot-v1-32k", "moonshot-v1-8k")
-    ),
-    MISTRAL(
-        id = "mistral",
-        displayName = "Mistral AI",
-        subtitleTr = "Mistral Small / Large API",
-        baseUrl = "https://api.mistral.ai/v1",
-        consoleUrl = "https://console.mistral.ai/api-keys",
-        authMode = AuthMode.API_KEY,
-        freeTierNoteTr = "Ücretsiz deneysel katman mevcut",
-        supportsAudioAsr = false,
-        chatFallbacks = listOf("mistral-small-latest", "mistral-large-latest")
-    ),
-    CUSTOM_SERVER(
-        id = "custom_server",
-        displayName = "Kendi Sunucun / Ollama / RAVNEX",
-        subtitleTr = "OpenAI-uyumlu yerel PC/VPS sunucu veya özel RAVNEX motoru",
-        baseUrl = "",
-        consoleUrl = "",
-        authMode = AuthMode.CUSTOM_ENDPOINT,
-        freeTierNoteTr = "Sıfır API ücreti · Kendi bilgisayarınız veya sunucunuz",
-        supportsAudioAsr = false,
-        chatFallbacks = emptyList()
     );
 
     companion object {
         val defaultPriority: Map<Task, List<Provider>> = mapOf(
-            Task.TRANSCRIPTION to listOf(GROQ, OPENAI, GEMINI),
-            Task.CONTENT_ANALYSIS to listOf(GEMINI, GROQ, NVIDIA, CLAUDE, OPENAI, DEEPSEEK, MOONSHOT, OPENROUTER, MISTRAL, CUSTOM_SERVER),
-            Task.VISION to listOf(GEMINI, CLAUDE, OPENAI, NVIDIA, OPENROUTER),
-            Task.TRANSLATION to listOf(GEMINI, NVIDIA, GROQ, CLAUDE, DEEPSEEK, OPENAI, MOONSHOT, OPENROUTER, MISTRAL, CUSTOM_SERVER)
+            Task.TRANSCRIPTION to listOf(GROQ, GEMINI, OPENAI),
+            Task.CONTENT_ANALYSIS to listOf(GEMINI, GROQ, NVIDIA, OPENROUTER, MISTRAL, CUSTOM_SERVER, OPENAI, CLAUDE, DEEPSEEK, MOONSHOT),
+            Task.VISION to listOf(GEMINI, NVIDIA, OPENROUTER, OPENAI, CLAUDE),
+            Task.TRANSLATION to listOf(GEMINI, NVIDIA, GROQ, OPENROUTER, MISTRAL, CUSTOM_SERVER, DEEPSEEK, OPENAI, CLAUDE, MOONSHOT),
+            Task.SEO to listOf(GEMINI, GROQ, NVIDIA, OPENROUTER, MISTRAL, CUSTOM_SERVER, OPENAI, CLAUDE, DEEPSEEK, MOONSHOT)
         )
     }
 }
 
 /**
- * Consumer subscription & web accounts that do NOT provide an official third-party OAuth API
- * for consuming consumer plans. NEVER hidden: transparently shown with real reachability/app
- * detection and a safe, ToS-compliant Clipboard + App/Custom-Tab Bridge + JSON Import!
+ * Consumer subscription & web accounts (Google AI Pro, ChatGPT Plus, Claude Pro, Google Flow).
+ * NEVER hidden, NEVER misrepresented as automatic direct API connections.
  */
 enum class SubscriptionService(
     val id: String,
@@ -192,47 +219,48 @@ enum class SubscriptionService(
 ) {
     GOOGLE_AI_PRO(
         id = "google_ai_pro",
-        displayName = "Google AI Pro (Gemini Hesabı)",
+        displayName = "Google AI Pro (Gemini Web/Uygulama)",
         webUrl = "https://gemini.google.com/app",
         androidPackages = listOf("com.google.android.apps.bard"),
-        statusBadgeTr = "Hesap Köprüsü · Doğrudan Tüketici OAuth Yok",
-        honestExplanationTr = "Google, tüketici AI Pro abonelikleri için 3. parti API/OAuth erişimini kapattı. Otomatik işlem için Google AI Studio Gemini API anahtarınızı kullanın; AI Pro aboneliğinizi ise 'Abonelik Köprüsü' ile transkript aktarıp yanıtı geri yükleyerek kullanabilirsiniz."
+        statusBadgeTr = "Manuel Abonelik Köprüsü · Resmi Tüketici OAuth Yok",
+        honestExplanationTr = "Google, tüketici AI Pro aboneliklerini 3. parti uygulamalara doğrudan API olarak açmamaktadır. Otomatik analiz için ücretsiz AI Studio Gemini API anahtarınızı kullanın; AI Pro aboneliğinizi ise bu manuel köprüyle zaman damgalı transkripti aktarıp JSON klip planını geri yükleyerek kullanabilirsiniz."
     ),
     CHATGPT_PLUS(
         id = "chatgpt_plus",
         displayName = "ChatGPT Plus",
         webUrl = "https://chatgpt.com",
         androidPackages = listOf("com.openai.chatgpt"),
-        statusBadgeTr = "Hesap Köprüsü · Plus Aboneliği API'dan Ayrıdır",
-        honestExplanationTr = "OpenAI, ChatGPT Plus aboneliğini harici uygulamalara API olarak açmaz. 'Abonelik Köprüsü' ile video transkripti tek tıkla kopyalanıp ChatGPT uygulamanızda açılır ve dönen klip planı RAVNEX Clip'e doğrudan içe aktarılır."
+        statusBadgeTr = "Manuel Abonelik Köprüsü · Plus Aboneliği API'dan Ayrıdır",
+        honestExplanationTr = "OpenAI, ChatGPT Plus web/uygulama aboneliğini API anahtarına dönüştürmez. Manuel köprü, gerçek zaman damgalı transkriptinizi kopyalayıp ChatGPT'yi açar ve dönen JSON klip/SEO planını doğrulayarak içe aktarır."
     ),
     CLAUDE_WEB(
         id = "claude_web",
         displayName = "Claude Pro / Web",
         webUrl = "https://claude.ai/new",
         androidPackages = listOf("com.anthropic.claude"),
-        statusBadgeTr = "Hesap Köprüsü · Web Aboneliği API'dan Ayrıdır",
-        honestExplanationTr = "Anthropic, Claude.ai web aboneliğini 3. parti OAuth API olarak sunmaz. Otomatik orkestrasyon için Claude API anahtarı ekleyebilir veya mevcut Claude Pro hesabınızı 'Abonelik Köprüsü' ile ek ücret ödemeden kullanabilirsiniz."
+        statusBadgeTr = "Manuel Abonelik Köprüsü · Web Aboneliği API'dan Ayrıdır",
+        honestExplanationTr = "Anthropic, Claude.ai web aboneliği için 3. parti OAuth API sunmaz. Ek ücret ödemeden mevcut Claude Pro aboneliğinizi manuel transkript+JSON köprüsüyle kullanabilirsiniz."
     ),
     GOOGLE_FLOW(
         id = "google_flow",
         displayName = "Google Flow (VideoFX / Labs)",
         webUrl = "https://labs.google/fx/tools/flow",
         androidPackages = emptyList(),
-        statusBadgeTr = "Web Stüdyo Köprüsü · Genel API Yok",
-        honestExplanationTr = "Google Flow henüz herkese açık bir Android/REST API sunmamaktadır. Buradan doğrudan oturumunuza erişip klip sahne fikirlerini ve B-roll istemlerini tek tıkla Flow'a aktarabilirsiniz."
+        statusBadgeTr = "Web Stüdyo Köprüsü · Resmi Android/REST API Yok",
+        honestExplanationTr = "Google Flow henüz herkese açık bir geliştirici/Android API sunmamaktadır. Klip sahne ve B-roll istemlerini tek dokunuşla kopyalayıp Flow oturumunuzda açabilirsiniz."
     )
 }
 
 /**
- * Third-party mobile video editors integrated via real Android PackageManager detection
- * and secure FileProvider MP4 + SRT direct handoff (zero fake cloud API claims).
+ * External video editors & cloud render services — transparent official status (Section 7).
  */
 enum class EditorAppIntegration(
     val id: String,
     val displayName: String,
     val packages: List<String>,
     val playStoreUrl: String,
+    val webUrl: String?,
+    val officialSupportNoteTr: String,
     val descriptionTr: String
 ) {
     CAPCUT(
@@ -240,13 +268,61 @@ enum class EditorAppIntegration(
         displayName = "CapCut",
         packages = listOf("com.lemon.lvoverseas", "com.lemon.lv"),
         playStoreUrl = "https://play.google.com/store/apps/details?id=com.lemon.lvoverseas",
-        descriptionTr = "Üretilen 1080p 9:16 MP4 klibi ve Türkçe SRT altyazıyı tek tıkla doğrudan CapCut'a aktarır."
+        webUrl = "https://www.capcut.com",
+        officialSupportNoteTr = "Android MediaStore + Intent aktarımı (genel bulut API yok)",
+        descriptionTr = "MP4 klibi Galeriye kaydedip doğrulanmış MediaStore URI + Intent ile doğrudan CapCut'a aktarır; SRT altyazı ayrıca paylaşılabilir."
     ),
     ALIGHT_MOTION(
         id = "alight_motion",
         displayName = "Alight Motion",
         packages = listOf("com.alightcreative.motion"),
         playStoreUrl = "https://play.google.com/store/apps/details?id=com.alightcreative.motion",
-        descriptionTr = "Üretilen 1080p 9:16 MP4 klibi hareketli grafik ve ileri efektler için doğrudan Alight Motion'da açar."
+        webUrl = null,
+        officialSupportNoteTr = "Android Intent denetimli + Galeri MediaStore aktarımı (resmi SDK/API yok)",
+        descriptionTr = "Önce cihazda Alight Motion'ın kabul ettiği gerçek video Intent alıcılarını sorgular (SEND/EDIT/VIEW + ClipData + URI izni); sürüm doğrudan Intent kabul etmiyorsa videoyu Galeri > Movies/RAVNEX Clip'e kaydedip dürüst yönlendirme sunar."
+    ),
+    ADOBE_EXPRESS(
+        id = "adobe_express",
+        displayName = "Adobe Express / Firefly / Premiere",
+        packages = listOf("com.adobe.spark.post"),
+        playStoreUrl = "https://play.google.com/store/apps/details?id=com.adobe.spark.post",
+        webUrl = "https://new.express.adobe.com",
+        officialSupportNoteTr = "Firefly Video API ücretli/kurumsal; Express Embed SDK web tabanlıdır. Android'de doğrudan ücretsiz render API yoktur.",
+        descriptionTr = "Üretilen 1080p MP4 klibi Android paylaşımı veya web stüdyo üzerinden Adobe Express'e aktarabilirsiniz."
+    ),
+    CANVA(
+        id = "canva",
+        displayName = "Canva",
+        packages = listOf("com.canva.editor"),
+        playStoreUrl = "https://play.google.com/store/apps/details?id=com.canva.editor",
+        webUrl = "https://www.canva.com",
+        officialSupportNoteTr = "Canva Connect API OAuth + Pro Autofill gerektirir (statik ücretsiz API anahtarı yok).",
+        descriptionTr = "Üretilen klip ve kapak görselini yüklü Canva Android uygulamasına veya web hesabınıza aktarabilirsiniz."
+    )
+}
+
+enum class CloudRenderProvider(
+    val id: String,
+    val displayName: String,
+    val baseUrl: String,
+    val pricingDisclosureTr: String
+) {
+    SELF_HOSTED_RAVNEX(
+        id = "ravnex_backend",
+        displayName = "Kendi RAVNEX FFmpeg/Whisper Sunucun",
+        baseUrl = "",
+        pricingDisclosureTr = "Ücretsiz (kendi PC/VPS sunucunuz). Video yalnızca sizin belirttiğiniz sunucuya gönderilir."
+    ),
+    SHOTSTACK(
+        id = "shotstack",
+        displayName = "Shotstack Cloud API (Opsiyonel)",
+        baseUrl = "https://api.shotstack.io/stage",
+        pricingDisclosureTr = "10 deneme kredisi (30 gün); sandbox çıktıları FİLİGRANLIDIR, filigransız render ücretlidir."
+    ),
+    JSON2VIDEO(
+        id = "json2video",
+        displayName = "JSON2Video Cloud API (Opsiyonel)",
+        baseUrl = "https://api.json2video.com/v2",
+        pricingDisclosureTr = "Sınırlı ücretsiz deneme; sürekli kullanım ücretli kredi paketi gerektirir."
     )
 }

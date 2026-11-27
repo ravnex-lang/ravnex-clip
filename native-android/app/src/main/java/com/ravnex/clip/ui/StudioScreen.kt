@@ -4,6 +4,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
@@ -14,6 +16,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.LinearProgressIndicator
@@ -25,7 +28,10 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -42,14 +48,18 @@ import com.ravnex.clip.ai.ApiKeyStore
 import com.ravnex.clip.model.CropMode
 import com.ravnex.clip.model.FpsOption
 import com.ravnex.clip.model.LanguageOption
+import com.ravnex.clip.model.QualityProfile
+import com.ravnex.clip.model.RenderEngineMode
 import com.ravnex.clip.model.ResolutionPreset
 import com.ravnex.clip.model.SubtitlePosition
 import com.ravnex.clip.model.SubtitlePreset
+import com.ravnex.clip.model.TargetPlatform
 import com.ravnex.clip.pipeline.ClipPipelineController
 import com.ravnex.clip.pipeline.PipelineState
 import com.ravnex.clip.video.DeviceCapabilities
 import com.ravnex.clip.video.SupportLevel
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun StudioScreen(
     state: PipelineState,
@@ -59,9 +69,44 @@ fun StudioScreen(
 ) {
     val context = LocalContext.current
     val keyStore = remember(context) { ApiKeyStore(context) }
-    val configuredProviders = remember(state.isBusy, state.activeProviderInfo) { keyStore.configured() }
+    val safeProviders = remember(state.isBusy, state.activeProviderInfo) { keyStore.activeSafeProviders() }
+    val freeOnlyMode = remember(state.isBusy, state.activeProviderInfo) { keyStore.isFreeOnlyMode() }
     val cfg = state.config
     val capCheck = remember(cfg.resolution, cfg.fps) { DeviceCapabilities.checkSupport(cfg.resolution, cfg.fps) }
+    var showShortConfirmDialog by remember { mutableStateOf(false) }
+
+    fun launchGeneration() {
+        ClipPipelineController.generateClips(context) { clips ->
+            if (clips.isNotEmpty()) onNavigateToClips()
+        }
+    }
+
+    if (showShortConfirmDialog && state.shortSourceWarning != null) {
+        AlertDialog(
+            onDismissRequest = { showShortConfirmDialog = false },
+            containerColor = RavnexColors.Surface,
+            title = { Text("Kısa / Çıktı Kaynak Uyarısı", color = RavnexColors.Warning, fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    "${state.shortSourceWarning}\n\nYine de bu kaynak videodan mevcut uygun klip sayısıyla üretim yapmak istiyor musunuz?",
+                    color = RavnexColors.TextPrimary,
+                    fontSize = 13.sp
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showShortConfirmDialog = false
+                        launchGeneration()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = RavnexColors.Accent)
+                ) { Text("Evet, Devam Et") }
+            },
+            dismissButton = {
+                OutlinedButton(onClick = { showShortConfirmDialog = false }) { Text("Farklı Video Seçeceğim") }
+            }
+        )
+    }
 
     Column(
         modifier = Modifier
@@ -80,23 +125,90 @@ fun StudioScreen(
                 Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("RAVNEX", color = RavnexColors.TextPrimary, fontSize = 26.sp, fontWeight = FontWeight.Black)
                     Text("CLIP", color = RavnexColors.Accent, fontSize = 26.sp, fontWeight = FontWeight.Black)
+                    Text("V2", color = RavnexColors.Purple, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                 }
                 Text(
-                    "Reklamsız · Filigransız · Gerçek 1080p 9:16 Stüdyo",
+                    "Reklamsız · Filigransız · Sıfır Ek Maliyet Korumalı",
                     color = RavnexColors.TextSecondary,
                     fontSize = 12.sp
                 )
             }
-            StatusPill(
-                text = if (configuredProviders.isEmpty()) "Çevrimdışı" else "${configuredProviders.size} AI Bağlı",
-                color = if (configuredProviders.isEmpty()) RavnexColors.Warning else RavnexColors.Success
-            )
+            Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                StatusPill(
+                    text = if (safeProviders.isEmpty()) "Çevrimdışı" else "${safeProviders.size} Güvenli AI",
+                    color = if (safeProviders.isEmpty()) RavnexColors.Warning else RavnexColors.Success
+                )
+                if (freeOnlyMode) {
+                    StatusPill("Ücretsiz Mod ✓", RavnexColors.Success)
+                }
+            }
         }
 
-        // Source Video Picker & Inline Preview
+        // Resumable Interrupted Job Checkpoint Banner
+        state.resumableCheckpoint?.let { cp ->
+            val ready = cp.clips.count { it.status == com.ravnex.clip.model.ClipStatus.READY }
+            SectionCard(
+                title = "Yarım Kalan İş Bulundu ($ready/${cp.clips.size} klip tamamlanmıştı)",
+                subtitle = "Kaynak: ${cp.sourceDisplayName} · Kaldığınız klipten güvenle devam edebilirsiniz."
+            ) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    Button(
+                        enabled = !state.isBusy,
+                        onClick = {
+                            ClipPipelineController.resumeInterruptedJob(context) {
+                                if (it.isNotEmpty()) onNavigateToClips()
+                            }
+                        },
+                        modifier = Modifier.weight(1f),
+                        colors = ButtonDefaults.buttonColors(containerColor = RavnexColors.Success)
+                    ) { Text("Kaldığı Yerden Sürdür", color = Color.Black, fontWeight = FontWeight.Bold, fontSize = 12.sp) }
+                    OutlinedButton(
+                        enabled = !state.isBusy,
+                        onClick = { ClipPipelineController.dismissResumableCheckpoint(context) }
+                    ) { Text("Temizle", color = RavnexColors.TextSecondary, fontSize = 12.sp) }
+                }
+            }
+        }
+
+        // Auto Pro Mode vs Advanced Manual Mode Switcher
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            val proSelected = cfg.autoProMode
+            Button(
+                onClick = { ClipPipelineController.updateConfig { it.copy(autoProMode = true) } },
+                modifier = Modifier.weight(1f).height(44.dp),
+                shape = RoundedCornerShape(12.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = if (proSelected) RavnexColors.Accent else RavnexColors.SurfaceElevated
+                )
+            ) {
+                Text(
+                    "Otomatik Pro Modu",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = if (proSelected) Color.White else RavnexColors.TextSecondary
+                )
+            }
+            Button(
+                onClick = { ClipPipelineController.updateConfig { it.copy(autoProMode = false) } },
+                modifier = Modifier.weight(1f).height(44.dp),
+                shape = RoundedCornerShape(12.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = if (!proSelected) RavnexColors.Purple else RavnexColors.SurfaceElevated
+                )
+            ) {
+                Text(
+                    "Gelişmiş Ayarlar",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = if (!proSelected) Color.White else RavnexColors.TextSecondary
+                )
+            }
+        }
+
+        // 1. Source Video Card with Clear Source Specs + Short-Source Warning
         SectionCard(
             title = "1. Kaynak Video",
-            subtitle = "Galeriden MP4 / MOV / MKV video seçin — yerel cihazda işlenir."
+            subtitle = "Uzun videonun TAMAMI analiz edilir (24.000 karakter sınırı yok). Önceki klipleriniz silinmez."
         ) {
             Button(
                 onClick = onPickVideo,
@@ -106,7 +218,7 @@ fun StudioScreen(
                 colors = ButtonDefaults.buttonColors(containerColor = RavnexColors.Accent)
             ) {
                 Text(
-                    if (state.source == null) "Galeriden Video Seç" else "Farklı Video Seç",
+                    if (state.source == null) "Galeriden Kaynak Video Seç" else "Farklı Kaynak Video Seç",
                     fontWeight = FontWeight.Bold,
                     fontSize = 15.sp
                 )
@@ -116,72 +228,50 @@ fun StudioScreen(
                 Spacer(Modifier.height(12.dp))
                 SourceVideoPreview(filePath = src.localFilePath)
                 Spacer(Modifier.height(8.dp))
-                Text(src.displayName, color = RavnexColors.TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-                Text(
-                    "${src.displayWidth}×${src.displayHeight} · ${"%.1f".format(src.fps)} FPS · " +
-                        "${formatMs(src.durationMs)} · ${formatFileSize(src.fileSizeBytes)} · " +
+                Text("KAYNAK: ${src.displayName}", color = RavnexColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                Spacer(Modifier.height(4.dp))
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    StatusPill("Süre: ${formatMs(src.durationMs)}", RavnexColors.Purple)
+                    StatusPill("${src.displayWidth}×${src.displayHeight}", RavnexColors.Success)
+                    StatusPill("${"%.1f".format(src.fps)} FPS", RavnexColors.Success)
+                    StatusPill(formatFileSize(src.fileSizeBytes), RavnexColors.TextSecondary)
+                    StatusPill(
                         if (src.hasAudio) "Sesli (${src.audioMime?.removePrefix("audio/") ?: "ok"})" else "Sessiz",
-                    color = RavnexColors.TextSecondary,
-                    fontSize = 12.sp
-                )
+                        if (src.hasAudio) RavnexColors.Warning else RavnexColors.Error
+                    )
+                }
+
+                // Short source / previously exported clip warning!
+                state.shortSourceWarning?.let { warn ->
+                    Spacer(Modifier.height(10.dp))
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(RavnexColors.Warning.copy(alpha = 0.14f))
+                            .padding(10.dp)
+                    ) {
+                        Text("⚠ $warn", color = RavnexColors.Warning, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                    }
+                }
             }
         }
 
-        // Output Resolution & FPS (with truthful device codec support indicator)
+        // 2. Quick Pro Production Parameters (Always Visible in both Auto Pro & Advanced!)
         SectionCard(
-            title = "2. Çözünürlük ve Kare Hızı (FPS)",
-            subtitle = "Cihaz donanım kodlayıcısı canlı denetlenir; sahte kare veya yapay ölçekleme yapılmaz."
+            title = "2. Platform, Klip Adedi ve Süre",
+            subtitle = "Her klip içeriğe göre doğal değişken uzunlukta seçilir; tüm klipler 60 sn'ye sabitlenmez."
         ) {
-            Text("Çözünürlük (9:16 Dikey MP4)", color = RavnexColors.TextSecondary, fontSize = 12.sp)
+            Text("Hedef Platform (SEO & Yayın Paketi)", color = RavnexColors.TextSecondary, fontSize = 12.sp)
             Spacer(Modifier.height(6.dp))
             ChoiceChipRow(
-                items = ResolutionPreset.entries,
-                selected = cfg.resolution,
-                label = { res ->
-                    val sup = DeviceCapabilities.checkSupport(res, cfg.fps).support
-                    val mark = when (sup) {
-                        SupportLevel.SUPPORTED_HW -> "✓"
-                        SupportLevel.SUPPORTED_SW -> "SW"
-                        SupportLevel.UNSUPPORTED -> "✕"
-                    }
-                    "${res.label}${if (res.optional) " (Ops.)" else ""} $mark"
-                },
-                onSelect = { res -> ClipPipelineController.updateConfig { it.copy(resolution = res) } }
+                items = TargetPlatform.entries,
+                selected = cfg.targetPlatform,
+                label = { it.shortLabel },
+                onSelect = { p -> ClipPipelineController.updateConfig { it.copy(targetPlatform = p) } }
             )
 
             Spacer(Modifier.height(10.dp))
-            Text("Kare Hızı (Sabit CFR FPS)", color = RavnexColors.TextSecondary, fontSize = 12.sp)
-            Spacer(Modifier.height(6.dp))
-            ChoiceChipRow(
-                items = FpsOption.entries,
-                selected = cfg.fps,
-                label = { f -> "${f.fps} FPS${if (f.optional) "*" else ""}" },
-                onSelect = { f -> ClipPipelineController.updateConfig { it.copy(fps = f) } }
-            )
-
-            Spacer(Modifier.height(8.dp))
-            val capColor = when (capCheck.support) {
-                SupportLevel.SUPPORTED_HW -> RavnexColors.Success
-                SupportLevel.SUPPORTED_SW -> RavnexColors.Warning
-                SupportLevel.UNSUPPORTED -> RavnexColors.Error
-            }
-            Text(
-                text = "Seçili mod (${cfg.resolution.width}×${cfg.resolution.height} @ ${cfg.fps.fps} FPS): ${capCheck.support.labelTr}" +
-                    (capCheck.encoderName?.let { " ($it)" } ?: ""),
-                color = capColor,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Medium
-            )
-            capCheck.note?.let {
-                Text(it, color = RavnexColors.Warning, fontSize = 11.sp)
-            }
-        }
-
-        // Clip Count & Duration Bounds
-        SectionCard(
-            title = "3. Klip Adedi ve Süre Aralığı",
-            subtitle = "Uygun kaynak videodan en az 3 anlamlı, çakışmayan klip üretilir."
-        ) {
             Text("Üretilecek Klip Adedi", color = RavnexColors.TextSecondary, fontSize = 12.sp)
             Spacer(Modifier.height(6.dp))
             ChoiceChipRow(
@@ -192,7 +282,7 @@ fun StudioScreen(
             )
 
             Spacer(Modifier.height(10.dp))
-            Text("Klip Süre Aralığı", color = RavnexColors.TextSecondary, fontSize = 12.sp)
+            Text("Klip Süre Aralığı (Doğal Cümle Bitişli)", color = RavnexColors.TextSecondary, fontSize = 12.sp)
             Spacer(Modifier.height(6.dp))
             val durationPresets = listOf(
                 10 to 30,
@@ -205,134 +295,262 @@ fun StudioScreen(
             ChoiceChipRow(
                 items = durationPresets,
                 selected = cfg.minDurationSec to cfg.maxDurationSec,
-                label = { (a, b) -> "$a–$b sn${if (b > 60) " (Ops.)" else ""}" },
+                label = { (a, b) -> "$a–$b sn${if (b > 60) "*" else ""}" },
                 onSelect = { (a, b) ->
                     ClipPipelineController.updateConfig { it.copy(minDurationSec = a, maxDurationSec = b) }
                 }
             )
-        }
 
-        // Dynamic Smart Crop & Optional Enhancement
-        SectionCard(
-            title = "4. Dinamik Akıllı Kadraj & Kalite",
-            subtitle = "ML Kit yüz takibi + hareket algılama + sahne kesme uyumu. Her klip sonradan manuel düzenlenebilir."
-        ) {
-            ChoiceChipRow(
-                items = CropMode.entries,
-                selected = cfg.cropMode,
-                label = { it.labelTr },
-                onSelect = { mode -> ClipPipelineController.updateConfig { it.copy(cropMode = mode) } }
-            )
-            Spacer(Modifier.height(6.dp))
-            Text(cfg.cropMode.descriptionTr, color = RavnexColors.TextSecondary, fontSize = 12.sp)
-
-            if (cfg.cropMode == CropMode.MANUAL) {
+            if (state.previousClipCountForSource > 0) {
                 Spacer(Modifier.height(10.dp))
-                Text("Yatay Odak: %${(cfg.manualFocusX * 100).toInt()}", color = RavnexColors.TextPrimary, fontSize = 12.sp)
-                Slider(
-                    value = cfg.manualFocusX,
-                    onValueChange = { v -> ClipPipelineController.updateConfig { it.copy(manualFocusX = v) } },
-                    colors = SliderDefaults.colors(thumbColor = RavnexColors.Accent, activeTrackColor = RavnexColors.Accent)
-                )
-                Text("Yakınlaştırma: ${"%.2f".format(cfg.manualZoom)}x", color = RavnexColors.TextPrimary, fontSize = 12.sp)
-                Slider(
-                    value = cfg.manualZoom,
-                    valueRange = 1.0f..2.0f,
-                    onValueChange = { v -> ClipPipelineController.updateConfig { it.copy(manualZoom = v) } },
-                    colors = SliderDefaults.colors(thumbColor = RavnexColors.Purple, activeTrackColor = RavnexColors.Purple)
-                )
-            }
-
-            Spacer(Modifier.height(8.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("Gelişmiş Görüntü Netleştirme (Opsiyonel)", color = RavnexColors.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                    Text("GPU keskinlik, kontrast ve canlılık iyileştirmesi", color = RavnexColors.TextSecondary, fontSize = 11.sp)
-                }
-                Switch(
-                    checked = cfg.enhancement.enabled,
-                    onCheckedChange = { on ->
-                        ClipPipelineController.updateConfig { it.copy(enhancement = it.enhancement.copy(enabled = on)) }
-                    },
-                    colors = SwitchDefaults.colors(checkedTrackColor = RavnexColors.Purple)
-                )
-            }
-        }
-
-        // Turkish Automatic Subtitles & Translation
-        SectionCard(
-            title = "5. Türkçe Otomatik Altyazı ve Çeviri",
-            subtitle = "Her altyazı satırı kendi genişliğine göre bağımsız ortalanır (2. ve 3. satır kayması olmaz)."
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("Otomatik Türkçe Altyazı Ekle", color = RavnexColors.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                    Text(
-                        if (configuredProviders.any { it.supportsAudioAsr })
-                            "Hazır ASR: ${configuredProviders.filter { it.supportsAudioAsr }.joinToString { it.displayName }}"
-                        else
-                            "Otomatik konuşma tanıma için Hesaplar'dan Groq veya Gemini anahtarı ekleyin",
-                        color = if (configuredProviders.any { it.supportsAudioAsr }) RavnexColors.Success else RavnexColors.Warning,
-                        fontSize = 11.sp
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Önceki ${state.previousClipCountForSource} Klibi Hariç Tut", color = RavnexColors.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                        Text("Aynı videodan yeni ve farklı sahneler seçer; eski klipler korunur.", color = RavnexColors.TextSecondary, fontSize = 11.sp)
+                    }
+                    Switch(
+                        checked = cfg.excludePreviousClips,
+                        onCheckedChange = { on -> ClipPipelineController.updateConfig { it.copy(excludePreviousClips = on) } },
+                        colors = SwitchDefaults.colors(checkedTrackColor = RavnexColors.Success)
                     )
                 }
-                Switch(
-                    checked = cfg.subtitleStyle.enabled,
-                    onCheckedChange = { on ->
-                        ClipPipelineController.updateConfig { it.copy(subtitleStyle = it.subtitleStyle.copy(enabled = on)) }
-                    },
-                    colors = SwitchDefaults.colors(checkedTrackColor = RavnexColors.Accent)
-                )
             }
 
-            if (cfg.subtitleStyle.enabled) {
+            if (cfg.autoProMode) {
                 Spacer(Modifier.height(10.dp))
-                Text("Altyazı Stili", color = RavnexColors.TextSecondary, fontSize = 12.sp)
-                Spacer(Modifier.height(6.dp))
-                ChoiceChipRow(
-                    items = SubtitlePreset.entries,
-                    selected = cfg.subtitleStyle.preset,
-                    label = { it.labelTr },
-                    onSelect = { preset ->
-                        ClipPipelineController.updateConfig { it.copy(subtitleStyle = it.subtitleStyle.withPreset(preset)) }
-                    }
-                )
-
-                Spacer(Modifier.height(10.dp))
-                Text("Altyazı Konumu", color = RavnexColors.TextSecondary, fontSize = 12.sp)
-                Spacer(Modifier.height(6.dp))
-                ChoiceChipRow(
-                    items = SubtitlePosition.entries,
-                    selected = cfg.subtitleStyle.position,
-                    label = { it.labelTr },
-                    onSelect = { pos ->
-                        ClipPipelineController.updateConfig { it.copy(subtitleStyle = it.subtitleStyle.copy(position = pos)) }
-                    }
-                )
-
-                Spacer(Modifier.height(10.dp))
-                Text("Otomatik Çeviri Hedef Dili (AI + Ücretsiz ML Kit)", color = RavnexColors.TextSecondary, fontSize = 12.sp)
-                Spacer(Modifier.height(6.dp))
-                ChoiceChipRow(
-                    items = LanguageOption.entries,
-                    selected = cfg.translateTo,
-                    label = { it.labelTr },
-                    onSelect = { lang -> ClipPipelineController.updateConfig { it.copy(translateTo = lang) } }
-                )
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    StatusPill("${cfg.resolution.label} · ${cfg.fps.fps} FPS", RavnexColors.Success)
+                    StatusPill(cfg.cropMode.labelTr, RavnexColors.Purple)
+                    StatusPill(cfg.qualityProfile.labelTr, RavnexColors.TextSecondary)
+                    StatusPill(if (cfg.subtitleStyle.enabled) "Altyazı: ${cfg.subtitleStyle.preset.labelTr}" else "Altyazı Kapalı", RavnexColors.Warning)
+                    if (cfg.generateSeoAndCover) StatusPill("Otomatik SEO & Kapak ✓", RavnexColors.Success)
+                }
             }
         }
 
-        // Warnings (Honest transparency)
-        if (state.warnings.isNotEmpty()) {
-            SectionCard(title = "Dürüst Kalite & Cihaz Notları") {
+        // Advanced Manual Controls (visible when Gelişmiş Ayarlar is active)
+        if (!cfg.autoProMode) {
+            SectionCard(
+                title = "3. Çözünürlük, Kare Hızı, Kalite & Motor",
+                subtitle = "Cihaz kodlayıcısı canlı denetlenir; kaynaktan yüksek FPS kare tekrarı olarak dürüstçe bildirilir."
+            ) {
+                Text("Çözünürlük (9:16 Dikey MP4)", color = RavnexColors.TextSecondary, fontSize = 12.sp)
+                Spacer(Modifier.height(6.dp))
+                ChoiceChipRow(
+                    items = ResolutionPreset.entries,
+                    selected = cfg.resolution,
+                    label = { res ->
+                        val sup = DeviceCapabilities.checkSupport(res, cfg.fps).support
+                        val mark = when (sup) {
+                            SupportLevel.SUPPORTED_HW -> "✓"
+                            SupportLevel.SUPPORTED_SW -> "SW"
+                            SupportLevel.UNSUPPORTED -> "✕"
+                        }
+                        "${res.label}${if (res.optional) "*" else ""} $mark"
+                    },
+                    onSelect = { res -> ClipPipelineController.updateConfig { it.copy(resolution = res) } }
+                )
+
+                Spacer(Modifier.height(10.dp))
+                Text("Kare Hızı (Sabit CFR FPS)", color = RavnexColors.TextSecondary, fontSize = 12.sp)
+                Spacer(Modifier.height(6.dp))
+                ChoiceChipRow(
+                    items = FpsOption.entries,
+                    selected = cfg.fps,
+                    label = { f -> "${f.fps} FPS${if (f.optional) "*" else ""}" },
+                    onSelect = { f -> ClipPipelineController.updateConfig { it.copy(fps = f) } }
+                )
+
+                Spacer(Modifier.height(6.dp))
+                val capColor = when (capCheck.support) {
+                    SupportLevel.SUPPORTED_HW -> RavnexColors.Success
+                    SupportLevel.SUPPORTED_SW -> RavnexColors.Warning
+                    SupportLevel.UNSUPPORTED -> RavnexColors.Error
+                }
+                Text(
+                    "Kodlayıcı (${cfg.resolution.width}×${cfg.resolution.height} @ ${cfg.fps.fps} FPS): ${capCheck.support.labelTr}" +
+                        (capCheck.encoderName?.let { " ($it)" } ?: ""),
+                    color = capColor,
+                    fontSize = 12.sp
+                )
+
+                Spacer(Modifier.height(10.dp))
+                Text("Görüntü Kalite Modu", color = RavnexColors.TextSecondary, fontSize = 12.sp)
+                Spacer(Modifier.height(6.dp))
+                ChoiceChipRow(
+                    items = QualityProfile.entries,
+                    selected = cfg.qualityProfile,
+                    label = { it.labelTr },
+                    onSelect = { qp -> ClipPipelineController.updateConfig { it.copy(qualityProfile = qp) } }
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(cfg.qualityProfile.descTr, color = RavnexColors.TextSecondary, fontSize = 11.sp)
+
+                Spacer(Modifier.height(10.dp))
+                Text("İşleme Motoru (Her Zaman Yerel Yedekli)", color = RavnexColors.TextSecondary, fontSize = 12.sp)
+                Spacer(Modifier.height(6.dp))
+                ChoiceChipRow(
+                    items = RenderEngineMode.entries,
+                    selected = cfg.renderEngine,
+                    label = { it.labelTr },
+                    onSelect = { eng -> ClipPipelineController.updateConfig { it.copy(renderEngine = eng) } }
+                )
+            }
+
+            SectionCard(
+                title = "4. Akıllı Kadraj V2 (8 Mod) & Görüntü İyileştirme",
+                subtitle = "Aktif konuşmacı dudak takibi + çift konuşmacıda otomatik bölünmüş ekran + oyun/yüz kamerası."
+            ) {
+                ChoiceChipRow(
+                    items = CropMode.entries,
+                    selected = cfg.cropMode,
+                    label = { it.labelTr },
+                    onSelect = { mode -> ClipPipelineController.updateConfig { it.copy(cropMode = mode) } }
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(cfg.cropMode.descriptionTr, color = RavnexColors.TextSecondary, fontSize = 12.sp)
+
+                if (cfg.cropMode == CropMode.MANUAL) {
+                    Spacer(Modifier.height(10.dp))
+                    Text("Yatay Odak: %${(cfg.manualFocusX * 100).toInt()}", color = RavnexColors.TextPrimary, fontSize = 12.sp)
+                    Slider(
+                        value = cfg.manualFocusX,
+                        onValueChange = { v -> ClipPipelineController.updateConfig { it.copy(manualFocusX = v) } },
+                        colors = SliderDefaults.colors(thumbColor = RavnexColors.Accent, activeTrackColor = RavnexColors.Accent)
+                    )
+                    Text("Yakınlaştırma: ${"%.2f".format(cfg.manualZoom)}x", color = RavnexColors.TextPrimary, fontSize = 12.sp)
+                    Slider(
+                        value = cfg.manualZoom,
+                        valueRange = 1.0f..2.2f,
+                        onValueChange = { v -> ClipPipelineController.updateConfig { it.copy(manualZoom = v) } },
+                        colors = SliderDefaults.colors(thumbColor = RavnexColors.Purple, activeTrackColor = RavnexColors.Purple)
+                    )
+                }
+
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("GPU Görüntü Netleştirme (Opsiyonel)", color = RavnexColors.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                        Text("Keskinlik, kontrast ve canlılık iyileştirmesi", color = RavnexColors.TextSecondary, fontSize = 11.sp)
+                    }
+                    Switch(
+                        checked = cfg.enhancement.enabled,
+                        onCheckedChange = { on ->
+                            ClipPipelineController.updateConfig { it.copy(enhancement = it.enhancement.copy(enabled = on)) }
+                        },
+                        colors = SwitchDefaults.colors(checkedTrackColor = RavnexColors.Purple)
+                    )
+                }
+            }
+
+            SectionCard(
+                title = "5. Profesyonel Türkçe Altyazı (14 Stil) & SEO",
+                subtitle = "Gerçek piksel genişliğiyle satır kırma, varsayılan en fazla 2 satır ve her satırda bağımsız ortalama."
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Otomatik Türkçe Altyazı Ekle", color = RavnexColors.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                        Text(
+                            if (safeProviders.any { it.supportsAudioAsr })
+                                "Hazır Ücretsiz ASR: ${safeProviders.filter { it.supportsAudioAsr }.joinToString { it.displayName }}"
+                            else
+                                "Otomatik konuşma tanıma için Hesaplar'dan Groq veya Gemini ekleyin",
+                            color = if (safeProviders.any { it.supportsAudioAsr }) RavnexColors.Success else RavnexColors.Warning,
+                            fontSize = 11.sp
+                        )
+                    }
+                    Switch(
+                        checked = cfg.subtitleStyle.enabled,
+                        onCheckedChange = { on ->
+                            ClipPipelineController.updateConfig { it.copy(subtitleStyle = it.subtitleStyle.copy(enabled = on)) }
+                        },
+                        colors = SwitchDefaults.colors(checkedTrackColor = RavnexColors.Accent)
+                    )
+                }
+
+                if (cfg.subtitleStyle.enabled) {
+                    Spacer(Modifier.height(10.dp))
+                    Text("Altyazı Stili (14 Modern Hazır Stil)", color = RavnexColors.TextSecondary, fontSize = 12.sp)
+                    Spacer(Modifier.height(6.dp))
+                    ChoiceChipRow(
+                        items = SubtitlePreset.entries,
+                        selected = cfg.subtitleStyle.preset,
+                        label = { it.labelTr },
+                        onSelect = { preset ->
+                            ClipPipelineController.updateConfig { it.copy(subtitleStyle = it.subtitleStyle.withPreset(preset)) }
+                        }
+                    )
+
+                    Spacer(Modifier.height(10.dp))
+                    Text("Konum & En Fazla Satır", color = RavnexColors.TextSecondary, fontSize = 12.sp)
+                    Spacer(Modifier.height(6.dp))
+                    ChoiceChipRow(
+                        items = SubtitlePosition.entries,
+                        selected = cfg.subtitleStyle.position,
+                        label = { it.labelTr },
+                        onSelect = { pos ->
+                            ClipPipelineController.updateConfig { it.copy(subtitleStyle = it.subtitleStyle.copy(position = pos, customVerticalY = null)) }
+                        }
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    ChoiceChipRow(
+                        items = listOf(1, 2, 3),
+                        selected = cfg.subtitleStyle.maxLines,
+                        label = { "Maks. $it Satır" },
+                        onSelect = { m ->
+                            ClipPipelineController.updateConfig { it.copy(subtitleStyle = it.subtitleStyle.copy(maxLines = m)) }
+                        }
+                    )
+
+                    Spacer(Modifier.height(10.dp))
+                    Text("Otomatik Çeviri Hedef Dili", color = RavnexColors.TextSecondary, fontSize = 12.sp)
+                    Spacer(Modifier.height(6.dp))
+                    ChoiceChipRow(
+                        items = LanguageOption.entries,
+                        selected = cfg.translateTo,
+                        label = { it.labelTr },
+                        onSelect = { lang -> ClipPipelineController.updateConfig { it.copy(translateTo = lang) } }
+                    )
+                }
+
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Otomatik SEO Paketi + Kapak Görseli", color = RavnexColors.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                        Text("Başlık, açıklama, hashtag ve düzenlenebilir en net kapak JPG", color = RavnexColors.TextSecondary, fontSize = 11.sp)
+                    }
+                    Switch(
+                        checked = cfg.generateSeoAndCover,
+                        onCheckedChange = { on -> ClipPipelineController.updateConfig { it.copy(generateSeoAndCover = on) } },
+                        colors = SwitchDefaults.colors(checkedTrackColor = RavnexColors.Success)
+                    )
+                }
+            }
+        }
+
+        // Honest Warnings & Explicit ASR Error Card
+        if (state.warnings.isNotEmpty() || state.asrErrorDetail != null) {
+            SectionCard(title = "Dürüst Durum, ASR ve Kalite Bildirimleri") {
+                state.asrErrorDetail?.let { asrErr ->
+                    Text("✕ ASR Hatası: $asrErr", color = RavnexColors.Error, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.height(6.dp))
+                }
                 state.warnings.forEach { w ->
                     Text("• $w", color = RavnexColors.Warning, fontSize = 12.sp)
                     Spacer(Modifier.height(4.dp))
@@ -340,10 +558,14 @@ fun StudioScreen(
             }
         }
 
-        // Progress / Error Banner
+        // Live Progress / Active Job Status
         if (state.isBusy || state.errorMessage != null || state.clips.isNotEmpty()) {
-            SectionCard(title = "İşlem Durumu") {
+            SectionCard(title = "İşlem Durumu" + (state.activeJobId?.let { " · ${it.takeLast(8)}" } ?: "")) {
                 Text(state.phaseMessage, color = RavnexColors.TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                state.transcriptionInfo?.let {
+                    Spacer(Modifier.height(4.dp))
+                    Text("Altyazı: $it", color = RavnexColors.TextSecondary, fontSize = 12.sp)
+                }
                 state.activeProviderInfo?.let {
                     Spacer(Modifier.height(4.dp))
                     Text(it, color = RavnexColors.Purple, fontSize = 12.sp)
@@ -358,10 +580,10 @@ fun StudioScreen(
                     )
                     Spacer(Modifier.height(8.dp))
                     OutlinedButton(
-                        onClick = { ClipPipelineController.cancel() },
+                        onClick = { ClipPipelineController.cancel(context) },
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text("İşlemi İptal Et", color = RavnexColors.Error)
+                        Text("İşlemi İptal Et (Kontrol Noktasını Koru)", color = RavnexColors.Error)
                     }
                 }
                 state.errorMessage?.let { err ->
@@ -375,17 +597,19 @@ fun StudioScreen(
                         modifier = Modifier.fillMaxWidth(),
                         colors = ButtonDefaults.buttonColors(containerColor = RavnexColors.Success)
                     ) {
-                        Text("Üretilen ${state.clips.size} Klibi Görüntüle ve Düzenle", color = Color.Black, fontWeight = FontWeight.Bold)
+                        Text("Üretilen ${state.clips.size} Klibi Görüntüle, SEO & Paylaş", color = Color.Black, fontWeight = FontWeight.Bold)
                     }
                 }
             }
         }
 
-        // Primary Action CTA
+        // Primary CTA
         Button(
             onClick = {
-                ClipPipelineController.generateClips(context) { clips ->
-                    if (clips.isNotEmpty()) onNavigateToClips()
+                if (state.shortSourceWarning != null) {
+                    showShortConfirmDialog = true
+                } else {
+                    launchGeneration()
                 }
             },
             enabled = !state.isBusy && state.source != null,
@@ -394,10 +618,13 @@ fun StudioScreen(
             colors = ButtonDefaults.buttonColors(containerColor = RavnexColors.Accent)
         ) {
             Text(
-                text = if (state.isBusy) "Klipler Hazırlanıyor…"
-                else "${cfg.clipCount} KLİP OLUŞTUR (${cfg.resolution.label} · ${cfg.fps.fps} FPS)",
+                text = when {
+                    state.isBusy -> "Klipler Hazırlanıyor (%${(state.overallProgress * 100).toInt()})…"
+                    cfg.autoProMode -> "OTOMATİK PRO ÜRETİMİ BAŞLAT (${cfg.clipCount} Klip · ${cfg.targetPlatform.shortLabel})"
+                    else -> "${cfg.clipCount} KLİP OLUŞTUR (${cfg.resolution.label} · ${cfg.fps.fps} FPS)"
+                },
                 fontWeight = FontWeight.ExtraBold,
-                fontSize = 15.sp
+                fontSize = 14.sp
             )
         }
 
@@ -407,7 +634,7 @@ fun StudioScreen(
             shape = RoundedCornerShape(12.dp)
         ) {
             Text(
-                "AI Anahtarları & Abonelik Hesaplarını Yönet (Gemini · Groq · NVIDIA · OpenRouter)",
+                "AI Anahtarları, Ücretsiz Mod & Abonelik Hesaplarını Yönet",
                 color = RavnexColors.TextPrimary,
                 fontSize = 12.sp
             )

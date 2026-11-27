@@ -12,11 +12,12 @@ android {
     compileSdk 36
 
     defaultConfig {
+        // Keep exact package ID from V1 (2e9e4da) for upgrade compatibility & API key preservation
         applicationId 'com.ravnex.clip'
         minSdk 26
         targetSdk 35
-        versionCode 10
-        versionName '1.0.0'
+        versionCode 20
+        versionName '2.0.0'
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
         ndk {
             abiFilters 'arm64-v8a', 'armeabi-v7a', 'x86_64'
@@ -40,7 +41,7 @@ android {
         }
         release {
             minifyEnabled false
-            // Always sign release APK so it is directly installable on POCO X8 Pro / Android devices.
+            // Uses persistent RAVNEX_KEYSTORE_PATH when provided in CI secrets; falls back to debug keystore so APK is always signed & installable.
             signingConfig hasReleaseKey ? signingConfigs.release : signingConfigs.debug
         }
     }
@@ -101,7 +102,7 @@ dependencies {
     implementation 'com.squareup.okhttp3:okhttp:4.12.0'
     implementation 'androidx.security:security-crypto:1.1.0'
 
-    // On-device, offline, free: ML Kit face detection (bundled), language ID & translation
+    // On-device, offline, free: ML Kit face detection (bundled with contour/landmark active speaker), language ID & translation
     implementation 'com.google.mlkit:face-detection:16.1.7'
     implementation 'com.google.mlkit:language-id:17.0.6'
     implementation 'com.google.mlkit:translate:17.0.3'

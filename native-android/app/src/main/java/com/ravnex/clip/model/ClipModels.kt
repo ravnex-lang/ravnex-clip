@@ -5,6 +5,34 @@ import android.net.Uri
 import java.io.File
 import java.util.UUID
 
+enum class TargetPlatform(
+    val id: String,
+    val labelTr: String,
+    val shortLabel: String,
+    val recommendedMaxSec: Int,
+    val maxTitleChars: Int,
+    val androidPackages: List<String>
+) {
+    YOUTUBE_SHORTS("youtube_shorts", "YouTube Shorts", "Shorts", 60, 100, listOf("com.google.android.youtube")),
+    TIKTOK("tiktok", "TikTok", "TikTok", 60, 150, listOf("com.zhiliaoapp.musically", "com.ss.android.ugc.trill")),
+    INSTAGRAM_REELS("instagram_reels", "Instagram Reels", "Reels", 60, 125, listOf("com.instagram.android")),
+    FACEBOOK_REELS("facebook_reels", "Facebook Reels", "FB Reels", 60, 125, listOf("com.facebook.katana")),
+    X_VIDEO("x_video", "X (Twitter)", "X", 60, 200, listOf("com.twitter.android"))
+}
+
+enum class QualityProfile(val id: String, val labelTr: String, val multiplier: Float, val descTr: String) {
+    SOURCE_PRESERVE("source", "Kaynak Kaliteyi Koru", 0.95f, "Kaynak bitrate ve netliğini korur, gereksiz şişirmeyi önler"),
+    BALANCED("balanced", "Dengeli", 0.85f, "Hızlı kodlama ve sosyal medya için ideal dosya boyutu"),
+    HIGH("high", "Yüksek (Önerilen)", 1.15f, "Profesyonel netlik, keskin altyazı ve düşük sıkıştırma kaybı"),
+    MAXIMUM("maximum", "Maksimum", 1.55f, "En yüksek bitrate ve detay koruma (daha büyük MP4)")
+}
+
+enum class RenderEngineMode(val id: String, val labelTr: String, val descTr: String) {
+    RAVNEX_LOCAL("local", "RAVNEX Yerel GPU (Varsayılan)", "%100 cihaz içi, ücretsiz, filigransız, çevrimdışı"),
+    CLOUD_ENGINE("cloud", "Harici / Kendi Bulut Motorum", "Yapılandırılan özel FFmpeg/Shotstack/JSON2Video motoru"),
+    HYBRID_ENGINE("hybrid", "Hibrit (Bulut + Yerel Yedek)", "Bulut dener, hata olursa otomatik yerel GPU ile tamamlar")
+}
+
 enum class ResolutionPreset(
     val id: String,
     val label: String,
@@ -16,12 +44,12 @@ enum class ResolutionPreset(
     QHD_2K("2K", "2K", 1440, 2560, true),
     UHD_4K("4K", "4K", 2160, 3840, true);
 
-    fun recommendedBitrate(fps: Int): Int {
+    fun recommendedBitrate(fps: Int, quality: QualityProfile = QualityProfile.HIGH, sourceBitrateBps: Long = 0L): Int {
         val base = when (this) {
             FHD_1080P -> when {
                 fps >= 90 -> 24_000_000
                 fps >= 45 -> 18_000_000
-                else -> 12_000_000
+                else -> 13_000_000
             }
             QHD_2K -> when {
                 fps >= 90 -> 40_000_000
@@ -34,7 +62,13 @@ enum class ResolutionPreset(
                 else -> 40_000_000
             }
         }
-        return base
+        if (quality == QualityProfile.SOURCE_PRESERVE && sourceBitrateBps > 1_500_000L) {
+            // Preserve source clarity without blowing up low-bitrate sources or starving high-bitrate sources.
+            val fpsScale = (fps / 30f).coerceIn(0.8f, 2.2f)
+            val target = (sourceBitrateBps * 1.15f * fpsScale).toLong()
+            return target.coerceIn(6_000_000L, (base * 1.6f).toLong()).toInt()
+        }
+        return (base * quality.multiplier).toInt().coerceIn(4_500_000, 75_000_000)
     }
 }
 
@@ -52,28 +86,30 @@ enum class FpsOption(val fps: Int, val optional: Boolean = false) {
 }
 
 enum class CropMode(val labelTr: String, val descriptionTr: String) {
-    SMART_AUTO("Akıllı Otomatik", "Yüz takibi + hareket algılama (sahne kesmelerine duyarlı)"),
-    FACE_TRACK("Yüz Takibi", "ML Kit yüz algılama ile konuşmacıyı odakta tutar"),
-    OBJECT_TRACK("Hareket & Konu", "Hareketli nesne veya sahne merkezini takip eder"),
-    CENTER("Merkez 9:16", "Videoyu tam ortadan 9:16 keser"),
-    FIT("Sığdır", "Tüm yatay kareyi bozmadan 9:16 içine yerleştirir"),
-    BLUR_BG("Bulanık Arka Plan", "Yatay videoyu ortada korur, arkayı bulanık 9:16 doldurur"),
+    SMART_AUTO("Akıllı Otomatik", "Sahneye göre aktif konuşmacı, çift ekran, oyun veya hareket modunu otomatik seçer"),
+    FACE_TRACK("Konuşmacı Takibi", "Aktif dudak hareketi ve yüz takibiyle konuşanı odakta tutar"),
+    OBJECT_TRACK("Ana Nesne & Hareket", "Hareketli nesneyi veya sahne odak noktasını takip eder"),
+    SPLIT_SCREEN("Bölünmüş Ekran", "İki konuşmacılı podcast/röportajda üst-alt çift kadraj uygular"),
+    GAMING_FACECAM("Oyun + Yüz Kamerası", "Üstte yüz kamerası, altta ana oyun/ekran görüntüsü oluşturur"),
+    FIT("Tam Görüntü", "Yatay kareyi kesmeden 9:16 içine eksiksiz yerleştirir"),
+    BLUR_BG("Bulanık Arka Plan", "Yatay videoyu ortada net korur, arkayı bulanık 9:16 doldurur"),
     MANUAL("Manuel Kadraj", "Yatay/dikey odak ve yakınlaştırmayı siz belirlersiniz")
 }
 
 data class CropKeyframe(
     val timeMs: Long,
-    /** Normalized horizontal center [0..1] in upright display coordinates. */
+    /** Primary focus horizontal center [0..1] in upright display coordinates. */
     val centerX: Float,
-    /** Normalized vertical center [0..1] in upright display coordinates. */
+    /** Primary focus vertical center [0..1] in upright display coordinates. */
     val centerY: Float,
-    /** Optional zoom multiplier >= 1.0f. */
     val zoom: Float = 1.0f,
-    /** True when a hard scene cut occurs here (camera snaps without slow pan). */
-    val isSceneCut: Boolean = false
+    val isSceneCut: Boolean = false,
+    /** Secondary focus point used in SPLIT_SCREEN (speaker B) or GAMING_FACECAM (corner webcam). */
+    val secondaryX: Float = 0.78f,
+    val secondaryY: Float = 0.42f,
+    val secondaryZoom: Float = 1.15f
 )
 
-/** Normalized UV crop rectangle in [0..1] of upright source display frame. */
 data class NormalizedCropRect(
     val left: Float,
     val top: Float,
@@ -93,21 +129,48 @@ data class SubtitleCue(
     val endMs: Long,
     val text: String,
     val translatedText: String? = null,
+    val speakerLabel: String? = null,
     val words: List<SubtitleWord> = emptyList()
 )
 
-enum class SubtitlePosition(val labelTr: String) {
-    TOP("Üst"),
-    MIDDLE("Orta"),
-    BOTTOM("Alt")
+enum class SubtitlePosition(val labelTr: String, val defaultYFraction: Float) {
+    TOP("Üst", 0.14f),
+    MIDDLE("Orta", 0.50f),
+    BOTTOM("Alt", 0.80f)
 }
 
-enum class SubtitlePreset(val labelTr: String) {
-    MODERN_BOLD("Kalın Modern"),
-    YELLOW_POP("Sarı Vurgu"),
-    BOXED_CLEAN("Arka Plan Kutusu"),
-    MINIMAL_SHADOW("Minimal Gölge"),
-    KARAOKE_HIGHLIGHT("Kelime Vurgulu")
+enum class SubtitleFontFamily(val id: String, val labelTr: String, val androidFamily: String, val styleFlags: Int) {
+    SANS_BLACK("sans_black", "Kalın Modern", "sans-serif-black", android.graphics.Typeface.BOLD),
+    SANS_BOLD("sans_bold", "Temiz Sans", "sans-serif", android.graphics.Typeface.BOLD),
+    SANS_CONDENSED("sans_condensed", "Dar / Başlık", "sans-serif-condensed", android.graphics.Typeface.BOLD),
+    SANS_MEDIUM("sans_medium", "Dengeli Orta", "sans-serif-medium", android.graphics.Typeface.NORMAL),
+    SERIF_BOLD("serif_bold", "Sinematik Serif", "serif", android.graphics.Typeface.BOLD),
+    MONO_BOLD("mono_bold", "Oyun / Mono", "monospace", android.graphics.Typeface.BOLD)
+}
+
+enum class SubtitleAnimation(val id: String, val labelTr: String) {
+    NONE("none", "Sabit"),
+    WORD_HIGHLIGHT("word_highlight", "Kelime Vurgusu"),
+    KARAOKE_POP("karaoke_pop", "Karaoke Pop"),
+    SOFT_FADE("soft_fade", "Yumuşak Giriş")
+}
+
+/** 14 modern studio presets (>= 12 required) covering Shorts, Reels, TikTok, Podcasts, News, Gaming & Bilingual. */
+enum class SubtitlePreset(val id: String, val labelTr: String) {
+    MODERN_BOLD("modern_bold", "Kalın Modern"),
+    HORMOZI_YELLOW("hormozi_yellow", "Hormozi Sarı Karaoke"),
+    NEON_PURPLE("neon_purple", "RAVNEX Mor Vurgu"),
+    YELLOW_POP("yellow_pop", "Altın Sarı Vurgu"),
+    BOXED_CLEAN("boxed_clean", "Podcast Kutu"),
+    MINIMAL_SHADOW("minimal_shadow", "Minimal Gölge"),
+    CRIMSON_HOOK("crimson_hook", "Kırmızı Kanca"),
+    CYAN_FLOW("cyan_flow", "Turkuaz Akış"),
+    GREEN_VIRAL("green_viral", "Neon Yeşil Viral"),
+    CINEMA_SERIF("cinema_serif", "Sinematik Serif"),
+    YELLOW_BOX_BLACK("yellow_box_black", "Sarı Bant / Siyah"),
+    GAMING_ARCADE("gaming_arcade", "Oyun / Arcade"),
+    NEWS_LOWER("news_lower", "Haber Bandı"),
+    DUAL_BILINGUAL_PRO("dual_bilingual_pro", "Çift Dil Pro")
 }
 
 enum class TranslationDisplayMode(val labelTr: String) {
@@ -130,62 +193,123 @@ enum class LanguageOption(val code: String, val labelTr: String) {
 data class SubtitleStyle(
     val enabled: Boolean = true,
     val preset: SubtitlePreset = SubtitlePreset.MODERN_BOLD,
+    val fontFamily: SubtitleFontFamily = SubtitleFontFamily.SANS_BLACK,
     val position: SubtitlePosition = SubtitlePosition.BOTTOM,
+    /** Fine vertical anchor [0.10..0.88] when customized; null uses position default. */
+    val customVerticalY: Float? = null,
+    /** Fine horizontal offset [-0.15..0.15]; 0.0 keeps strict independent center alignment. */
+    val horizontalOffsetFraction: Float = 0f,
     val textSizePx: Float = 62f,
     val textColor: Int = Color.WHITE,
     val highlightColor: Int = Color.rgb(255, 224, 51),
     val strokeColor: Int = Color.BLACK,
     val strokeWidthPx: Float = 7f,
+    val shadowRadiusPx: Float = 6f,
+    val backgroundColor: Int = Color.rgb(10, 10, 16),
     val backgroundAlpha: Int = 155,
-    val maxCharsPerLine: Int = 26,
+    val lineSpacingMultiplier: Float = 1.24f,
+    /** Default max 2 lines per screen (user can customize 1..3). */
+    val maxLines: Int = 2,
+    /** Legacy char hint kept only as fallback; V2 wraps by real Paint pixel width! */
+    val maxCharsPerLine: Int = 34,
+    val animation: SubtitleAnimation = SubtitleAnimation.NONE,
     val wordHighlightAnimation: Boolean = false,
-    val translationMode: TranslationDisplayMode = TranslationDisplayMode.ORIGINAL_ONLY
+    val translationMode: TranslationDisplayMode = TranslationDisplayMode.ORIGINAL_ONLY,
+    val customPresetName: String? = null
 ) {
     fun withPreset(newPreset: SubtitlePreset): SubtitleStyle = when (newPreset) {
         SubtitlePreset.MODERN_BOLD -> copy(
-            preset = newPreset,
-            textColor = Color.WHITE,
-            highlightColor = Color.rgb(255, 224, 51),
-            strokeColor = Color.BLACK,
-            strokeWidthPx = 7f,
-            backgroundAlpha = 150,
-            wordHighlightAnimation = false
+            preset = newPreset, fontFamily = SubtitleFontFamily.SANS_BLACK,
+            textColor = Color.WHITE, highlightColor = Color.rgb(255, 224, 51),
+            strokeColor = Color.BLACK, strokeWidthPx = 7f, shadowRadiusPx = 6f,
+            backgroundColor = Color.rgb(10, 10, 16), backgroundAlpha = 150,
+            animation = SubtitleAnimation.NONE, wordHighlightAnimation = false
+        )
+        SubtitlePreset.HORMOZI_YELLOW -> copy(
+            preset = newPreset, fontFamily = SubtitleFontFamily.SANS_BLACK,
+            textSizePx = 70f, textColor = Color.WHITE, highlightColor = Color.rgb(255, 232, 31),
+            strokeColor = Color.BLACK, strokeWidthPx = 10f, shadowRadiusPx = 8f,
+            backgroundAlpha = 0, animation = SubtitleAnimation.KARAOKE_POP, wordHighlightAnimation = true
+        )
+        SubtitlePreset.NEON_PURPLE -> copy(
+            preset = newPreset, fontFamily = SubtitleFontFamily.SANS_BLACK,
+            textColor = Color.WHITE, highlightColor = Color.rgb(164, 146, 255),
+            strokeColor = Color.rgb(24, 12, 54), strokeWidthPx = 8f, shadowRadiusPx = 10f,
+            backgroundColor = Color.rgb(26, 18, 52), backgroundAlpha = 140,
+            animation = SubtitleAnimation.WORD_HIGHLIGHT, wordHighlightAnimation = true
         )
         SubtitlePreset.YELLOW_POP -> copy(
-            preset = newPreset,
-            textColor = Color.rgb(255, 230, 48),
-            highlightColor = Color.WHITE,
-            strokeColor = Color.BLACK,
-            strokeWidthPx = 9f,
-            backgroundAlpha = 95,
-            wordHighlightAnimation = false
+            preset = newPreset, fontFamily = SubtitleFontFamily.SANS_BLACK,
+            textColor = Color.rgb(255, 230, 48), highlightColor = Color.WHITE,
+            strokeColor = Color.BLACK, strokeWidthPx = 9f, shadowRadiusPx = 6f,
+            backgroundAlpha = 90, animation = SubtitleAnimation.NONE, wordHighlightAnimation = false
         )
         SubtitlePreset.BOXED_CLEAN -> copy(
-            preset = newPreset,
-            textColor = Color.WHITE,
-            highlightColor = Color.rgb(108, 99, 255),
-            strokeColor = Color.BLACK,
-            strokeWidthPx = 3f,
-            backgroundAlpha = 205,
-            wordHighlightAnimation = false
+            preset = newPreset, fontFamily = SubtitleFontFamily.SANS_BOLD,
+            textColor = Color.WHITE, highlightColor = Color.rgb(108, 99, 255),
+            strokeColor = Color.BLACK, strokeWidthPx = 2.5f, shadowRadiusPx = 2f,
+            backgroundColor = Color.rgb(12, 14, 22), backgroundAlpha = 215,
+            animation = SubtitleAnimation.NONE, wordHighlightAnimation = false
         )
         SubtitlePreset.MINIMAL_SHADOW -> copy(
-            preset = newPreset,
-            textColor = Color.WHITE,
-            highlightColor = Color.rgb(255, 224, 51),
-            strokeColor = Color.BLACK,
-            strokeWidthPx = 6f,
-            backgroundAlpha = 0,
-            wordHighlightAnimation = false
+            preset = newPreset, fontFamily = SubtitleFontFamily.SANS_MEDIUM,
+            textSizePx = 56f, textColor = Color.WHITE, highlightColor = Color.rgb(255, 224, 51),
+            strokeColor = Color.BLACK, strokeWidthPx = 4f, shadowRadiusPx = 10f,
+            backgroundAlpha = 0, animation = SubtitleAnimation.SOFT_FADE, wordHighlightAnimation = false
         )
-        SubtitlePreset.KARAOKE_HIGHLIGHT -> copy(
-            preset = newPreset,
-            textColor = Color.WHITE,
-            highlightColor = Color.rgb(255, 215, 0),
-            strokeColor = Color.BLACK,
-            strokeWidthPx = 8f,
-            backgroundAlpha = 145,
-            wordHighlightAnimation = true
+        SubtitlePreset.CRIMSON_HOOK -> copy(
+            preset = newPreset, fontFamily = SubtitleFontFamily.SANS_BLACK,
+            textColor = Color.WHITE, highlightColor = Color.rgb(255, 72, 102),
+            strokeColor = Color.BLACK, strokeWidthPx = 8f, shadowRadiusPx = 7f,
+            backgroundColor = Color.rgb(34, 8, 16), backgroundAlpha = 145,
+            animation = SubtitleAnimation.KARAOKE_POP, wordHighlightAnimation = true
+        )
+        SubtitlePreset.CYAN_FLOW -> copy(
+            preset = newPreset, fontFamily = SubtitleFontFamily.SANS_BOLD,
+            textColor = Color.rgb(235, 252, 255), highlightColor = Color.rgb(46, 232, 255),
+            strokeColor = Color.rgb(6, 28, 38), strokeWidthPx = 7f, shadowRadiusPx = 8f,
+            backgroundAlpha = 110, animation = SubtitleAnimation.WORD_HIGHLIGHT, wordHighlightAnimation = true
+        )
+        SubtitlePreset.GREEN_VIRAL -> copy(
+            preset = newPreset, fontFamily = SubtitleFontFamily.SANS_BLACK,
+            textColor = Color.WHITE, highlightColor = Color.rgb(74, 245, 132),
+            strokeColor = Color.BLACK, strokeWidthPx = 9f, shadowRadiusPx = 7f,
+            backgroundAlpha = 0, animation = SubtitleAnimation.KARAOKE_POP, wordHighlightAnimation = true
+        )
+        SubtitlePreset.CINEMA_SERIF -> copy(
+            preset = newPreset, fontFamily = SubtitleFontFamily.SERIF_BOLD,
+            textSizePx = 58f, textColor = Color.rgb(250, 246, 236), highlightColor = Color.rgb(255, 214, 120),
+            strokeColor = Color.BLACK, strokeWidthPx = 4f, shadowRadiusPx = 12f,
+            backgroundAlpha = 0, animation = SubtitleAnimation.SOFT_FADE, wordHighlightAnimation = false
+        )
+        SubtitlePreset.YELLOW_BOX_BLACK -> copy(
+            preset = newPreset, fontFamily = SubtitleFontFamily.SANS_CONDENSED,
+            textSizePx = 64f, textColor = Color.rgb(14, 14, 18), highlightColor = Color.rgb(185, 20, 45),
+            strokeColor = Color.TRANSPARENT, strokeWidthPx = 0f, shadowRadiusPx = 0f,
+            backgroundColor = Color.rgb(255, 218, 36), backgroundAlpha = 240,
+            animation = SubtitleAnimation.NONE, wordHighlightAnimation = false
+        )
+        SubtitlePreset.GAMING_ARCADE -> copy(
+            preset = newPreset, fontFamily = SubtitleFontFamily.MONO_BOLD,
+            textSizePx = 56f, textColor = Color.rgb(255, 255, 255), highlightColor = Color.rgb(0, 245, 212),
+            strokeColor = Color.rgb(120, 20, 140), strokeWidthPx = 7f, shadowRadiusPx = 10f,
+            backgroundColor = Color.rgb(14, 8, 28), backgroundAlpha = 175,
+            animation = SubtitleAnimation.WORD_HIGHLIGHT, wordHighlightAnimation = true
+        )
+        SubtitlePreset.NEWS_LOWER -> copy(
+            preset = newPreset, fontFamily = SubtitleFontFamily.SANS_CONDENSED,
+            textSizePx = 58f, textColor = Color.WHITE, highlightColor = Color.rgb(255, 196, 0),
+            strokeColor = Color.BLACK, strokeWidthPx = 2f, shadowRadiusPx = 0f,
+            backgroundColor = Color.rgb(18, 22, 34), backgroundAlpha = 235,
+            animation = SubtitleAnimation.NONE, wordHighlightAnimation = false
+        )
+        SubtitlePreset.DUAL_BILINGUAL_PRO -> copy(
+            preset = newPreset, fontFamily = SubtitleFontFamily.SANS_BOLD,
+            textSizePx = 56f, textColor = Color.WHITE, highlightColor = Color.rgb(255, 224, 51),
+            strokeColor = Color.BLACK, strokeWidthPx = 6f, shadowRadiusPx = 5f,
+            backgroundColor = Color.rgb(10, 12, 20), backgroundAlpha = 180,
+            animation = SubtitleAnimation.NONE, wordHighlightAnimation = false,
+            translationMode = TranslationDisplayMode.DUAL_BILINGUAL
         )
     }
 }
@@ -194,7 +318,8 @@ data class EnhancementConfig(
     val enabled: Boolean = false,
     val sharpness: Float = 0.25f,
     val contrast: Float = 1.06f,
-    val saturation: Float = 1.08f
+    val saturation: Float = 1.08f,
+    val audioNormalize: Boolean = true
 )
 
 data class VideoMetadata(
@@ -213,11 +338,36 @@ data class VideoMetadata(
     val bitrateBps: Long,
     val fileSizeBytes: Long
 ) {
-    /** Upright display width after applying rotation metadata. */
     val displayWidth: Int get() = if (rotationDegrees == 90 || rotationDegrees == 270) codedHeight else codedWidth
-    /** Upright display height after applying rotation metadata. */
     val displayHeight: Int get() = if (rotationDegrees == 90 || rotationDegrees == 270) codedWidth else codedHeight
+
+    /** Unique fingerprint preventing transcript/subtitle leakage across different source videos. */
+    val fingerprint: String
+        get() = "${displayName}_${fileSizeBytes}_${durationMs}_${codedWidth}x${codedHeight}"
+
+    /** True when source video looks suspiciously short (e.g., accidentally re-picked a 17s exported clip). */
+    fun isShortForMultiClip(minDurationSec: Int, requestedCount: Int): Boolean {
+        val requiredMs = (minDurationSec * requestedCount * 1000L).coerceAtLeast(25_000L)
+        return durationMs < requiredMs
+    }
 }
+
+data class SeoPackage(
+    val platform: TargetPlatform,
+    val primaryTitle: String,
+    val alternativeTitles: List<String>,
+    val description: String,
+    val keywords: List<String>,
+    val hashtags: List<String>,
+    val youtubeTags: List<String>,
+    val coverHeadline: String,
+    val summary: String,
+    val targetAudience: String,
+    val hookSuggestion: String,
+    /** Always clearly marked as heuristic/AI estimate, NEVER real platform trend data or guaranteed views. */
+    val estimatedRetentionLabel: String,
+    val generatedBy: String
+)
 
 enum class ClipStatus {
     PENDING,
@@ -237,11 +387,16 @@ data class ExportedVideoInfo(
     val hasAudio: Boolean,
     val videoCodec: String,
     val encoderUsed: String,
+    val healthCheckPassed: Boolean = true,
+    val healthNote: String? = null,
     val savedGalleryUri: String? = null
 )
 
 data class ClipCandidate(
     val id: String = UUID.randomUUID().toString(),
+    val jobId: String = "",
+    val sourceFingerprint: String = "",
+    val sourceDisplayName: String = "",
     val index: Int,
     val title: String,
     val startMs: Long,
@@ -250,12 +405,16 @@ data class ClipCandidate(
     val reason: String,
     val selectionSource: String,
     val cropMode: CropMode = CropMode.SMART_AUTO,
+    /** Resolved concrete layout chosen by SMART_AUTO director (e.g., FACE_TRACK, SPLIT_SCREEN, OBJECT_TRACK). */
+    val resolvedCropMode: CropMode = CropMode.FACE_TRACK,
     val manualFocusX: Float = 0.5f,
     val manualFocusY: Float = 0.5f,
     val manualZoom: Float = 1.0f,
     val cropTrack: List<CropKeyframe> = emptyList(),
     val subtitles: List<SubtitleCue> = emptyList(),
     val subtitleStyle: SubtitleStyle = SubtitleStyle(),
+    val seo: SeoPackage? = null,
+    val coverImageFile: File? = null,
     val outputFile: File? = null,
     val exportInfo: ExportedVideoInfo? = null,
     val status: ClipStatus = ClipStatus.PENDING,
@@ -265,18 +424,47 @@ data class ClipCandidate(
     val durationMs: Long get() = (endMs - startMs).coerceAtLeast(0L)
 }
 
+data class AiUsageEvent(
+    val timestampMs: Long = System.currentTimeMillis(),
+    val taskLabel: String,
+    val providerName: String,
+    val model: String,
+    val costTier: String,
+    val success: Boolean,
+    val detail: String
+)
+
+data class JobRecord(
+    val jobId: String,
+    val createdAtMs: Long,
+    val sourceFingerprint: String,
+    val sourceDisplayName: String,
+    val sourceDurationMs: Long,
+    val sourceResolution: String,
+    val sourceFps: Float,
+    val platform: TargetPlatform,
+    val clips: List<ClipCandidate>,
+    val completed: Boolean
+)
+
 data class ExportConfig(
+    val autoProMode: Boolean = true,
+    val targetPlatform: TargetPlatform = TargetPlatform.YOUTUBE_SHORTS,
     val resolution: ResolutionPreset = ResolutionPreset.FHD_1080P,
     val fps: FpsOption = FpsOption.FPS_30,
+    val qualityProfile: QualityProfile = QualityProfile.HIGH,
+    val renderEngine: RenderEngineMode = RenderEngineMode.RAVNEX_LOCAL,
     val minDurationSec: Int = 10,
     val maxDurationSec: Int = 60,
     val clipCount: Int = 3,
+    val excludePreviousClips: Boolean = true,
     val cropMode: CropMode = CropMode.SMART_AUTO,
     val manualFocusX: Float = 0.5f,
     val manualFocusY: Float = 0.5f,
     val manualZoom: Float = 1.0f,
     val subtitleStyle: SubtitleStyle = SubtitleStyle(),
-    val speechLanguage: String = "tr",
+    val speechLanguage: String = "auto",
     val translateTo: LanguageOption = LanguageOption.NONE,
-    val enhancement: EnhancementConfig = EnhancementConfig()
+    val enhancement: EnhancementConfig = EnhancementConfig(),
+    val generateSeoAndCover: Boolean = true
 )

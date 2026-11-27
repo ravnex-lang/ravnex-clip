@@ -77,6 +77,37 @@ object GallerySaver {
         }
     }
 
+    fun saveImageToGallery(context: Context, imageFile: File, displayName: String): Uri {
+        require(imageFile.exists() && imageFile.length() > 512L) { "Kaydedilecek kapak görseli bulunamadı." }
+        val cleanName = displayName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+            .let { if (it.endsWith(".jpg", ignoreCase = true)) it else "$it.jpg" }
+
+        val values = ContentValues().apply {
+            put(MediaStore.Images.Media.DISPLAY_NAME, cleanName)
+            put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/RAVNEX Clip")
+                put(MediaStore.Images.Media.IS_PENDING, 1)
+            }
+        }
+        val resolver = context.contentResolver
+        val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+            ?: throw IllegalStateException("Kapak galeri kaydı oluşturulamadı.")
+        try {
+            resolver.openOutputStream(uri)?.use { out ->
+                FileInputStream(imageFile).use { input -> input.copyTo(out, 1 shl 16) }
+            } ?: throw IllegalStateException("Galeri çıkış akışı açılamadı.")
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val done = ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }
+                resolver.update(uri, done, null, null)
+            }
+            return uri
+        } catch (e: Exception) {
+            runCatching { resolver.delete(uri, null, null) }
+            throw e
+        }
+    }
+
     fun saveAllToGallery(context: Context, clips: List<ClipCandidate>): Int {
         var saved = 0
         val stamp = System.currentTimeMillis()
@@ -107,6 +138,27 @@ object GallerySaver {
                     zos.write(srt.toByteArray(Charsets.UTF_8))
                     zos.closeEntry()
                 }
+                clip.coverImageFile?.takeIf { it.exists() }?.let { cov ->
+                    zos.putNextEntry(ZipEntry("${baseName}_cover.jpg"))
+                    FileInputStream(cov).use { it.copyTo(zos, 1 shl 16) }
+                    zos.closeEntry()
+                }
+                clip.seo?.let { seo ->
+                    val txt = buildString {
+                        appendLine("Platform: ${seo.platform.labelTr}")
+                        appendLine("Ana Başlık: ${seo.primaryTitle}")
+                        appendLine("Alternatifler: ${seo.alternativeTitles.joinToString(" | ")}")
+                        appendLine("Açıklama:\n${seo.description}")
+                        appendLine("Hashtagler: ${seo.hashtags.joinToString(" ")}")
+                        appendLine("YouTube Etiketleri: ${seo.youtubeTags.joinToString(", ")}")
+                        appendLine("Kapak Metni: ${seo.coverHeadline}")
+                        appendLine("Tahmini İzlenme Tutma: ${seo.estimatedRetentionLabel}")
+                        appendLine("Kaynak: ${seo.generatedBy}")
+                    }
+                    zos.putNextEntry(ZipEntry("${baseName}_seo.txt"))
+                    zos.write(txt.toByteArray(Charsets.UTF_8))
+                    zos.closeEntry()
+                }
             }
         }
         return zipFile
@@ -127,6 +179,7 @@ object GallerySaver {
         val intent = Intent(Intent.ACTION_SEND).apply {
             type = mime
             putExtra(Intent.EXTRA_STREAM, uri)
+            clipData = ClipData.newRawUri(chooserTitle, uri)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         context.startActivity(Intent.createChooser(intent, chooserTitle).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
@@ -149,29 +202,14 @@ object GallerySaver {
         return InstalledAppStatus(false, null, null)
     }
 
-    /** Sends an exported MP4 clip directly into CapCut or Alight Motion (or Play Store if not installed). */
+    /** Backwards-compatible wrapper routing through V2 ExternalIntegrations verified transfer. */
     fun sendClipToEditorApp(context: Context, editor: EditorAppIntegration, videoFile: File): Boolean {
-        val status = detectInstalledApp(context, editor.packages)
-        if (!status.installed || status.packageName == null) {
-            val storeIntent = Intent(Intent.ACTION_VIEW, Uri.parse(editor.playStoreUrl))
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            runCatching { context.startActivity(storeIntent) }
+        val res = com.ravnex.clip.integrations.ExternalIntegrations.transferClipToEditor(context, editor, videoFile)
+        if (res.status == com.ravnex.clip.integrations.TransferStatus.APP_NOT_INSTALLED) {
+            com.ravnex.clip.integrations.ExternalIntegrations.openPlayStoreOrWeb(context, editor)
             return false
         }
-        val uri = contentUriFor(context, videoFile)
-        val intent = Intent(Intent.ACTION_SEND).apply {
-            type = "video/mp4"
-            `package` = status.packageName
-            putExtra(Intent.EXTRA_STREAM, uri)
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-        return try {
-            context.startActivity(intent)
-            true
-        } catch (_: Throwable) {
-            shareFile(context, videoFile, "video/mp4", "${editor.displayName} ile Aç")
-            true
-        }
+        return res.status == com.ravnex.clip.integrations.TransferStatus.TRANSFERRED_DIRECT
     }
 
     /** Real network + local app test for consumer subscription bridges (Google AI Pro, ChatGPT Plus, Claude Web, Flow). */

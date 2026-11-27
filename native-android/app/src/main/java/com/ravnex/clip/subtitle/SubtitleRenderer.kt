@@ -6,12 +6,12 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Typeface
+import com.ravnex.clip.model.SubtitleAnimation
 import com.ravnex.clip.model.SubtitleCue
 import com.ravnex.clip.model.SubtitlePosition
 import com.ravnex.clip.model.SubtitleStyle
 import com.ravnex.clip.model.TranslationDisplayMode
 import kotlin.math.abs
-import kotlin.math.ceil
 
 data class MeasuredSubtitleLine(
     val text: String,
@@ -25,73 +25,67 @@ data class MeasuredSubtitleLine(
 )
 
 /**
- * Pure layout geometry calculator (Android Paint-free core so exact centering can be unit-tested on JVM).
- * EVERY SINGLE LINE is centered independently using its OWN measured width:
- *     x_i = (canvasWidth - width_i) / 2f
- * Never uses StaticLayout or DynamicLayout, eliminating 2nd/3rd line horizontal drift completely.
+ * Pure layout geometry calculator (Android Paint-free core so pixel-width wrapping and
+ * independent per-line centering are 100% JVM unit-testable).
+ *
+ * V2 Upgrades:
+ *  - Wraps by REAL measured pixel width against safeWidth (never early character-count wrapping!).
+ *  - Optimal balanced 2-line split minimizing |width(line1) - width(line2)| so captions look studio-grade.
+ *  - Default max 2 lines (configurable 1..3).
+ *  - EVERY SINGLE LINE is centered independently using its OWN measured width:
+ *        x_i = (canvasWidth - width_i) / 2f + horizontalOffsetPx
+ *    Zero StaticLayout / DynamicLayout drift!
  */
 object SubtitleLayoutMath {
 
     /**
-     * Turkish-safe word wrapping with balanced line distribution.
-     * Never splits a word in the middle; if 2+ lines are needed, balances word widths so
-     * a 6-word Turkish phrase wraps nicely as 3+3 instead of 5+1.
+     * Wraps [text] using exact measured pixel widths up to [maxPixelWidth] and [maxLines].
+     * Never splits a word in half. When 2 lines are required, picks the split point that balances
+     * both lines visually while maximizing use of the horizontal safe area.
      */
-    fun wrapBalanced(text: String, maxCharsPerLine: Int): List<String> {
+    fun wrapByPixelWidth(
+        text: String,
+        maxPixelWidth: Float,
+        maxLines: Int = 2,
+        measureWidth: (String) -> Float
+    ): List<String> {
         val cleaned = text.replace(Regex("\\s+"), " ").trim()
         if (cleaned.isEmpty()) return emptyList()
-        val limit = maxCharsPerLine.coerceAtLeast(8)
-        if (cleaned.length <= limit) return listOf(cleaned)
-
         val words = cleaned.split(' ').filter { it.isNotEmpty() }
-        if (words.size == 1) return words
+        if (words.size == 1 || maxLines <= 1) return listOf(cleaned)
 
-        // Greedy count tells us the minimal number of lines needed.
-        val greedy = wrapGreedy(words, limit)
-        if (greedy.size <= 1) return greedy
+        // Fits comfortably on 1 single line -> NEVER break early!
+        if (measureWidth(cleaned) <= maxPixelWidth) return listOf(cleaned)
 
-        // Rebalance across `greedy.size` lines using target char budget per line.
-        val targetLines = greedy.size.coerceAtMost(3)
-        val totalChars = cleaned.length
-        val idealPerLine = ceil(totalChars.toDouble() / targetLines).toInt().coerceAtMost(limit)
-
-        val balanced = mutableListOf<String>()
-        var idx = 0
-        for (lineIdx in 0 until targetLines) {
-            if (idx >= words.size) break
-            val remainingLines = targetLines - lineIdx
-            if (remainingLines == 1) {
-                // Put rest of words, wrapping greedily if still over hard limit.
-                balanced += wrapGreedy(words.subList(idx, words.size), limit)
-                idx = words.size
-                break
-            }
-            val sb = StringBuilder()
-            while (idx < words.size) {
-                val w = words[idx]
-                val nextLen = if (sb.isEmpty()) w.length else sb.length + 1 + w.length
-                val wordsLeftAfter = words.size - idx - 1
-                if (sb.isNotEmpty() && nextLen > limit) break
-                if (sb.isNotEmpty() && sb.length >= idealPerLine - 2 && wordsLeftAfter >= remainingLines - 1) {
-                    // Decide whether adding w brings us closer to idealPerLine without exceeding limit.
-                    val diffWithout = abs(idealPerLine - sb.length)
-                    val diffWith = abs(idealPerLine - nextLen)
-                    if (diffWith > diffWithout) break
+        // Try optimal balanced 2-line split first (best visual aesthetic for Shorts/Reels/TikTok).
+        var bestSplitIdx = -1
+        var bestDiff = Float.MAX_VALUE
+        for (i in 1 until words.size) {
+            val l1 = words.subList(0, i).joinToString(" ")
+            val l2 = words.subList(i, words.size).joinToString(" ")
+            val w1 = measureWidth(l1)
+            val w2 = measureWidth(l2)
+            if (w1 <= maxPixelWidth && w2 <= maxPixelWidth) {
+                val diff = abs(w1 - w2)
+                if (diff < bestDiff) {
+                    bestDiff = diff
+                    bestSplitIdx = i
                 }
-                if (sb.isNotEmpty()) sb.append(' ')
-                sb.append(w)
-                idx++
             }
-            if (sb.isNotEmpty()) balanced += sb.toString()
         }
-        return balanced.ifEmpty { greedy }
-    }
+        if (bestSplitIdx > 0) {
+            return listOf(
+                words.subList(0, bestSplitIdx).joinToString(" "),
+                words.subList(bestSplitIdx, words.size).joinToString(" ")
+            )
+        }
 
-    private fun wrapGreedy(words: List<String>, limit: Int): List<String> {
+        // Greedy pixel wrap up to maxLines (caller will shrink font size if still overflowing).
         val lines = mutableListOf<String>()
         val cur = StringBuilder()
         for (w in words) {
-            if (cur.isNotEmpty() && cur.length + 1 + w.length > limit) {
+            val candidate = if (cur.isEmpty()) w else "$cur $w"
+            if (cur.isNotEmpty() && measureWidth(candidate) > maxPixelWidth) {
                 lines += cur.toString()
                 cur.clear()
             }
@@ -99,12 +93,45 @@ object SubtitleLayoutMath {
             cur.append(w)
         }
         if (cur.isNotEmpty()) lines += cur.toString()
+
+        // If user capped maxLines (e.g. 2) and greedy produced more, merge tail evenly into maxLines
+        // so caller's font-size auto-fit shrinks smoothly to fit cleanly inside maxLines!
+        if (lines.size > maxLines) {
+            return rebalanceWordCount(words, maxLines)
+        }
         return lines
     }
 
+    private fun rebalanceWordCount(words: List<String>, lineCount: Int): List<String> {
+        val target = lineCount.coerceIn(1, words.size)
+        val out = mutableListOf<String>()
+        val totalChars = words.sumOf { it.length + 1 }
+        val targetPerLine = (totalChars.toFloat() / target).coerceAtLeast(6f)
+        var idx = 0
+        for (l in 0 until target) {
+            val sb = StringBuilder()
+            val remainingLines = target - l
+            while (idx < words.size) {
+                val wordsLeftAfter = words.size - idx - 1
+                if (remainingLines > 1 && sb.isNotEmpty() && sb.length >= targetPerLine && wordsLeftAfter >= remainingLines - 1) {
+                    break
+                }
+                if (sb.isNotEmpty()) sb.append(' ')
+                sb.append(words[idx])
+                idx++
+            }
+            if (sb.isNotEmpty()) out += sb.toString()
+        }
+        return out
+    }
+
+    /** Backwards-compatible character-based wrapper kept for legacy callers & unit tests. */
+    fun wrapBalanced(text: String, maxCharsPerLine: Int): List<String> =
+        wrapByPixelWidth(text, maxCharsPerLine.coerceAtLeast(8).toFloat(), maxLines = 3) { it.length.toFloat() }
+
     /**
-     * Computes independent centered X coordinate for each line.
-     * Guarantee: (line.x + line.lineWidth / 2f) == canvasWidth / 2f for EVERY line.
+     * Computes independent centered X coordinate for EVERY line.
+     * Guarantee: when horizontalOffsetFraction == 0, (line.x + line.lineWidth / 2f) == canvasWidth / 2f.
      */
     fun computeCenteredLines(
         primaryLines: List<String>,
@@ -115,20 +142,31 @@ object SubtitleLayoutMath {
         lineHeight: Float,
         ascent: Float,
         descent: Float,
+        customVerticalY: Float? = null,
+        horizontalOffsetFraction: Float = 0f,
         measureWidth: (String, Boolean) -> Float
     ): List<MeasuredSubtitleLine> {
         val allEntries = primaryLines.map { it to false } + secondaryLines.map { it to true }
         if (allEntries.isEmpty()) return emptyList()
 
-        val secondaryGap = if (primaryLines.isNotEmpty() && secondaryLines.isNotEmpty()) lineHeight * 0.22f else 0f
+        val secondaryGap = if (primaryLines.isNotEmpty() && secondaryLines.isNotEmpty()) lineHeight * 0.20f else 0f
         val totalBlockHeight = allEntries.size * lineHeight + secondaryGap
 
-        val startTop = when (position) {
-            SubtitlePosition.TOP -> canvasHeight * 0.11f
-            SubtitlePosition.MIDDLE -> (canvasHeight - totalBlockHeight) / 2f
-            SubtitlePosition.BOTTOM -> canvasHeight * 0.84f - totalBlockHeight // 16% Shorts/Reels UI safe zone
-        }.coerceIn(canvasHeight * 0.05f, (canvasHeight - totalBlockHeight - canvasHeight * 0.05f).coerceAtLeast(0f))
+        val anchorTop = if (customVerticalY != null) {
+            canvasHeight * customVerticalY.coerceIn(0.08f, 0.88f) - totalBlockHeight / 2f
+        } else {
+            when (position) {
+                SubtitlePosition.TOP -> canvasHeight * 0.11f
+                SubtitlePosition.MIDDLE -> (canvasHeight - totalBlockHeight) / 2f
+                SubtitlePosition.BOTTOM -> canvasHeight * 0.84f - totalBlockHeight
+            }
+        }
+        val startTop = anchorTop.coerceIn(
+            canvasHeight * 0.05f,
+            (canvasHeight - totalBlockHeight - canvasHeight * 0.05f).coerceAtLeast(0f)
+        )
 
+        val hShift = canvasWidth * horizontalOffsetFraction.coerceIn(-0.15f, 0.15f)
         val textHeight = descent - ascent
         val out = mutableListOf<MeasuredSubtitleLine>()
         var cursorY = startTop
@@ -140,7 +178,8 @@ object SubtitleLayoutMath {
                 addedGap = true
             }
             val w = measureWidth(lineText, isSecondary)
-            val centeredX = (canvasWidth - w) / 2f
+            val centeredX = ((canvasWidth - w) / 2f + hShift)
+                .coerceIn(canvasWidth * 0.04f, (canvasWidth * 0.96f - w).coerceAtLeast(canvasWidth * 0.04f))
             val baseline = cursorY - ascent + (lineHeight - textHeight) / 2f
             out += MeasuredSubtitleLine(
                 text = lineText,
@@ -159,13 +198,17 @@ object SubtitleLayoutMath {
 }
 
 /**
- * Renders subtitles with EVERY SINGLE LINE independently centered on the video frame.
- * Used identically for both live preview overlays and final 1080p/2K/4K MP4 GPU burn-in.
+ * Unified V2 Subtitle Renderer used identically for live WYSIWYG Preview AND final GPU MP4 burn-in.
+ * Features:
+ *  - Exact Paint pixel-width wrapping (uses 86% horizontal safe area cleanly, zero early breaks)
+ *  - Default max 2 lines (configurable 1..3)
+ *  - Independent per-line horizontal centering (zero 2nd/3rd line drift)
+ *  - 14 studio presets, 6 font families, stroke, soft shadow, custom background box,
+ *    word highlight, karaoke pop scale, soft fade entry, and dual bilingual translation!
  */
 class SubtitleRenderer(var style: SubtitleStyle = SubtitleStyle()) {
 
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
-        typeface = Typeface.create("sans-serif-black", Typeface.BOLD)
         textAlign = Paint.Align.LEFT
     }
     private val highlightPaint = Paint(fillPaint)
@@ -174,16 +217,10 @@ class SubtitleRenderer(var style: SubtitleStyle = SubtitleStyle()) {
         strokeJoin = Paint.Join.ROUND
         strokeCap = Paint.Cap.ROUND
     }
-    private val secondaryFillPaint = Paint(fillPaint).apply {
-        typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-    }
+    private val secondaryFillPaint = Paint(fillPaint)
     private val secondaryStrokePaint = Paint(strokePaint)
     private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
 
-    fun wrap(text: String, maxChars: Int = style.maxCharsPerLine): List<String> =
-        SubtitleLayoutMath.wrapBalanced(text, maxChars)
-
-    /** Resolves active cue + optional active word index at clipTimeMs. */
     fun findActiveCue(cues: List<SubtitleCue>, clipTimeMs: Long): SubtitleCue? =
         cues.firstOrNull { clipTimeMs in it.startMs..it.endMs }
 
@@ -192,20 +229,26 @@ class SubtitleRenderer(var style: SubtitleStyle = SubtitleStyle()) {
         val (primaryText, secondaryText) = resolveTexts(cue)
         if (primaryText.isBlank() && secondaryText.isBlank()) return
 
-        val activeWordIndex = if (style.wordHighlightAnimation && cue.words.isNotEmpty() &&
+        val useWordAnim = (style.wordHighlightAnimation ||
+            style.animation == SubtitleAnimation.WORD_HIGHLIGHT ||
+            style.animation == SubtitleAnimation.KARAOKE_POP) &&
             style.translationMode != TranslationDisplayMode.TRANSLATED_ONLY
-        ) {
+
+        val activeWordIndex = if (useWordAnim && cue.words.isNotEmpty()) {
             cue.words.indexOfFirst { clipTimeMs in it.startMs..it.endMs }
                 .takeIf { it >= 0 }
                 ?: cue.words.indexOfLast { clipTimeMs >= it.startMs }.coerceAtLeast(-1)
         } else -1
 
-        drawText(canvas, primaryText, secondaryText, activeWordIndex)
+        val entryProgress = ((clipTimeMs - cue.startMs).coerceAtLeast(0L) / 140f).coerceIn(0f, 1f)
+        val alphaMultiplier = if (style.animation == SubtitleAnimation.SOFT_FADE) entryProgress else 1f
+
+        drawText(canvas, primaryText, secondaryText, activeWordIndex, alphaMultiplier)
     }
 
     fun draw(canvas: Canvas, text: String) {
         if (!style.enabled || text.isBlank()) return
-        drawText(canvas, text, "", -1)
+        drawText(canvas, text, "", -1, 1f)
     }
 
     fun renderToBitmap(
@@ -235,50 +278,92 @@ class SubtitleRenderer(var style: SubtitleStyle = SubtitleStyle()) {
         }
     }
 
-    private fun drawText(canvas: Canvas, primaryText: String, secondaryText: String, activeWordIndex: Int) {
+    private fun drawText(
+        canvas: Canvas,
+        primaryText: String,
+        secondaryText: String,
+        activeWordIndex: Int,
+        alphaMultiplier: Float
+    ) {
         val w = canvas.width.toFloat()
         val h = canvas.height.toFloat()
         if (w <= 0f || h <= 0f) return
 
-        // Scale text size relative to 1080px reference width so 1080p, 2K, 4K and phone preview match identically.
         val scaleFactor = w / 1080f
-        val safeWidth = w * 0.88f // 6% left + 6% right safe margin
-        var primarySize = style.textSizePx * scaleFactor
+        // Use 86% horizontal safe area (7% left + 7% right) measured in ACTUAL pixels!
+        val safeWidth = w * 0.86f
+        val maxLines = style.maxLines.coerceIn(1, 3)
 
-        val primaryLines = if (primaryText.isNotBlank()) wrap(primaryText) else emptyList()
-        val secondaryLines = if (secondaryText.isNotBlank()) wrap(secondaryText, style.maxCharsPerLine + 4) else emptyList()
+        val tf = Typeface.create(style.fontFamily.androidFamily, style.fontFamily.styleFlags)
+        fillPaint.typeface = tf
+        highlightPaint.typeface = tf
+        strokePaint.typeface = tf
+        secondaryFillPaint.typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+        secondaryStrokePaint.typeface = secondaryFillPaint.typeface
+
+        var primarySize = style.textSizePx * scaleFactor
+        fillPaint.textSize = primarySize
+        secondaryFillPaint.textSize = primarySize * 0.80f
+
+        var primaryLines = if (primaryText.isNotBlank()) {
+            SubtitleLayoutMath.wrapByPixelWidth(primaryText, safeWidth, maxLines) { fillPaint.measureText(it) }
+        } else emptyList()
+        var secondaryLines = if (secondaryText.isNotBlank()) {
+            SubtitleLayoutMath.wrapByPixelWidth(secondaryText, safeWidth, 2) { secondaryFillPaint.measureText(it) }
+        } else emptyList()
         if (primaryLines.isEmpty() && secondaryLines.isEmpty()) return
 
-        fillPaint.textSize = primarySize
-        secondaryFillPaint.textSize = primarySize * 0.82f
-
-        // Auto-shrink smoothly until the widest line fits safely inside 88% canvas width.
-        while (primarySize > 18f * scaleFactor) {
-            val maxPrimary = primaryLines.maxOfOrNull { fillPaint.measureText(it) } ?: 0f
-            val maxSecondary = secondaryLines.maxOfOrNull { secondaryFillPaint.measureText(it) } ?: 0f
-            if (maxOf(maxPrimary, maxSecondary) <= safeWidth) break
-            primarySize *= 0.92f
+        // Shrink smoothly only if a forced-line cap or giant single word exceeds safeWidth.
+        while (primarySize > 22f * scaleFactor) {
+            val maxP = primaryLines.maxOfOrNull { fillPaint.measureText(it) } ?: 0f
+            val maxS = secondaryLines.maxOfOrNull { secondaryFillPaint.measureText(it) } ?: 0f
+            if (maxOf(maxP, maxS) <= safeWidth) break
+            primarySize *= 0.93f
             fillPaint.textSize = primarySize
-            secondaryFillPaint.textSize = primarySize * 0.82f
+            secondaryFillPaint.textSize = primarySize * 0.80f
+            primaryLines = if (primaryText.isNotBlank()) {
+                SubtitleLayoutMath.wrapByPixelWidth(primaryText, safeWidth, maxLines) { fillPaint.measureText(it) }
+            } else emptyList()
+            secondaryLines = if (secondaryText.isNotBlank()) {
+                SubtitleLayoutMath.wrapByPixelWidth(secondaryText, safeWidth, 2) { secondaryFillPaint.measureText(it) }
+            } else emptyList()
         }
 
-        val strokeW = (style.strokeWidthPx * scaleFactor * (primarySize / (62f * scaleFactor))).coerceAtLeast(1.5f * scaleFactor)
-        fillPaint.color = style.textColor
+        val alphaByte = (255f * alphaMultiplier.coerceIn(0f, 1f)).toInt()
+        val strokeW = if (style.strokeWidthPx <= 0.1f) 0f
+        else (style.strokeWidthPx * scaleFactor * (primarySize / (62f * scaleFactor))).coerceAtLeast(1.5f * scaleFactor)
+
+        fillPaint.color = withAlpha(style.textColor, alphaByte)
         highlightPaint.textSize = primarySize
-        highlightPaint.color = style.highlightColor
+        highlightPaint.color = withAlpha(style.highlightColor, alphaByte)
         strokePaint.textSize = primarySize
-        strokePaint.color = style.strokeColor
+        strokePaint.color = withAlpha(style.strokeColor, alphaByte)
         strokePaint.strokeWidth = strokeW
 
-        secondaryFillPaint.color = Color.rgb(225, 232, 255)
-        secondaryStrokePaint.textSize = secondaryFillPaint.textSize
-        secondaryStrokePaint.color = style.strokeColor
-        secondaryStrokePaint.strokeWidth = strokeW * 0.85f
+        if (style.shadowRadiusPx > 0.5f) {
+            val sr = style.shadowRadiusPx * scaleFactor
+            fillPaint.setShadowLayer(sr, 0f, sr * 0.45f, Color.argb((190 * alphaMultiplier).toInt(), 0, 0, 0))
+            highlightPaint.setShadowLayer(sr, 0f, sr * 0.45f, Color.argb((210 * alphaMultiplier).toInt(), 0, 0, 0))
+        } else {
+            fillPaint.clearShadowLayer()
+            highlightPaint.clearShadowLayer()
+        }
 
-        bgPaint.color = Color.argb(style.backgroundAlpha.coerceIn(0, 255), 10, 10, 16)
+        secondaryFillPaint.color = withAlpha(Color.rgb(228, 236, 255), alphaByte)
+        secondaryStrokePaint.textSize = secondaryFillPaint.textSize
+        secondaryStrokePaint.color = withAlpha(style.strokeColor, alphaByte)
+        secondaryStrokePaint.strokeWidth = strokeW * 0.80f
+
+        val bgAlpha = (style.backgroundAlpha.coerceIn(0, 255) * alphaMultiplier).toInt()
+        bgPaint.color = Color.argb(
+            bgAlpha,
+            Color.red(style.backgroundColor),
+            Color.green(style.backgroundColor),
+            Color.blue(style.backgroundColor)
+        )
 
         val fm = fillPaint.fontMetrics
-        val lineHeight = (fm.descent - fm.ascent) * 1.24f
+        val lineHeight = (fm.descent - fm.ascent) * style.lineSpacingMultiplier.coerceIn(1.05f, 1.60f)
 
         val measured = SubtitleLayoutMath.computeCenteredLines(
             primaryLines = primaryLines,
@@ -288,47 +373,63 @@ class SubtitleRenderer(var style: SubtitleStyle = SubtitleStyle()) {
             position = style.position,
             lineHeight = lineHeight,
             ascent = fm.ascent,
-            descent = fm.descent
+            descent = fm.descent,
+            customVerticalY = style.customVerticalY,
+            horizontalOffsetFraction = style.horizontalOffsetFraction
         ) { line, isSec ->
             if (isSec) secondaryFillPaint.measureText(line) else fillPaint.measureText(line)
         }
 
-        val padX = primarySize * 0.36f
-        val padY = primarySize * 0.12f
-        val cornerRadius = primarySize * 0.28f
+        val padX = primarySize * 0.34f
+        val padY = primarySize * 0.11f
+        val cornerRadius = primarySize * 0.24f
         val spaceW = fillPaint.measureText(" ")
+        val karaokePop = style.animation == SubtitleAnimation.KARAOKE_POP
 
         var globalWordCounter = 0
         for (line in measured) {
-            if (style.backgroundAlpha > 0) {
+            if (bgAlpha > 0) {
                 val rect = RectF(
                     (line.x - padX).coerceAtLeast(w * 0.02f),
-                    line.topY + padY * 0.5f,
+                    line.topY + padY * 0.45f,
                     (line.x + line.lineWidth + padX).coerceAtMost(w * 0.98f),
-                    line.topY + line.lineHeight - padY * 0.5f
+                    line.topY + line.lineHeight - padY * 0.45f
                 )
                 canvas.drawRoundRect(rect, cornerRadius, cornerRadius, bgPaint)
             }
 
             if (line.isSecondaryTranslation) {
-                canvas.drawText(line.text, line.x, line.baselineY, secondaryStrokePaint)
+                if (strokeW > 0f) canvas.drawText(line.text, line.x, line.baselineY, secondaryStrokePaint)
                 canvas.drawText(line.text, line.x, line.baselineY, secondaryFillPaint)
             } else if (activeWordIndex >= 0 && line.words.isNotEmpty()) {
-                // Draw word-by-word starting at this line's exact centered X so centering stays pixel-perfect.
                 var cursorX = line.x
                 line.words.forEachIndexed { idxInLine, word ->
-                    val wordPaint = if (globalWordCounter == activeWordIndex) highlightPaint else fillPaint
-                    canvas.drawText(word, cursorX, line.baselineY, strokePaint)
-                    canvas.drawText(word, cursorX, line.baselineY, wordPaint)
-                    cursorX += fillPaint.measureText(word)
+                    val isActive = globalWordCounter == activeWordIndex
+                    val ww = fillPaint.measureText(word)
+                    if (isActive && karaokePop) {
+                        canvas.save()
+                        val pivotX = cursorX + ww / 2f
+                        val pivotY = line.baselineY - primarySize * 0.32f
+                        canvas.scale(1.08f, 1.08f, pivotX, pivotY)
+                        if (strokeW > 0f) canvas.drawText(word, cursorX, line.baselineY, strokePaint)
+                        canvas.drawText(word, cursorX, line.baselineY, highlightPaint)
+                        canvas.restore()
+                    } else {
+                        if (strokeW > 0f) canvas.drawText(word, cursorX, line.baselineY, strokePaint)
+                        canvas.drawText(word, cursorX, line.baselineY, if (isActive) highlightPaint else fillPaint)
+                    }
+                    cursorX += ww
                     if (idxInLine < line.words.lastIndex) cursorX += spaceW
                     globalWordCounter++
                 }
             } else {
-                canvas.drawText(line.text, line.x, line.baselineY, strokePaint)
+                if (strokeW > 0f) canvas.drawText(line.text, line.x, line.baselineY, strokePaint)
                 canvas.drawText(line.text, line.x, line.baselineY, fillPaint)
                 globalWordCounter += line.words.size
             }
         }
     }
+
+    private fun withAlpha(color: Int, alpha: Int): Int =
+        Color.argb(alpha.coerceIn(0, 255), Color.red(color), Color.green(color), Color.blue(color))
 }

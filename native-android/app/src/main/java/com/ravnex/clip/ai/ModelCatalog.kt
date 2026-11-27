@@ -14,6 +14,7 @@ class ApiException(
 
 data class ModelCatalogEntry(
     val chatModels: List<String>,
+    val freeChatModels: List<String>,
     val whisperModels: List<String>,
     val fetchedAtMs: Long,
     val isLive: Boolean
@@ -21,18 +22,62 @@ data class ModelCatalogEntry(
 
 /**
  * Pure JSON parser & smart ranker for live /models responses from every provider.
- * Permanently eliminates HTTP 404/400 caused by retired model IDs (Gemini 1.5, Groq mixtral/llama-3.1-70b,
- * TTS/Orpheus/Guard/Embedding/Imagen models returned inside /models).
+ *  - Eliminates HTTP 404/400 from retired models (Gemini 1.5, Groq mixtral/llama-3.1-70b, orpheus/guard/tts/embed).
+ *  - Strictly extracts OpenRouter verified-free models (`pricing.prompt == 0 && pricing.completion == 0` OR `:free` OR `openrouter/free`)
+ *    so Free-Only Mode NEVER calls a paid OpenRouter model!
  */
 object ModelCatalogParser {
 
-    fun parseModels(provider: Provider, jsonBody: String): Pair<List<String>, List<String>> {
+    data class ParsedCatalog(
+        val allChat: List<String>,
+        val verifiedFreeChat: List<String>,
+        val whisper: List<String>
+    )
+
+    fun parseModelsDetailed(provider: Provider, jsonBody: String): ParsedCatalog {
         val json = JSONObject(jsonBody)
         return when (provider) {
-            Provider.GEMINI -> parseGemini(json)
-            Provider.CLAUDE -> parseClaude(json)
+            Provider.GEMINI -> {
+                val (chat, w) = parseGemini(json)
+                ParsedCatalog(chat, chat, w)
+            }
+            Provider.CLAUDE -> {
+                val (chat, w) = parseClaude(json)
+                ParsedCatalog(chat, emptyList(), w)
+            }
             else -> parseOpenAiCompatible(provider, json)
         }
+    }
+
+    /** Backwards-compatible helper returning (chatModels, whisperModels). */
+    fun parseModels(provider: Provider, jsonBody: String, freeOnly: Boolean = false): Pair<List<String>, List<String>> {
+        val d = parseModelsDetailed(provider, jsonBody)
+        val chat = if (freeOnly && provider == Provider.OPENROUTER) d.verifiedFreeChat else d.allChat
+        return chat to d.whisper
+    }
+
+    /** Extracts a concise human-readable error message from OpenAI / Anthropic / Gemini JSON error bodies. */
+    fun extractReadableError(rawBody: String, httpCode: Int): String {
+        val parsed = runCatching {
+            val root = JSONObject(rawBody)
+            val errObj = root.optJSONObject("error")
+            when {
+                errObj != null -> errObj.optString("message", "").ifBlank { errObj.optString("type", "") }
+                root.has("message") -> root.optString("message", "")
+                root.has("detail") -> root.optString("detail", "")
+                else -> ""
+            }
+        }.getOrDefault("").trim()
+        val detail = parsed.ifEmpty { rawBody.replace(Regex("\\s+"), " ").trim().take(160) }
+        return when (httpCode) {
+            400 -> if ("credit" in detail.lowercase() || "balance" in detail.lowercase()) "Kredi/bakiye yetersiz: $detail" else "Geçersiz istek: $detail"
+            401 -> "API anahtarı geçersiz: $detail"
+            402 -> "Bakiye/ödeme gerekli (HTTP 402): $detail"
+            403 -> "Erişim yetkisi yok: $detail"
+            404 -> "Model veya uç nokta bulunamadı: $detail"
+            429 -> "Kota/hız sınırı aşıldı (HTTP 429): $detail"
+            else -> detail.ifEmpty { "HTTP $httpCode" }
+        }.take(220)
     }
 
     private fun parseGemini(json: JSONObject): Pair<List<String>, List<String>> {
@@ -87,20 +132,21 @@ object ModelCatalogParser {
             {
                 val l = it.lowercase()
                 when {
-                    "sonnet" in l -> 0
-                    "haiku" in l -> 1
+                    "haiku" in l -> 0
+                    "sonnet" in l -> 1
                     "opus" in l -> 2
                     else -> 5
                 }
             },
-            { -it.length } // prefer dated/latest cleanly
+            { -it.length }
         ))
         return chat.distinct() to emptyList()
     }
 
-    private fun parseOpenAiCompatible(provider: Provider, json: JSONObject): Pair<List<String>, List<String>> {
-        val arr = json.optJSONArray("data") ?: return emptyList<String>() to emptyList()
+    private fun parseOpenAiCompatible(provider: Provider, json: JSONObject): ParsedCatalog {
+        val arr = json.optJSONArray("data") ?: return ParsedCatalog(emptyList(), emptyList(), emptyList())
         val chat = mutableListOf<String>()
+        val verifiedFree = mutableListOf<String>()
         val whisper = mutableListOf<String>()
 
         val genericBlocked = listOf(
@@ -119,48 +165,61 @@ object ModelCatalogParser {
             val lower = id.lowercase()
             when {
                 "whisper" in lower && "distil" !in lower -> whisper += id
-                genericBlocked.any { it in lower } -> { /* skip non-chat / deprecated models */ }
-                else -> chat += id
+                genericBlocked.any { it in lower } -> { /* skip non-chat / deprecated */ }
+                else -> {
+                    chat += id
+                    if (provider == Provider.OPENROUTER) {
+                        if (isOpenRouterModelVerifiedFree(id, m.optJSONObject("pricing"))) {
+                            verifiedFree += id
+                        }
+                    } else if (provider.costTier.safeInFreeMode) {
+                        verifiedFree += id
+                    }
+                }
             }
         }
 
-        // Order whisper models: turbo first (fastest & cheapest/free on Groq), then large-v3, then whisper-1.
-        whisper.sortWith(compareBy(
-            { !it.contains("turbo") },
-            { !it.contains("large-v3") },
-            { it }
-        ))
+        whisper.sortWith(compareBy({ !it.contains("turbo") }, { !it.contains("large-v3") }, { it }))
 
-        when (provider) {
-            Provider.GROQ -> chat.sortWith(compareBy(
-                { groqRank(it) },
-                { it }
-            ))
-            Provider.NVIDIA -> chat.sortWith(compareBy(
-                { nvidiaRank(it) },
-                { it }
-            ))
-            Provider.OPENROUTER -> chat.sortWith(compareBy(
-                { !it.endsWith(":free") },
-                { !it.contains("llama-3.3") && !it.contains("gemini") && !it.contains("deepseek") },
-                { it }
-            ))
-            Provider.OPENAI -> chat.sortWith(compareBy(
-                {
+        fun sortList(list: MutableList<String>) {
+            when (provider) {
+                Provider.GROQ -> list.sortWith(compareBy({ groqRank(it) }, { it }))
+                Provider.NVIDIA -> list.sortWith(compareBy({ nvidiaRank(it) }, { it }))
+                Provider.OPENROUTER -> list.sortWith(compareBy(
+                    { it != "openrouter/free" },
+                    { !it.endsWith(":free") },
+                    { !it.contains("llama-3.3") && !it.contains("gemini") && !it.contains("deepseek") && !it.contains("qwen") },
+                    { it }
+                ))
+                Provider.OPENAI -> list.sortWith(compareBy({
                     when {
                         it == "gpt-4o-mini" -> 0
                         it.startsWith("gpt-4.1-mini") -> 1
                         it == "gpt-4o" -> 2
-                        it.startsWith("gpt-5") -> 3
                         else -> 10
                     }
-                },
-                { it }
-            ))
-            else -> {}
+                }, { it }))
+                else -> {}
+            }
         }
+        sortList(chat)
+        sortList(verifiedFree)
 
-        return chat.distinct() to whisper.distinct()
+        return ParsedCatalog(chat.distinct(), verifiedFree.distinct(), whisper.distinct())
+    }
+
+    /** Strictly verifies an OpenRouter model has zero prompt & completion cost or explicit :free / free-router ID. */
+    fun isOpenRouterModelVerifiedFree(id: String, pricing: JSONObject?): Boolean {
+        val lower = id.lowercase()
+        if (lower == "openrouter/free" || lower.endsWith(":free")) return true
+        if (pricing != null) {
+            val promptCost = pricing.optString("prompt", "").toDoubleOrNull()
+            val compCost = pricing.optString("completion", "").toDoubleOrNull()
+            if (promptCost != null && compCost != null && promptCost == 0.0 && compCost == 0.0) {
+                return true
+            }
+        }
+        return false
     }
 
     private fun groqRank(id: String): Int {
@@ -191,9 +250,6 @@ object ModelCatalogParser {
     }
 }
 
-/**
- * Fetches live model catalogs from every provider, caches for 20 minutes, and refreshes automatically on HTTP 404.
- */
 class ModelCatalog(private val http: OkHttpClient = defaultClient()) {
 
     private val cache = ConcurrentHashMap<Provider, ModelCatalogEntry>()
@@ -212,21 +268,30 @@ class ModelCatalog(private val http: OkHttpClient = defaultClient()) {
             cache[provider]?.takeIf { System.currentTimeMillis() - it.fetchedAtMs < 20 * 60_000L }?.let { return it }
         }
         val live = runCatching { fetchLive(provider, key, baseUrlOverride) }.getOrElse { e ->
-            if (e is ApiException && e.code in listOf(401, 403)) throw e
+            if (e is ApiException && e.code in listOf(401, 402, 403)) throw e
             if (forceRefresh) throw e
             null
         }
         val entry = if (live != null) {
-            val (chat, whisper) = live
+            val freeFallbacks = if (provider == Provider.OPENROUTER) {
+                provider.chatFallbacks.filter { it.endsWith(":free") || it == "openrouter/free" }
+            } else if (provider.costTier.safeInFreeMode) provider.chatFallbacks else emptyList()
+
             ModelCatalogEntry(
-                chatModels = chat.ifEmpty { provider.chatFallbacks },
-                whisperModels = whisper.ifEmpty { provider.whisperFallbacks },
+                chatModels = live.allChat.ifEmpty { provider.chatFallbacks },
+                freeChatModels = live.verifiedFreeChat.ifEmpty { freeFallbacks },
+                whisperModels = live.whisper.ifEmpty { provider.whisperFallbacks },
                 fetchedAtMs = System.currentTimeMillis(),
                 isLive = true
             )
         } else {
+            val freeFallbacks = if (provider == Provider.OPENROUTER) {
+                provider.chatFallbacks.filter { it.endsWith(":free") || it == "openrouter/free" }
+            } else if (provider.costTier.safeInFreeMode) provider.chatFallbacks else emptyList()
+
             ModelCatalogEntry(
                 chatModels = provider.chatFallbacks,
+                freeChatModels = freeFallbacks,
                 whisperModels = provider.whisperFallbacks,
                 fetchedAtMs = System.currentTimeMillis(),
                 isLive = false
@@ -236,8 +301,15 @@ class ModelCatalog(private val http: OkHttpClient = defaultClient()) {
         return entry
     }
 
-    fun chatModels(provider: Provider, key: String?, baseUrlOverride: String? = null): List<String> =
-        getEntry(provider, key, baseUrlOverride).chatModels
+    fun chatModels(
+        provider: Provider,
+        key: String?,
+        baseUrlOverride: String? = null,
+        freeOnly: Boolean = true
+    ): List<String> {
+        val entry = getEntry(provider, key, baseUrlOverride)
+        return if (freeOnly && provider == Provider.OPENROUTER) entry.freeChatModels else entry.chatModels
+    }
 
     fun whisperModels(provider: Provider, key: String?, baseUrlOverride: String? = null): List<String> =
         getEntry(provider, key, baseUrlOverride).whisperModels
@@ -246,7 +318,7 @@ class ModelCatalog(private val http: OkHttpClient = defaultClient()) {
         provider: Provider,
         key: String?,
         baseUrlOverride: String?
-    ): Pair<List<String>, List<String>> {
+    ): ModelCatalogParser.ParsedCatalog {
         val base = (baseUrlOverride?.takeIf { it.isNotBlank() } ?: provider.baseUrl).trimEnd('/')
         require(base.startsWith("http")) { "Geçerli sunucu adresi gerekli." }
 
@@ -272,9 +344,9 @@ class ModelCatalog(private val http: OkHttpClient = defaultClient()) {
         http.newCall(reqBuilder.build()).execute().use { resp ->
             val body = resp.body?.string().orEmpty()
             if (!resp.isSuccessful) {
-                throw ApiException(provider, resp.code, body.take(300))
+                throw ApiException(provider, resp.code, ModelCatalogParser.extractReadableError(body, resp.code))
             }
-            return ModelCatalogParser.parseModels(provider, body)
+            return ModelCatalogParser.parseModelsDetailed(provider, body)
         }
     }
 
@@ -283,7 +355,7 @@ class ModelCatalog(private val http: OkHttpClient = defaultClient()) {
 
         fun defaultClient(): OkHttpClient = OkHttpClient.Builder()
             .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(180, TimeUnit.SECONDS)
+            .readTimeout(120, TimeUnit.SECONDS)
             .writeTimeout(120, TimeUnit.SECONDS)
             .build()
     }

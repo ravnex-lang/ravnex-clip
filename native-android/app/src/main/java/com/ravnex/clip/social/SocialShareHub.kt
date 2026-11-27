@@ -1,0 +1,294 @@
+package com.ravnex.clip.social
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import com.ravnex.clip.ai.ModelCatalog
+import com.ravnex.clip.model.ClipCandidate
+import com.ravnex.clip.model.TargetPlatform
+import com.ravnex.clip.storage.GallerySaver
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.asRequestBody
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+
+data class PlatformPublishSpec(
+    val platform: TargetPlatform,
+    val directApiStatusTr: String,
+    val officialRequirementsTr: String,
+    val supportsOptionalDirectUpload: Boolean
+)
+
+data class SharePackageResult(
+    val ok: Boolean,
+    val usedDirectApp: Boolean,
+    val clipboardCopied: Boolean,
+    val galleryUri: Uri?,
+    val messageTr: String
+)
+
+data class YouTubeUploadResult(
+    val ok: Boolean,
+    val videoId: String? = null,
+    val watchUrl: String? = null,
+    val httpCode: Int = 0,
+    val messageTr: String
+)
+
+/**
+ * Social Media Publishing Hub (Section 8):
+ *  - Honest disclosure of official 2026 API / review / account / pricing requirements for
+ *    YouTube Shorts, TikTok, Instagram Reels, Facebook Reels, and X.
+ *  - 1-tap Share Package for EVERY platform: formats SEO Title + Description + Hashtags into
+ *    clipboard, guarantees MediaStore Gallery URI, and opens the platform app with verified
+ *    video Intent + ClipData + URI read grant (never claims fake direct auto-publish!).
+ *  - Optional REAL YouTube Data API v3 Resumable Upload (only when user supplies an OAuth
+ *    access token with youtube.upload scope AND explicitly confirms publishing).
+ */
+object SocialShareHub {
+
+    val platformSpecs: List<PlatformPublishSpec> = listOf(
+        PlatformPublishSpec(
+            platform = TargetPlatform.YOUTUBE_SHORTS,
+            directApiStatusTr = "Resmi Data API v3 (OAuth youtube.upload) + Tek Dokunuş Paylaşım Paketi",
+            officialRequirementsTr = "Doğrudan API yüklemesi Google OAuth erişim belirteci gerektirir; doğrulanmamış uygulamalarda yüklenen videolar Google politikası gereği 'Gizli (Private)' başlar. Hesap bağlamadan da Tek Dokunuş Paylaşım Paketi ile YouTube uygulamasına anında aktarabilirsiniz.",
+            supportsOptionalDirectUpload = true
+        ),
+        PlatformPublishSpec(
+            platform = TargetPlatform.TIKTOK,
+            directApiStatusTr = "Tek Dokunuş Paylaşım Paketi (Doğrudan API Geliştirici Onayı Gerektirir)",
+            officialRequirementsTr = "TikTok Content Posting API (video.publish) kurumsal geliştirici uygulaması ve TikTok inceleme/onay süreci gerektirir; onaysız uygulamalar yalnızca taslak/özel modda kısıtlanır. Paylaşım Paketi başlık/etiketleri kopyalayıp videoyu doğrudan TikTok'a açar.",
+            supportsOptionalDirectUpload = false
+        ),
+        PlatformPublishSpec(
+            platform = TargetPlatform.INSTAGRAM_REELS,
+            directApiStatusTr = "Tek Dokunuş Paylaşım Paketi (Graph API İşletme Hesabı + Sunucu URL Gerektirir)",
+            officialRequirementsTr = "Instagram Graph API Reels yayını İşletme/İçerik Üretici hesabı, bağlı Facebook Sayfası, Meta App Review ve videonun herkese açık HTTPS sunucuda barındırılmasını şart koşar. Paylaşım Paketi ek sunucu olmadan videoyu ve açıklamayı anında Instagram'a aktarır.",
+            supportsOptionalDirectUpload = false
+        ),
+        PlatformPublishSpec(
+            platform = TargetPlatform.FACEBOOK_REELS,
+            directApiStatusTr = "Tek Dokunuş Paylaşım Paketi (Meta Graph API Sayfa İzni Gerektirir)",
+            officialRequirementsTr = "Facebook Reels API kişisel profiller yerine yönetilen Sayfalar + Meta App Review gerektirir. Paylaşım Paketi videoyu ve SEO metnini doğrudan Facebook uygulamasına hazırlar.",
+            supportsOptionalDirectUpload = false
+        ),
+        PlatformPublishSpec(
+            platform = TargetPlatform.X_VIDEO,
+            directApiStatusTr = "Tek Dokunuş Paylaşım Paketi (X Medya API Ücretli Katman Gerektirir)",
+            officialRequirementsTr = "X (Twitter) v2 medya yükleme API'si ücretsiz katmanda çok kısıtlıdır veya ücretli geliştirici paketi ister. Paylaşım Paketi ücret gerektirmeden videoyu ve metni doğrudan X uygulamasına aktarır.",
+            supportsOptionalDirectUpload = false
+        )
+    )
+
+    fun buildFormattedCaption(clip: ClipCandidate, platform: TargetPlatform): String {
+        val seo = clip.seo
+        return if (seo != null) {
+            buildString {
+                append(seo.primaryTitle)
+                if (seo.description.isNotBlank()) {
+                    append("\n\n")
+                    append(seo.description)
+                }
+                val tagsLine = seo.hashtags.joinToString(" ")
+                if (tagsLine.isNotBlank() && tagsLine !in seo.description) {
+                    append("\n\n")
+                    append(tagsLine)
+                }
+            }.trim()
+        } else {
+            val tag = when (platform) {
+                TargetPlatform.YOUTUBE_SHORTS -> "#Shorts"
+                TargetPlatform.TIKTOK -> "#TikTok"
+                TargetPlatform.INSTAGRAM_REELS -> "#Reels"
+                TargetPlatform.FACEBOOK_REELS -> "#FacebookReels"
+                TargetPlatform.X_VIDEO -> "#Video"
+            }
+            "${clip.title}\n\n$tag"
+        }
+    }
+
+    /**
+     * Copies formatted SEO title/description/hashtags to clipboard, ensures MediaStore Gallery URI,
+     * and launches the target social platform app (or Android ShareSheet fallback).
+     */
+    fun launchSharePackage(
+        context: Context,
+        platform: TargetPlatform,
+        clip: ClipCandidate
+    ): SharePackageResult {
+        val videoFile = clip.outputFile
+        if (videoFile == null || !videoFile.exists()) {
+            return SharePackageResult(false, false, false, null, "Paylaşılacak MP4 klibi henüz hazır değil.")
+        }
+
+        val caption = buildFormattedCaption(clip, platform)
+        val copied = runCatching {
+            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            cm.setPrimaryClip(ClipData.newPlainText("${platform.labelTr} Açıklama", caption))
+            true
+        }.getOrDefault(false)
+
+        val mediaUri = clip.exportInfo?.savedGalleryUri
+            ?.let { runCatching { Uri.parse(it) }.getOrNull() }
+            ?: runCatching {
+                GallerySaver.saveVideoToGallery(context, videoFile, "ravnex_${platform.id}_clip${clip.index}_${System.currentTimeMillis()}.mp4")
+            }.getOrElse {
+                GallerySaver.contentUriFor(context, videoFile)
+            }
+
+        val installed = GallerySaver.detectInstalledApp(context, platform.androidPackages)
+        if (installed.installed && installed.packageName != null) {
+            val pkg = installed.packageName
+            val directIntent = Intent(Intent.ACTION_SEND).apply {
+                type = "video/mp4"
+                `package` = pkg
+                putExtra(Intent.EXTRA_STREAM, mediaUri)
+                putExtra(Intent.EXTRA_TEXT, caption)
+                putExtra(Intent.EXTRA_SUBJECT, clip.seo?.primaryTitle ?: clip.title)
+                clipData = ClipData.newRawUri("RAVNEX Clip", mediaUri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            val pm = context.packageManager
+            val matches = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.queryIntentActivities(directIntent, PackageManager.ResolveInfoFlags.of(PackageManager.MATCH_DEFAULT_ONLY.toLong()))
+            } else {
+                @Suppress("DEPRECATION")
+                pm.queryIntentActivities(directIntent, PackageManager.MATCH_DEFAULT_ONLY)
+            }
+            val target = matches.firstOrNull { it.activityInfo?.exported != false }
+            if (target?.activityInfo != null) {
+                directIntent.component = ComponentName(target.activityInfo.packageName, target.activityInfo.name)
+                runCatching { context.grantUriPermission(pkg, mediaUri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+                val started = runCatching { context.startActivity(directIntent); true }.getOrDefault(false)
+                if (started) {
+                    return SharePackageResult(
+                        ok = true,
+                        usedDirectApp = true,
+                        clipboardCopied = copied,
+                        galleryUri = mediaUri,
+                        messageTr = "${platform.labelTr} uygulaması video ile açıldı ✓ Başlık + açıklama + etiketler panoya kopyalandı."
+                    )
+                }
+            }
+        }
+
+        // Fallback to Android system chooser with MediaStore URI + prefilled caption text
+        val chooser = Intent(Intent.ACTION_SEND).apply {
+            type = "video/mp4"
+            putExtra(Intent.EXTRA_STREAM, mediaUri)
+            putExtra(Intent.EXTRA_TEXT, caption)
+            putExtra(Intent.EXTRA_SUBJECT, clip.seo?.primaryTitle ?: clip.title)
+            clipData = ClipData.newRawUri("RAVNEX Clip", mediaUri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        return runCatching {
+            context.startActivity(Intent.createChooser(chooser, "${platform.labelTr} ile Paylaş").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            SharePackageResult(
+                ok = true,
+                usedDirectApp = false,
+                clipboardCopied = copied,
+                galleryUri = mediaUri,
+                messageTr = "Paylaşım menüsü açıldı (başlık ve etiketler panoya kopyalandı, video Galeri > Movies/RAVNEX Clip'e kaydedildi)."
+            )
+        }.getOrElse {
+            SharePackageResult(false, false, copied, mediaUri, "Paylaşım başlatılamadı: ${it.message}")
+        }
+    }
+
+    /**
+     * Real YouTube Data API v3 Resumable Video Upload.
+     * ONLY called after explicit user confirmation dialog. NEVER fabricates upload success!
+     */
+    fun uploadToYouTubeShorts(
+        accessToken: String,
+        videoFile: File,
+        title: String,
+        description: String,
+        tags: List<String>,
+        privacyStatus: String = "private"
+    ): YouTubeUploadResult {
+        if (accessToken.isBlank()) {
+            return YouTubeUploadResult(false, messageTr = "YouTube OAuth erişim belirteci girilmedi.")
+        }
+        if (!videoFile.exists() || videoFile.length() < 4096L) {
+            return YouTubeUploadResult(false, messageTr = "Yüklenecek MP4 dosyası bulunamadı.")
+        }
+        val safePrivacy = privacyStatus.lowercase().takeIf { it in setOf("private", "unlisted", "public") } ?: "private"
+        val cleanTitle = title.trim().ifBlank { "RAVNEX Clip Short" }.take(100)
+        val cleanDesc = if ("#Shorts" in description) description else "$description\n\n#Shorts".trim()
+
+        val metadata = JSONObject()
+            .put("snippet", JSONObject()
+                .put("title", cleanTitle)
+                .put("description", cleanDesc.take(4900))
+                .put("tags", JSONArray(tags.take(15)))
+                .put("categoryId", "22"))
+            .put("status", JSONObject()
+                .put("privacyStatus", safePrivacy)
+                .put("selfDeclaredMadeForKids", false))
+
+        val client = ModelCatalog.defaultClient()
+        return try {
+            // Step 1: Initiate resumable upload session
+            val initReq = Request.Builder()
+                .url("https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&part=snippet,status")
+                .header("Authorization", "Bearer ${accessToken.trim()}")
+                .header("X-Upload-Content-Length", videoFile.length().toString())
+                .header("X-Upload-Content-Type", "video/mp4")
+                .post(metadata.toString().toRequestBody("application/json; charset=UTF-8".toMediaType()))
+                .build()
+
+            val uploadUrl = client.newCall(initReq).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    val body = resp.body?.string().orEmpty().take(240)
+                    return YouTubeUploadResult(
+                        ok = false,
+                        httpCode = resp.code,
+                        messageTr = "YouTube yükleme oturumu reddedildi (HTTP ${resp.code}): $body"
+                    )
+                }
+                resp.header("Location")
+            } ?: return YouTubeUploadResult(false, messageTr = "YouTube resumable upload URL'si alınamadı.")
+
+            // Step 2: Upload MP4 bytes directly to the resumable upload URL
+            val putReq = Request.Builder()
+                .url(uploadUrl)
+                .header("Content-Type", "video/mp4")
+                .put(videoFile.asRequestBody("video/mp4".toMediaType()))
+                .build()
+
+            client.newCall(putReq).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    return YouTubeUploadResult(
+                        ok = false,
+                        httpCode = resp.code,
+                        messageTr = "YouTube video yüklemesi başarısız (HTTP ${resp.code}): ${raw.take(240)}"
+                    )
+                }
+                val videoId = runCatching { JSONObject(raw).optString("id", "") }.getOrDefault("")
+                if (videoId.isBlank()) {
+                    return YouTubeUploadResult(false, httpCode = resp.code, messageTr = "YouTube yanıtında video kimliği doğrulanamadı.")
+                }
+                val url = "https://youtube.com/shorts/$videoId"
+                YouTubeUploadResult(
+                    ok = true,
+                    videoId = videoId,
+                    watchUrl = url,
+                    httpCode = resp.code,
+                    messageTr = "YouTube'a yüklendi ($safePrivacy) ✓ ID: $videoId"
+                )
+            }
+        } catch (e: Exception) {
+            YouTubeUploadResult(false, messageTr = "YouTube yükleme ağ hatası: ${e.message ?: e.javaClass.simpleName}")
+        }
+    }
+}

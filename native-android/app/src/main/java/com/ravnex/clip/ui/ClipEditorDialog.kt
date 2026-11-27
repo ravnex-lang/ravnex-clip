@@ -1,12 +1,16 @@
 package com.ravnex.clip.ui
 
-import android.graphics.Bitmap
+import android.graphics.Color as AndroidColor
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
@@ -14,7 +18,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
@@ -50,7 +56,9 @@ import androidx.compose.ui.window.DialogProperties
 import com.ravnex.clip.model.ClipCandidate
 import com.ravnex.clip.model.CropMode
 import com.ravnex.clip.model.LanguageOption
+import com.ravnex.clip.model.SubtitleAnimation
 import com.ravnex.clip.model.SubtitleCue
+import com.ravnex.clip.model.SubtitleFontFamily
 import com.ravnex.clip.model.SubtitlePosition
 import com.ravnex.clip.model.SubtitlePreset
 import com.ravnex.clip.model.TranslationDisplayMode
@@ -58,15 +66,19 @@ import com.ravnex.clip.model.VideoMetadata
 import com.ravnex.clip.pipeline.ClipPipelineController
 import com.ravnex.clip.subtitle.SubtitleParser
 import com.ravnex.clip.subtitle.SubtitleRenderer
+import com.ravnex.clip.subtitle.SubtitleStyleStore
 import kotlinx.coroutines.launch
 
 /**
- * Full per-clip editor:
+ * Full V2 per-clip editor:
  *  - Start/End trim sliders (with automatic subtitle sync)
- *  - Dynamic/Manual crop mode + horizontal/vertical focus + zoom with live 9:16 guide
- *  - Free-form Turkish subtitle editor + SRT import + AI/offline translation + WYSIWYG centered preview
- *  - Single-clip re-export without re-analyzing the full source video
+ *  - All 8 Smart Crop modes + manual horizontal/vertical focus + zoom with live 9:16 guide
+ *  - All 14 studio subtitle presets + user custom saved presets + font, size, text/highlight/bg colors,
+ *    stroke, shadow, opacity, line spacing, fine vertical/horizontal offset, maxLines (1..3), animations
+ *  - WYSIWYG 9:16 preview rendered by the EXACT SubtitleRenderer used in GPU MP4 burn-in
+ *  - Free-form Turkish subtitle editor + SRT import + AI/offline translation
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ClipEditorDialog(
     clip: ClipCandidate,
@@ -77,6 +89,7 @@ fun ClipEditorDialog(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val styleStore = remember(context) { SubtitleStyleStore(context) }
 
     var title by remember(clip.id) { mutableStateOf(clip.title) }
     var startMs by remember(clip.id) { mutableLongStateOf(clip.startMs) }
@@ -91,19 +104,37 @@ fun ClipEditorDialog(
     var targetLang by remember { mutableStateOf(LanguageOption.ENGLISH) }
     var srtDraft by remember { mutableStateOf("") }
     var showSrtImport by remember { mutableStateOf(false) }
+    var customPresetName by remember { mutableStateOf("") }
+    var savedPresets by remember { mutableStateOf(styleStore.listCustomPresets()) }
 
     val previewCue = remember(cues, subStyle) {
         cues.firstOrNull() ?: SubtitleCue(
             startMs = 0L,
             endMs = 3000L,
-            text = "Her altyazı satırı bağımsız olarak tam ortalanır",
-            translatedText = "Every subtitle line is independently centered"
+            text = "Her altyazı satırı piksel genişliğine göre bağımsız ortalanır",
+            translatedText = "Every subtitle line is centered by pixel width"
         )
     }
 
     val previewBitmap = remember(previewCue, subStyle) {
-        SubtitleRenderer(subStyle).renderToBitmap(540, 960, previewCue, previewCue.startMs)
+        SubtitleRenderer(subStyle).renderToBitmap(540, 960, previewCue, previewCue.startMs + 200L)
     }
+
+    val textColorChoices = listOf(
+        AndroidColor.WHITE,
+        AndroidColor.rgb(255, 232, 31),
+        AndroidColor.rgb(74, 245, 132),
+        AndroidColor.rgb(46, 232, 255),
+        AndroidColor.rgb(255, 92, 122),
+        AndroidColor.rgb(18, 18, 22)
+    )
+    val bgColorChoices = listOf(
+        AndroidColor.rgb(10, 10, 16),
+        AndroidColor.rgb(26, 18, 52),
+        AndroidColor.rgb(255, 218, 36),
+        AndroidColor.rgb(185, 24, 46),
+        AndroidColor.rgb(10, 42, 54)
+    )
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -171,17 +202,19 @@ fun ClipEditorDialog(
                 )
             }
 
-            // Dynamic / Manual Crop Editor
-            SectionCard(title = "Kadraj Modu ve Manuel İnce Ayar") {
+            // Dynamic / Split-Screen / Gaming / Manual Crop Editor
+            SectionCard(title = "Kadraj Modu (8 Mod) ve Manuel İnce Ayar") {
                 ChoiceChipRow(
                     items = CropMode.entries,
                     selected = cropMode,
                     label = { it.labelTr },
                     onSelect = { cropMode = it }
                 )
+                Spacer(Modifier.height(4.dp))
+                Text(cropMode.descriptionTr, color = RavnexColors.TextSecondary, fontSize = 11.sp)
+
                 if (cropMode == CropMode.MANUAL) {
                     Spacer(Modifier.height(10.dp))
-                    // Visual 16:9 box showing exact 9:16 crop window placement
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -217,8 +250,8 @@ fun ClipEditorDialog(
                 }
             }
 
-            // Subtitle Style + WYSIWYG Per-Line Centered Preview + Translation + Cue Editor
-            SectionCard(title = "Türkçe Altyazı, Çeviri ve Bağımsız Ortalama Önizlemesi") {
+            // Full V2 Subtitle Styler + WYSIWYG Preview + Custom Preset Save + Cue Editor
+            SectionCard(title = "Profesyonel Altyazı Motoru (Önizleme = Gerçek MP4)") {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -230,7 +263,6 @@ fun ClipEditorDialog(
 
                 if (subStyle.enabled) {
                     Spacer(Modifier.height(8.dp))
-                    // Live 9:16 WYSIWYG subtitle preview rendered by the exact SubtitleRenderer used in MP4 burn-in
                     Box(
                         modifier = Modifier
                             .fillMaxWidth(0.55f)
@@ -247,29 +279,132 @@ fun ClipEditorDialog(
                     }
 
                     Spacer(Modifier.height(10.dp))
+                    Text("14 Modern Hazır Stil", color = RavnexColors.TextSecondary, fontSize = 12.sp)
+                    Spacer(Modifier.height(4.dp))
                     ChoiceChipRow(
                         items = SubtitlePreset.entries,
                         selected = subStyle.preset,
                         label = { it.labelTr },
                         onSelect = { subStyle = subStyle.withPreset(it) }
                     )
+
+                    if (savedPresets.isNotEmpty()) {
+                        Spacer(Modifier.height(8.dp))
+                        Text("Kayıtlı Özel Stillerim", color = RavnexColors.Purple, fontSize = 12.sp)
+                        Spacer(Modifier.height(4.dp))
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            savedPresets.forEach { sp ->
+                                OutlinedButton(onClick = { subStyle = sp.style }) {
+                                    Text(sp.name, fontSize = 11.sp, color = RavnexColors.TextPrimary)
+                                }
+                            }
+                        }
+                    }
+
                     Spacer(Modifier.height(8.dp))
+                    Text("Yazı Tipi & Animasyon", color = RavnexColors.TextSecondary, fontSize = 12.sp)
+                    Spacer(Modifier.height(4.dp))
+                    ChoiceChipRow(
+                        items = SubtitleFontFamily.entries,
+                        selected = subStyle.fontFamily,
+                        label = { it.labelTr },
+                        onSelect = { subStyle = subStyle.copy(fontFamily = it) }
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    ChoiceChipRow(
+                        items = SubtitleAnimation.entries,
+                        selected = subStyle.animation,
+                        label = { it.labelTr },
+                        onSelect = { anim ->
+                            subStyle = subStyle.copy(
+                                animation = anim,
+                                wordHighlightAnimation = anim == SubtitleAnimation.WORD_HIGHLIGHT || anim == SubtitleAnimation.KARAOKE_POP
+                            )
+                        }
+                    )
+
+                    Spacer(Modifier.height(8.dp))
+                    Text("Konum ve Maksimum Satır", color = RavnexColors.TextSecondary, fontSize = 12.sp)
+                    Spacer(Modifier.height(4.dp))
                     ChoiceChipRow(
                         items = SubtitlePosition.entries,
                         selected = subStyle.position,
                         label = { it.labelTr },
-                        onSelect = { subStyle = subStyle.copy(position = it) }
+                        onSelect = { subStyle = subStyle.copy(position = it, customVerticalY = null) }
                     )
-                    Spacer(Modifier.height(8.dp))
-                    Text("Yazı Boyutu: ${subStyle.textSizePx.toInt()} px", color = RavnexColors.TextSecondary, fontSize = 12.sp)
-                    Slider(
-                        value = subStyle.textSizePx,
-                        valueRange = 38f..92f,
-                        onValueChange = { subStyle = subStyle.copy(textSizePx = it) }
+                    Spacer(Modifier.height(6.dp))
+                    ChoiceChipRow(
+                        items = listOf(1, 2, 3),
+                        selected = subStyle.maxLines,
+                        label = { "Maks. $it Satır" },
+                        onSelect = { subStyle = subStyle.copy(maxLines = it) }
                     )
 
                     Spacer(Modifier.height(8.dp))
-                    Text("Gösterim Modu", color = RavnexColors.TextSecondary, fontSize = 12.sp)
+                    ColorSwatchRow("Metin Rengi", textColorChoices, subStyle.textColor) { subStyle = subStyle.copy(textColor = it) }
+                    Spacer(Modifier.height(6.dp))
+                    ColorSwatchRow("Vurgu Rengi", textColorChoices, subStyle.highlightColor) { subStyle = subStyle.copy(highlightColor = it) }
+                    Spacer(Modifier.height(6.dp))
+                    ColorSwatchRow("Kutu Rengi", bgColorChoices, subStyle.backgroundColor) { subStyle = subStyle.copy(backgroundColor = it) }
+
+                    Spacer(Modifier.height(8.dp))
+                    Text("Yazı Boyutu: ${subStyle.textSizePx.toInt()} px", color = RavnexColors.TextSecondary, fontSize = 11.sp)
+                    Slider(value = subStyle.textSizePx, valueRange = 36f..94f, onValueChange = { subStyle = subStyle.copy(textSizePx = it) })
+
+                    Text("Kenarlık Kalınlığı: ${"%.1f".format(subStyle.strokeWidthPx)} px · Gölge: ${"%.0f".format(subStyle.shadowRadiusPx)}", color = RavnexColors.TextSecondary, fontSize = 11.sp)
+                    Slider(value = subStyle.strokeWidthPx, valueRange = 0f..14f, onValueChange = { subStyle = subStyle.copy(strokeWidthPx = it) })
+                    Slider(value = subStyle.shadowRadiusPx, valueRange = 0f..16f, onValueChange = { subStyle = subStyle.copy(shadowRadiusPx = it) })
+
+                    Text("Arka Plan Kutu Saydamlığı: %${(subStyle.backgroundAlpha * 100 / 255)}", color = RavnexColors.TextSecondary, fontSize = 11.sp)
+                    Slider(
+                        value = subStyle.backgroundAlpha.toFloat(),
+                        valueRange = 0f..255f,
+                        onValueChange = { subStyle = subStyle.copy(backgroundAlpha = it.toInt()) }
+                    )
+
+                    Text("Satır Aralığı: ${"%.2f".format(subStyle.lineSpacingMultiplier)}x", color = RavnexColors.TextSecondary, fontSize = 11.sp)
+                    Slider(
+                        value = subStyle.lineSpacingMultiplier,
+                        valueRange = 1.05f..1.55f,
+                        onValueChange = { subStyle = subStyle.copy(lineSpacingMultiplier = it) }
+                    )
+
+                    val curY = subStyle.customVerticalY ?: subStyle.position.defaultYFraction
+                    Text("İnce Dikey Konum: %${(curY * 100).toInt()} · Yatay Kaydırma: %${(subStyle.horizontalOffsetFraction * 100).toInt()}", color = RavnexColors.TextSecondary, fontSize = 11.sp)
+                    Slider(
+                        value = curY,
+                        valueRange = 0.10f..0.88f,
+                        onValueChange = { subStyle = subStyle.copy(customVerticalY = it) }
+                    )
+                    Slider(
+                        value = subStyle.horizontalOffsetFraction,
+                        valueRange = -0.15f..0.15f,
+                        onValueChange = { subStyle = subStyle.copy(horizontalOffsetFraction = it) }
+                    )
+
+                    // Save custom preset
+                    Spacer(Modifier.height(6.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedTextField(
+                            value = customPresetName,
+                            onValueChange = { customPresetName = it },
+                            label = { Text("Özel Stil Adı") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        OutlinedButton(
+                            enabled = customPresetName.isNotBlank(),
+                            onClick = {
+                                styleStore.saveCustomPreset(customPresetName, subStyle)
+                                savedPresets = styleStore.listCustomPresets()
+                                ClipPipelineController.postToast("'${customPresetName.trim()}' özel stili kaydedildi ✓")
+                                customPresetName = ""
+                            }
+                        ) { Text("Stili Kaydet", fontSize = 11.sp) }
+                    }
+
+                    Spacer(Modifier.height(10.dp))
+                    Text("Çift Dil / Çeviri Gösterimi", color = RavnexColors.TextSecondary, fontSize = 12.sp)
                     ChoiceChipRow(
                         items = TranslationDisplayMode.entries,
                         selected = subStyle.translationMode,
@@ -277,10 +412,7 @@ fun ClipEditorDialog(
                         onSelect = { subStyle = subStyle.copy(translationMode = it) }
                     )
 
-                    // On-demand translation trigger
-                    Spacer(Modifier.height(10.dp))
-                    Text("Altyazıları Çevir (AI veya Ücretsiz ML Kit)", color = RavnexColors.TextSecondary, fontSize = 12.sp)
-                    Spacer(Modifier.height(6.dp))
+                    Spacer(Modifier.height(8.dp))
                     ChoiceChipRow(
                         items = LanguageOption.entries.filter { it != LanguageOption.NONE },
                         selected = targetLang,
@@ -302,20 +434,18 @@ fun ClipEditorDialog(
                         },
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text(
-                            if (translating) "Çevriliyor…" else "${targetLang.labelTr} Diline Çevir",
-                            color = RavnexColors.Purple
-                        )
+                        Text(if (translating) "Çevriliyor…" else "${targetLang.labelTr} Diline Çevir", color = RavnexColors.Purple)
                     }
 
-                    // Add new cue / SRT import controls
                     Spacer(Modifier.height(10.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(
                             onClick = {
                                 val nextStart = (cues.lastOrNull()?.endMs ?: 0L).coerceAtMost((endMs - startMs - 1000L).coerceAtLeast(0L))
                                 val nextEnd = (nextStart + 2500L).coerceAtMost((endMs - startMs).coerceAtLeast(nextStart + 500L))
-                                cues = cues + SubtitleCue(startMs = nextStart, endMs = nextEnd, text = "Yeni Türkçe altyazı satırı")
+                                cues = SubtitleParser.enforceNonOverlapping(
+                                    cues + SubtitleCue(startMs = nextStart, endMs = nextEnd, text = "Yeni Türkçe altyazı satırı")
+                                )
                             },
                             modifier = Modifier.weight(1f)
                         ) { Text("+ Satır Ekle", fontSize = 12.sp) }
@@ -339,7 +469,7 @@ fun ClipEditorDialog(
                             onClick = {
                                 val parsed = SubtitleParser.parseSrt(srtDraft)
                                 if (parsed.isNotEmpty()) {
-                                    cues = parsed
+                                    cues = SubtitleParser.enforceNonOverlapping(parsed)
                                     showSrtImport = false
                                 }
                             },
@@ -347,7 +477,6 @@ fun ClipEditorDialog(
                         ) { Text("SRT İçe Aktar") }
                     }
 
-                    // Editable cue rows (free text editing — never locked to word count!)
                     Spacer(Modifier.height(10.dp))
                     cues.forEachIndexed { idx, cue ->
                         Column(
@@ -406,7 +535,7 @@ fun ClipEditorDialog(
                         manualFocusX = focusX,
                         manualFocusY = focusY,
                         manualZoom = zoom,
-                        subtitles = cues,
+                        subtitles = SubtitleParser.enforceNonOverlapping(cues),
                         subtitleStyle = subStyle
                     )
                     onApplyAndReExport(updated)
@@ -418,6 +547,39 @@ fun ClipEditorDialog(
                 Text("Değişiklikleri Uygula ve Klibi Yeniden Oluştur", fontWeight = FontWeight.Bold)
             }
             Spacer(Modifier.height(16.dp))
+        }
+    }
+}
+
+@Composable
+private fun ColorSwatchRow(
+    label: String,
+    colors: List<Int>,
+    selectedColor: Int,
+    onSelect: (Int) -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(label, color = RavnexColors.TextSecondary, fontSize = 11.sp)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            colors.forEach { argb ->
+                val isSel = argb == selectedColor
+                Box(
+                    modifier = Modifier
+                        .size(24.dp)
+                        .clip(CircleShape)
+                        .background(Color(argb))
+                        .border(
+                            width = if (isSel) 2.5.dp else 1.dp,
+                            color = if (isSel) RavnexColors.Accent else Color.White.copy(alpha = 0.35f),
+                            shape = CircleShape
+                        )
+                        .clickable { onSelect(argb) }
+                )
+            }
         }
     }
 }

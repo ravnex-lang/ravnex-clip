@@ -27,7 +27,9 @@ import com.ravnex.clip.model.CropMode
 import com.ravnex.clip.model.EnhancementConfig
 import com.ravnex.clip.model.ExportedVideoInfo
 import com.ravnex.clip.model.NormalizedCropRect
+import com.ravnex.clip.model.QualityProfile
 import com.ravnex.clip.model.ResolutionPreset
+import com.ravnex.clip.model.SubtitleAnimation
 import com.ravnex.clip.model.SubtitleCue
 import com.ravnex.clip.model.SubtitleStyle
 import com.ravnex.clip.subtitle.SubtitleRenderer
@@ -45,6 +47,8 @@ data class ClipRenderRequest(
     val endMs: Long,
     val resolution: ResolutionPreset = ResolutionPreset.FHD_1080P,
     val targetFps: Int = 30,
+    val qualityProfile: QualityProfile = QualityProfile.HIGH,
+    val sourceBitrateBps: Long = 0L,
     val cropMode: CropMode = CropMode.SMART_AUTO,
     val cropTrack: List<CropKeyframe> = emptyList(),
     val subtitles: List<SubtitleCue> = emptyList(),
@@ -67,11 +71,11 @@ data class ClipRenderResult(
  *     HW -> HW-no-profile -> SW AVC encoder fallback and deterministic per-clip resource teardown.
  *  2. Exact CFR FPS control (24/30/45/60/90/120 FPS) via EGLExt.eglPresentationTimeANDROID
  *     using monotonic exact frame pacing (never feeds wallclock timestamps to decoder).
- *  3. Professional image quality: single-pass 1080x1920/2K/4K H.264 High/Main profile at 12-60 Mbps
- *     plus optional GPU unsharp/contrast/saturation enhancement.
- *  4. True per-frame dynamic moving 9:16 crop (and FIT / BLUR_BG modes) evaluated on GPU.
+ *  3. Professional image quality: single-pass 1080x1920/2K/4K H.264 High/Main profile with adaptive
+ *     quality profiles (SOURCE_PRESERVE/BALANCED/HIGH/MAXIMUM) + optional GPU enhancement.
+ *  4. True per-frame dynamic 9:16 crop + SPLIT_SCREEN + GAMING_FACECAM + FIT + BLUR_BG on GPU.
  *  5. Crisp per-line independently centered Turkish subtitles alpha-blended in the same GPU pass.
- *  6. Bulletproof audio: AAC passthrough OR automatic transcode to AAC-LC with monotonic PTS sync.
+ *  6. Bulletproof audio: AAC passthrough OR automatic transcode to AAC-LC with soft peak limiter & sync.
  */
 class ClipRenderEngine {
 
@@ -96,7 +100,7 @@ class ClipRenderEngine {
         val outW = req.resolution.width - (req.resolution.width % 2)
         val outH = req.resolution.height - (req.resolution.height % 2)
         val fps = req.targetFps.coerceIn(15, 120)
-        val bitrate = req.resolution.recommendedBitrate(fps)
+        val bitrate = req.resolution.recommendedBitrate(fps, req.qualityProfile, req.sourceBitrateBps)
 
         // Try capable encoders in priority order (HW first, then SW fallback) so a single codec quirk never crashes export.
         val candidates = DeviceCapabilities.findEncodersFor(outW, outH, fps)
@@ -330,20 +334,13 @@ class ClipRenderEngine {
                 val tUs = outTimeUs(frameIndex)
                 val tMs = tUs / 1000L
                 val kf = CropTrackMath.evaluateAt(req.cropTrack, tMs)
-                val cropRect = CropTrackMath.toNormalizedCropRect(
-                    srcDisplayW = srcDisplayW,
-                    srcDisplayH = srcDisplayH,
-                    focusX = kf.centerX,
-                    focusY = kf.centerY,
-                    zoom = kf.zoom
-                )
                 eglHelper.drawFrame(
                     stMatrix = stMatrix,
                     sourceRotationDegrees = normRot,
                     srcDisplayW = srcDisplayW,
                     srcDisplayH = srcDisplayH,
                     cropMode = req.cropMode,
-                    cropRect = cropRect,
+                    kf = kf,
                     cues = req.subtitles,
                     clipTimeMs = tMs,
                     enhancement = req.enhancement
@@ -644,7 +641,7 @@ class ClipRenderEngine {
             srcDisplayW: Int,
             srcDisplayH: Int,
             cropMode: CropMode,
-            cropRect: NormalizedCropRect,
+            kf: CropKeyframe,
             cues: List<SubtitleCue>,
             clipTimeMs: Long,
             enhancement: EnhancementConfig
@@ -695,8 +692,84 @@ class ClipRenderEngine {
                         blur = 0f, sharp = sharp, contrast = contrast, sat = sat
                     )
                 }
+                CropMode.SPLIT_SCREEN -> {
+                    // Dual-speaker vertical split: top half = Speaker A, bottom half = Speaker B, crisp center seam.
+                    val halfAspect = outW.toFloat() / (outH * 0.498f)
+                    val topCrop = CropTrackMath.toNormalizedCropRect(
+                        srcDisplayW, srcDisplayH,
+                        focusX = kf.centerX,
+                        focusY = kf.centerY,
+                        zoom = kf.zoom.coerceIn(1.0f, 1.45f),
+                        targetAspect = halfAspect
+                    )
+                    drawVideoQuad(
+                        left = topCrop.left,
+                        bottom = 1f - topCrop.top - topCrop.height,
+                        width = topCrop.width,
+                        height = topCrop.height,
+                        quadBounds = floatArrayOf(-1f, 0.004f, 1f, 1f),
+                        blur = 0f, sharp = sharp, contrast = contrast, sat = sat
+                    )
+                    val botCrop = CropTrackMath.toNormalizedCropRect(
+                        srcDisplayW, srcDisplayH,
+                        focusX = kf.secondaryX,
+                        focusY = kf.secondaryY,
+                        zoom = kf.secondaryZoom.coerceIn(1.0f, 1.45f),
+                        targetAspect = halfAspect
+                    )
+                    drawVideoQuad(
+                        left = botCrop.left,
+                        bottom = 1f - botCrop.top - botCrop.height,
+                        width = botCrop.width,
+                        height = botCrop.height,
+                        quadBounds = floatArrayOf(-1f, -1f, 1f, -0.004f),
+                        blur = 0f, sharp = sharp, contrast = contrast, sat = sat
+                    )
+                }
+                CropMode.GAMING_FACECAM -> {
+                    // Top 31%: corner facecam close-up; Bottom 69%: main gameplay / presentation feed.
+                    val camAspect = outW.toFloat() / (outH * 0.31f)
+                    val camCrop = CropTrackMath.toNormalizedCropRect(
+                        srcDisplayW, srcDisplayH,
+                        focusX = kf.secondaryX,
+                        focusY = kf.secondaryY,
+                        zoom = kf.secondaryZoom.coerceIn(1.1f, 2.2f),
+                        targetAspect = camAspect
+                    )
+                    drawVideoQuad(
+                        left = camCrop.left,
+                        bottom = 1f - camCrop.top - camCrop.height,
+                        width = camCrop.width,
+                        height = camCrop.height,
+                        quadBounds = floatArrayOf(-1f, 0.38f, 1f, 1f),
+                        blur = 0f, sharp = sharp, contrast = contrast, sat = sat
+                    )
+                    val gameAspect = outW.toFloat() / (outH * 0.686f)
+                    val gameCrop = CropTrackMath.toNormalizedCropRect(
+                        srcDisplayW, srcDisplayH,
+                        focusX = kf.centerX,
+                        focusY = kf.centerY,
+                        zoom = 1.0f,
+                        targetAspect = gameAspect
+                    )
+                    drawVideoQuad(
+                        left = gameCrop.left,
+                        bottom = 1f - gameCrop.top - gameCrop.height,
+                        width = gameCrop.width,
+                        height = gameCrop.height,
+                        quadBounds = floatArrayOf(-1f, -1f, 1f, 0.372f),
+                        blur = 0f, sharp = sharp, contrast = contrast, sat = sat
+                    )
+                }
                 else -> {
-                    // Dynamic 9:16 crop (SMART_AUTO / FACE_TRACK / OBJECT_TRACK / CENTER / MANUAL)
+                    // Single-pane dynamic 9:16 crop (SMART_AUTO / FACE_TRACK / OBJECT_TRACK / MANUAL)
+                    val cropRect = CropTrackMath.toNormalizedCropRect(
+                        srcDisplayW = srcDisplayW,
+                        srcDisplayH = srcDisplayH,
+                        focusX = kf.centerX,
+                        focusY = kf.centerY,
+                        zoom = kf.zoom
+                    )
                     drawVideoQuad(
                         left = cropRect.left,
                         bottom = 1f - cropRect.top - cropRect.height,
@@ -708,14 +781,22 @@ class ClipRenderEngine {
                 }
             }
 
-            // Pass 3: Burn-in crisp independently centered Turkish subtitles (cached GPU texture)
+            // Pass 3: Burn-in crisp independently centered Turkish subtitles (cached GPU texture, strictly cleared on gaps)
             if (subtitleRenderer.style.enabled && cues.isNotEmpty()) {
                 val activeCue = subtitleRenderer.findActiveCue(cues, clipTimeMs)
                 if (activeCue != null) {
-                    val activeWordIdx = if (subtitleRenderer.style.wordHighlightAnimation && activeCue.words.isNotEmpty()) {
+                    val useWordAnim = subtitleRenderer.style.wordHighlightAnimation ||
+                        subtitleRenderer.style.animation == SubtitleAnimation.WORD_HIGHLIGHT ||
+                        subtitleRenderer.style.animation == SubtitleAnimation.KARAOKE_POP
+                    val activeWordIdx = if (useWordAnim && activeCue.words.isNotEmpty()) {
                         activeCue.words.indexOfFirst { clipTimeMs in it.startMs..it.endMs }
+                            .takeIf { it >= 0 }
+                            ?: activeCue.words.indexOfLast { clipTimeMs >= it.startMs }.coerceAtLeast(-1)
                     } else -1
-                    val cacheKey = "${activeCue.id}|${activeCue.text}|${activeCue.translatedText}|$activeWordIdx"
+                    val fadeBucket = if (subtitleRenderer.style.animation == SubtitleAnimation.SOFT_FADE) {
+                        ((clipTimeMs - activeCue.startMs).coerceAtLeast(0L) / 30L).coerceIn(0L, 5L)
+                    } else 5L
+                    val cacheKey = "${activeCue.id}|${activeCue.text}|${activeCue.translatedText}|$activeWordIdx|$fadeBucket"
                     if (cacheKey != lastSubtitleKey || !hasSubtitleTexture) {
                         subtitleBitmap = subtitleRenderer.renderToBitmap(outW, outH, activeCue, clipTimeMs, subtitleBitmap)
                         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
@@ -725,6 +806,10 @@ class ClipRenderEngine {
                         hasSubtitleTexture = true
                     }
                     drawSubtitleOverlay()
+                } else {
+                    // Explicit clear on silence gap so previous subtitle never bleeds or stacks
+                    lastSubtitleKey = ""
+                    hasSubtitleTexture = false
                 }
             }
         }

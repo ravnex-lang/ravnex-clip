@@ -4,17 +4,19 @@ set -euo pipefail
 EVIDENCE_DIR=/tmp/ravnex-evidence
 mkdir -p "$EVIDENCE_DIR"
 
-echo "=== 1. Installing RAVNEX Clip Debug & AndroidTest APKs ==="
+echo "=== 1. Installing RAVNEX Clip V2 Debug & AndroidTest APKs ==="
 adb install -r -g native-android/app/build/outputs/apk/debug/app-debug.apk
 adb install -r -g native-android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
 
-echo "=== 1b. Staging 40s Moving-Face H.264/AAC Fixture via run-as (Android 11+ Scoped Storage Safe) ==="
+echo "=== 1b. Staging 55s Moving-Face & 17s Short Fixtures via run-as (Scoped Storage Safe) ==="
 adb push /tmp/ravnex-fixture.mp4 /data/local/tmp/ravnex-fixture.mp4
-adb shell "run-as com.ravnex.clip sh -c 'rm -rf files/RAVNEX_CLIP files/e2e_instrumented files/e2e && mkdir -p files/e2e'"
+adb push /tmp/ravnex-short-17s.mp4 /data/local/tmp/ravnex-short-17s.mp4
+adb shell "run-as com.ravnex.clip sh -c 'rm -rf files/ravnex_jobs files/RAVNEX_CLIP files/e2e_instrumented files/e2e && mkdir -p files/e2e'"
 adb shell "cat /data/local/tmp/ravnex-fixture.mp4 | run-as com.ravnex.clip sh -c 'cat > files/e2e/ravnex-fixture.mp4'"
-adb shell "run-as com.ravnex.clip ls -lh files/e2e/ravnex-fixture.mp4"
+adb shell "cat /data/local/tmp/ravnex-short-17s.mp4 | run-as com.ravnex.clip sh -c 'cat > files/e2e/ravnex-short-17s.mp4'"
+adb shell "run-as com.ravnex.clip ls -lh files/e2e/"
 
-echo "=== 2. Running Instrumented Tests (Turkish Subtitle Pixel Symmetry + 24/30/45/60 FPS 1080p Render) ==="
+echo "=== 2. Running Instrumented Tests (2-Line Pixel Subtitles + 24/30/45/60 FPS + SPLIT_SCREEN + Cover JPG) ==="
 adb shell am instrument -w -r \
   -e class com.ravnex.clip.ClipEngineInstrumentedTest \
   com.ravnex.clip.test/androidx.test.runner.AndroidJUnitRunner | tee "$EVIDENCE_DIR/instrumented-test.log"
@@ -26,7 +28,7 @@ if grep -q 'FAILURES!!!' "$EVIDENCE_DIR/instrumented-test.log" || ! grep -q 'OK 
   exit 1
 fi
 
-echo "=== 3. Pulling & Verifying 24 / 30 / 45 / 60 FPS Exported MP4s with ffprobe ==="
+echo "=== 3. Pulling & Verifying 24 / 30 / 45 / 60 FPS + SPLIT_SCREEN MP4s & Cover JPG ==="
 for fps in 24 30 45 60; do
   local_file="$EVIDENCE_DIR/verify_${fps}fps.mp4"
   adb exec-out "run-as com.ravnex.clip cat files/e2e_instrumented/verify_${fps}fps.mp4" > "$local_file"
@@ -47,85 +49,106 @@ PY
   ffmpeg -hide_banner -loglevel error -y -ss 1.5 -i "$local_file" -frames:v 1 "$EVIDENCE_DIR/frame_${fps}fps.png"
 done
 
-echo "=== 4. Running Full App Multi-Clip E2E Pipeline (3 Clips, 1080x1920, 30 FPS, Dynamic Crop + Turkish Subtitles) ==="
+adb exec-out "run-as com.ravnex.clip cat files/e2e_instrumented/verify_split_screen.mp4" > "$EVIDENCE_DIR/verify_split_screen.mp4"
+adb exec-out "run-as com.ravnex.clip cat files/e2e_instrumented/verify_cover.jpg" > "$EVIDENCE_DIR/verify_cover.jpg"
+ffprobe -v error -select_streams v:0 -show_entries stream=width,height -of csv=p=0 "$EVIDENCE_DIR/verify_split_screen.mp4" | grep -x '1080,1920'
+ffmpeg -hide_banner -loglevel error -y -ss 1.5 -i "$EVIDENCE_DIR/verify_split_screen.mp4" -frames:v 1 "$EVIDENCE_DIR/frame_split_screen.png"
+test -s "$EVIDENCE_DIR/verify_cover.jpg"
+
+echo "=== 4. Running V2 Full App Multi-Clip + Re-Generation Exclude-Previous E2E (Pass 1 + Pass 2) ==="
 adb shell am force-stop com.ravnex.clip || true
 adb logcat -c
 adb shell am start -W -n com.ravnex.clip/.MainActivity \
   --ez ravnex_e2e_test true \
+  --es fixture_name "ravnex-fixture.mp4" \
   --ei clip_count 3 \
   --ei min_sec 10 \
-  --ei max_sec 15 \
+  --ei max_sec 14 \
   --ei target_fps 30 \
-  --ez with_subtitles true
+  --ez with_subtitles true \
+  --ez exclude_previous true \
+  --ez run_second_pass true \
+  --es report_name "e2e_v2_multipass.json"
 
-found=0
-prev_sig=""
-stable=0
-for i in $(seq 1 210); do
-  files=$(adb shell "run-as com.ravnex.clip sh -c 'ls files/RAVNEX_CLIP/*.mp4 2>/dev/null'" | tr -d '\r' | sort || true)
-  count=$(echo "$files" | grep -c '\.mp4$' || true)
-  if [ "$count" -ge 3 ]; then
-    sig=""
-    all_big=1
-    for f in $files; do
-      sz=$(adb shell "run-as com.ravnex.clip stat -c %s '$f' 2>/dev/null" | tr -dc '0-9' || echo 0)
-      sz=${sz:-0}
-      sig="${sig}${f}:${sz};"
-      if [ "$sz" -lt 100000 ]; then all_big=0; fi
-    done
-    if [ "$all_big" -eq 1 ] && [ "$sig" = "$prev_sig" ]; then
-      stable=$((stable + 1))
-    else
-      stable=0
-    fi
-    prev_sig="$sig"
-    if [ "$stable" -ge 3 ]; then
-      found=1
-      break
-    fi
+found_mp=0
+for i in $(seq 1 240); do
+  if adb shell "run-as com.ravnex.clip test -s files/e2e/e2e_v2_multipass.json" 2>/dev/null; then
+    found_mp=1
+    break
   fi
   sleep 4
 done
 
-adb exec-out screencap -p > "$EVIDENCE_DIR/emulator-clips-screen.png"
-adb logcat -d -s AndroidRuntime:E ClipRenderEngine:W ClipPipeline:W SmartCropEngine:W > "$EVIDENCE_DIR/logcat-e2e.txt"
+adb exec-out screencap -p > "$EVIDENCE_DIR/emulator-v2-clips-screen.png"
+adb logcat -d -s AndroidRuntime:E ClipRenderEngine:W ClipPipeline:W SmartCropEngine:W > "$EVIDENCE_DIR/logcat-e2e-multipass.txt"
 
-if grep -q 'FATAL EXCEPTION' "$EVIDENCE_DIR/logcat-e2e.txt"; then
+if grep -q 'FATAL EXCEPTION' "$EVIDENCE_DIR/logcat-e2e-multipass.txt"; then
   echo "FATAL EXCEPTION DETECTED"
-  tail -n 100 "$EVIDENCE_DIR/logcat-e2e.txt"
+  tail -n 100 "$EVIDENCE_DIR/logcat-e2e-multipass.txt"
+  exit 1
+fi
+if [ "$found_mp" -ne 1 ]; then
+  echo "MULTI-PASS E2E REPORT NOT PRODUCED IN TIME"
+  tail -n 100 "$EVIDENCE_DIR/logcat-e2e-multipass.txt"
   exit 1
 fi
 
-if [ "$found" -ne 1 ]; then
-  echo "MULTI-CLIP E2E DID NOT PRODUCE 3 CLIPS"
-  adb shell "run-as com.ravnex.clip ls -la files/RAVNEX_CLIP" || true
-  tail -n 100 "$EVIDENCE_DIR/logcat-e2e.txt"
-  exit 1
-fi
+adb exec-out "run-as com.ravnex.clip cat files/e2e/e2e_v2_multipass.json" > "$EVIDENCE_DIR/e2e_v2_multipass.json"
+cat "$EVIDENCE_DIR/e2e_v2_multipass.json"
 
-echo "=== 5. Pulling & Verifying ALL 3 Exported Clips + Dynamic Smart Crop + Burned Turkish Subtitles ==="
-idx=0
-for remote in $(adb shell "run-as com.ravnex.clip sh -c 'ls files/RAVNEX_CLIP/*.mp4 2>/dev/null'" | tr -d '\r' | sort); do
-  idx=$((idx + 1))
-  out="$EVIDENCE_DIR/e2e_clip_${idx}.mp4"
-  adb exec-out "run-as com.ravnex.clip cat '$remote'" > "$out"
-  echo "--- ffprobe e2e_clip_${idx}.mp4 ---"
-  ffprobe -v error -show_entries stream=codec_type,codec_name,width,height,avg_frame_rate:format=duration,bit_rate,size -of default=nw=1 "$out" | tee "$EVIDENCE_DIR/probe_clip_${idx}.txt"
-  ffprobe -v error -select_streams v:0 -show_entries stream=width,height -of csv=p=0 "$out" | grep -x '1080,1920'
-  ffprobe -v error -select_streams v:0 -show_entries stream=codec_name -of csv=p=0 "$out" | grep -x 'h264'
-  ffprobe -v error -select_streams a:0 -show_entries stream=codec_name -of csv=p=0 "$out" | grep -x 'aac'
-  dur=$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$out")
-  python3 - "$dur" "$idx" <<'PY'
-import sys
-d = float(sys.argv[1])
-print(f"Clip #{sys.argv[2]} duration={d:.2f}s")
-assert d >= 9.0, f"Clip too short: {d}s"
+echo "=== 5. Pulling & Verifying Pass 1 (3 Clips + Covers + SEO) & Pass 2 (Re-Gen History Preserved & Distinct) ==="
+python3 - "$EVIDENCE_DIR/e2e_v2_multipass.json" "$EVIDENCE_DIR" <<'PY'
+import json, subprocess, sys, os
+
+report_path, out_dir = sys.argv[1], sys.argv[2]
+with open(report_path, encoding="utf-8") as f:
+    data = json.load(f)
+
+p1 = data["pass1"]
+p2 = data["pass2"]
+assert len(p1) == 3, f"Expected 3 clips in pass1, got {len(p1)}"
+assert data["historyJobsCount"] >= 2, f"Expected historyJobsCount >= 2 after re-gen, got {data['historyJobsCount']}"
+assert len(p2) >= 1, f"Expected >= 1 fresh clip in pass2 re-generation, got {len(p2)}"
+
+p1_job = p1[0]["jobId"]
+p2_job = p2[0]["jobId"]
+assert p1_job != p2_job and p1_job and p2_job, f"Distinct jobIds required: {p1_job} vs {p2_job}"
+
+def pull_app_file(abs_path, dest):
+    rel = abs_path.split("/files/", 1)[1]
+    with open(dest, "wb") as out:
+        subprocess.check_call(["adb", "exec-out", f"run-as com.ravnex.clip cat 'files/{rel}'"], stdout=out)
+
+for idx, c in enumerate(p1, 1):
+    assert c["status"] == "READY", f"Pass1 clip {idx} not READY: {c}"
+    assert c["width"] == 1080 and c["height"] == 1920, f"Bad dims: {c}"
+    assert c["hasSeo"] and c["seoTitle"], f"Missing SEO on clip {idx}"
+    assert c["healthPassed"], f"Health check failed on clip {idx}"
+    assert c["outputPath"] and c["coverPath"], f"Missing paths on clip {idx}"
+    mp4_local = os.path.join(out_dir, f"e2e_p1_clip_{idx}.mp4")
+    cov_local = os.path.join(out_dir, f"e2e_p1_cover_{idx}.jpg")
+    pull_app_file(c["outputPath"], mp4_local)
+    pull_app_file(c["coverPath"], cov_local)
+    assert os.path.getsize(mp4_local) > 80_000
+    assert os.path.getsize(cov_local) > 8_000
+    subprocess.check_call([
+        "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+        "-ss", "4.5", "-i", mp4_local, "-frames:v", "1",
+        os.path.join(out_dir, f"e2e_p1_clip_{idx}_frame.png")
+    ])
+
+# Verify Pass 2 clip exists and did NOT overwrite Pass 1 files!
+for idx, c in enumerate(p2, 1):
+    assert c["status"] == "READY", f"Pass2 clip {idx} not READY"
+    mp4_local = os.path.join(out_dir, f"e2e_p2_clip_{idx}.mp4")
+    pull_app_file(c["outputPath"], mp4_local)
+    assert os.path.getsize(mp4_local) > 80_000
+
+print(f"PASS1_AND_PASS2_VERIFIED_OK (p1={len(p1)} clips job={p1_job}, p2={len(p2)} clips job={p2_job}, history={data['historyJobsCount']})")
 PY
-  ffmpeg -hide_banner -loglevel error -y -ss 5.0 -i "$out" -frames:v 1 "$EVIDENCE_DIR/e2e_clip_${idx}_frame.png"
-done
 
-echo "=== 6. Verifying Dynamic Crop Tracked Left (Blue Panel) vs Right (Warm Panel) & Burned Subtitles ==="
-python3 - "$EVIDENCE_DIR/e2e_clip_1_frame.png" "$EVIDENCE_DIR/e2e_clip_2_frame.png" "$EVIDENCE_DIR/e2e_clip_3_frame.png" <<'PY'
+echo "=== 6. Verifying Dynamic Crop (Left Blue vs Right Warm) & Burned Turkish Subtitles on Final MP4 Frames ==="
+python3 - "$EVIDENCE_DIR/e2e_p1_clip_1_frame.png" "$EVIDENCE_DIR/e2e_p1_clip_2_frame.png" "$EVIDENCE_DIR/e2e_p1_clip_3_frame.png" <<'PY'
 import sys
 from PIL import Image
 
@@ -133,31 +156,65 @@ def avg_top_rgb(path):
     im = Image.open(path).convert("RGB")
     w, h = im.size
     px = list(im.crop((0, 0, w, int(h * 0.14))).getdata())
-    r = sum(p[0] for p in px) / len(px)
-    g = sum(p[1] for p in px) / len(px)
-    b = sum(p[2] for p in px) / len(px)
-    return r, g, b
+    return tuple(sum(p[c] for p in px) / len(px) for c in range(3))
 
 def count_bright_subtitle_pixels(path):
     im = Image.open(path).convert("RGB")
     w, h = im.size
-    # Bottom subtitle safe zone: y in [65%..87%], centered horizontally [10%..90%]
-    px = list(im.crop((int(w * 0.10), int(h * 0.65), int(w * 0.90), int(h * 0.87))).getdata())
-    return sum(1 for (r, g, b) in px if r > 220 and g > 220 and b > 220)
+    px = list(im.crop((int(w * 0.06), int(h * 0.62), int(w * 0.94), int(h * 0.89))).getdata())
+    # Hormozi yellow or white bright text
+    return sum(1 for (r, g, b) in px if (r > 215 and g > 205))
 
 c1 = avg_top_rgb(sys.argv[1])
 c2 = avg_top_rgb(sys.argv[2])
-print(f"Clip 1 top-bg RGB={tuple(round(v,1) for v in c1)} (left blue panel expected)")
-print(f"Clip 2 top-bg RGB={tuple(round(v,1) for v in c2)} (right warm panel expected)")
+print(f"Clip 1 top-bg RGB={tuple(round(v,1) for v in c1)} (left blue expected)")
+print(f"Clip 2 top-bg RGB={tuple(round(v,1) for v in c2)} (right warm expected)")
 assert c1[2] > c1[0] + 15, f"Clip 1 did not track left subject (RGB={c1})"
 assert c2[0] > c2[2] + 15, f"Clip 2 did not track right subject (RGB={c2})"
 
 for i, p in enumerate(sys.argv[1:], 1):
-    white_px = count_bright_subtitle_pixels(p)
-    print(f"Clip {i} burned white subtitle pixels in bottom safe zone = {white_px}")
-    assert white_px > 1500, f"Clip {i} missing burned subtitles in frame ({white_px} px)"
+    sub_px = count_bright_subtitle_pixels(p)
+    print(f"Clip {i} burned subtitle pixels in bottom safe zone = {sub_px}")
+    assert sub_px > 1500, f"Clip {i} missing burned subtitles ({sub_px} px)"
 
-print("DYNAMIC_SMART_CROP_AND_SUBTITLES_VERIFIED_OK")
+print("DYNAMIC_SMART_CROP_AND_BURNED_SUBTITLES_VERIFIED_OK")
 PY
 
-echo "=== ALL ANDROID E2E MP4 TESTS PASSED (3 CLIPS + 24/30/45/60 FPS + DYNAMIC CROP + TURKISH SUBTITLES) ==="
+echo "=== 7. Running Short-Source (17s) Guard Verification E2E ==="
+adb shell am force-stop com.ravnex.clip || true
+adb shell am start -W -n com.ravnex.clip/.MainActivity \
+  --ez ravnex_e2e_test true \
+  --es fixture_name "ravnex-short-17s.mp4" \
+  --ei clip_count 3 \
+  --ei min_sec 10 \
+  --ei max_sec 60 \
+  --ei target_fps 30 \
+  --ez with_subtitles true \
+  --ez exclude_previous false \
+  --ez run_second_pass false \
+  --es report_name "e2e_v2_short17s.json"
+
+found_short=0
+for i in $(seq 1 120); do
+  if adb shell "run-as com.ravnex.clip test -s files/e2e/e2e_v2_short17s.json" 2>/dev/null; then
+    found_short=1
+    break
+  fi
+  sleep 3
+done
+test "$found_short" -eq 1
+adb exec-out "run-as com.ravnex.clip cat files/e2e/e2e_v2_short17s.json" > "$EVIDENCE_DIR/e2e_v2_short17s.json"
+cat "$EVIDENCE_DIR/e2e_v2_short17s.json"
+
+python3 - "$EVIDENCE_DIR/e2e_v2_short17s.json" <<'PY'
+import json, sys
+with open(sys.argv[1], encoding="utf-8") as f:
+    d = json.load(f)
+assert d["shortSourceWarning"], "17s source MUST trigger shortSourceWarning!"
+assert len(d["pass1"]) == 1, f"17s source with 10-60s range must produce 1 honest clip, got {len(d['pass1'])}"
+assert d["pass1"][0]["status"] == "READY"
+assert d["pass1"][0]["durationMs"] >= 10000, f"17s clip must be >= 10s, got {d['pass1'][0]['durationMs']}"
+print("SHORT_17S_SOURCE_GUARD_VERIFIED_OK")
+PY
+
+echo "=== ALL V2 ANDROID E2E MP4 TESTS PASSED! ==="

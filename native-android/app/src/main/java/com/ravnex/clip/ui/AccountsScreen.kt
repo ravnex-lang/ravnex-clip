@@ -16,9 +16,12 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -35,11 +38,16 @@ import androidx.compose.ui.unit.sp
 import com.ravnex.clip.ai.AIOrchestrator
 import com.ravnex.clip.ai.ApiKeyStore
 import com.ravnex.clip.ai.AuthMode
+import com.ravnex.clip.ai.CloudRenderProvider
 import com.ravnex.clip.ai.ConnectionTestResult
+import com.ravnex.clip.ai.CostTier
 import com.ravnex.clip.ai.EditorAppIntegration
 import com.ravnex.clip.ai.OAuthPkceManager
 import com.ravnex.clip.ai.Provider
+import com.ravnex.clip.ai.StageState
 import com.ravnex.clip.ai.SubscriptionService
+import com.ravnex.clip.integrations.CloudEngineTestResult
+import com.ravnex.clip.integrations.ExternalIntegrations
 import com.ravnex.clip.pipeline.ClipPipelineController
 import com.ravnex.clip.pipeline.PipelineState
 import com.ravnex.clip.storage.GallerySaver
@@ -49,13 +57,16 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * Comprehensive Accounts & AI Integrations screen:
- *  1. Direct AI API Providers (Gemini, Groq, NVIDIA, OpenRouter OAuth PKCE + Key, Claude, OpenAI, DeepSeek, Kimi, Mistral, Custom Server)
- *     with REAL live /models + inference ping tests (zero fake green ticks, zero hardcoded 404 models).
- *  2. Consumer Subscription Bridges (Google AI Pro, ChatGPT Plus, Claude Pro/Web, Google Flow) — NEVER hidden,
- *     with honest capability disclosure, real HTTPS/app tests, and working Clipboard/App/JSON-import bridge!
- *  3. Mobile Video Editor Integrations (CapCut & Alight Motion) — real PackageManager install check.
- *  4. Free Built-in On-Device Engines (ML Kit Face Tracking, Audio+Scene Analyzer, ML Kit Offline Translation).
+ * V2 Accounts, Zero-Cost AI Governance & External Integrations Screen (Sections 7, 8, 10, 11):
+ *  - Master Strict Free-Only Mode switch (ON by default) protecting user from accidental paid API billing.
+ *  - Per-provider Enable switch + explicit per-provider Paid Opt-In switch for PAID_API providers.
+ *  - Separate 4-stage real connection testing (Key Saved / Live Catalog / Real Chat / Real WAV ASR).
+ *    HTTP 402, 429, 400, 401, 403, 404 NEVER show green!
+ *  - Live AI Usage & Cost Audit Log.
+ *  - Consumer Subscription Bridges (Google AI Pro, ChatGPT Plus, Claude Pro, Google Flow) with full
+ *    timestamped transcript copy & validated JSON import.
+ *  - Transparent External Video Editors & Optional Cloud Render Engines with privacy consent toggle.
+ *  - Optional encrypted YouTube Data API v3 OAuth token field.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -68,9 +79,15 @@ fun AccountsScreen(
     val scope = rememberCoroutineScope()
     val keyStore = remember(context) { ApiKeyStore(context) }
     val pkceManager = remember(keyStore) { OAuthPkceManager(keyStore) }
-    val orchestrator = remember(keyStore) { AIOrchestrator(keyStore) }
+    val orchestrator = remember(keyStore) {
+        AIOrchestrator(keyStore, onUsageEvent = { ClipPipelineController.recordUsageEvent(it) })
+    }
 
-    var primaryProvider by remember(oauthRefreshTick) { mutableStateOf(keyStore.getPrimaryProvider()) }
+    var uiTick by remember { mutableIntStateOf(0) }
+    var freeOnlyMode by remember(uiTick) { mutableStateOf(keyStore.isFreeOnlyMode()) }
+    var externalUploadConsent by remember(uiTick) { mutableStateOf(keyStore.hasExternalUploadConsent()) }
+    var primaryProvider by remember(oauthRefreshTick, uiTick) { mutableStateOf(keyStore.getPrimaryProvider()) }
+
     val testResults = remember { mutableStateMapOf<Provider, ConnectionTestResult>() }
     val testingProviders = remember { mutableStateMapOf<Provider, Boolean>() }
 
@@ -79,6 +96,10 @@ fun AccountsScreen(
     var bridgeJsonPaste by remember { mutableStateOf("") }
     var bridgeImportStatus by remember { mutableStateOf<String?>(null) }
 
+    val cloudTestResults = remember { mutableStateMapOf<CloudRenderProvider, CloudEngineTestResult>() }
+    val testingCloud = remember { mutableStateMapOf<CloudRenderProvider, Boolean>() }
+    var ytTokenDraft by remember { mutableStateOf(keyStore.getYouTubeAccessToken().orEmpty()) }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -86,15 +107,46 @@ fun AccountsScreen(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        Text("Hesaplar ve AI Entegrasyonları", color = RavnexColors.TextPrimary, fontSize = 22.sp, fontWeight = FontWeight.Bold)
-        Text(
-            "API anahtarları, tek tıkla OAuth hesap girişi ve mevcut abonelik köprüleri birlikte çalışır. Hiçbir entegrasyon gizlenmez.",
-            color = RavnexColors.TextSecondary,
-            fontSize = 12.sp
-        )
+        Text("Hesaplar, AI & Maliyet Koruması", color = RavnexColors.TextPrimary, fontSize = 22.sp, fontWeight = FontWeight.Bold)
 
-        // SECTION 1: Direct Programmatic AI Providers (API + OAuth PKCE + Custom Server)
-        Text("DOĞRUDAN AI BAĞLANTILARI (OTOMATİK ORKESTRASYON)", color = RavnexColors.Accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+        // ZERO-COST / SPENDING PROTECTION MASTER CONTROL
+        SectionCard(
+            title = "Sıfır Ek Maliyet / Ücretsiz Mod Koruması",
+            subtitle = "Açıkken yalnızca ücretsiz katmanlar (Gemini, Groq, NVIDIA, OpenRouter :free/$0 ve kendi sunucunuz) kullanılır. OpenAI, Claude, DeepSeek ve Moonshot açık izniniz olmadan çağrılmaz."
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        if (freeOnlyMode) "Ücretsiz Mod AKTİF (Önerilen)" else "Ücretli API'lere İzin Veriliyor",
+                        color = if (freeOnlyMode) RavnexColors.Success else RavnexColors.Warning,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        if (freeOnlyMode) "OpenRouter yalnızca pricing=0 / :free modelleri çağırır."
+                        else "Dikkat: Bakiye/ücret oluşabilecek sağlayıcılar çağrılabilir.",
+                        color = RavnexColors.TextSecondary,
+                        fontSize = 11.sp
+                    )
+                }
+                Switch(
+                    checked = freeOnlyMode,
+                    onCheckedChange = { on ->
+                        keyStore.setFreeOnlyMode(on)
+                        freeOnlyMode = on
+                        uiTick++
+                    },
+                    colors = SwitchDefaults.colors(checkedTrackColor = RavnexColors.Success)
+                )
+            }
+        }
+
+        // SECTION 1: Direct Programmatic AI Providers
+        Text("DOĞRUDAN AI BAĞLANTILARI (4 AŞAMALI GERÇEK TEST)", color = RavnexColors.Accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
 
         Provider.entries.forEach { provider ->
             var keyText by remember(provider, oauthRefreshTick) { mutableStateOf(keyStore.get(provider).orEmpty()) }
@@ -102,6 +154,9 @@ fun AccountsScreen(
                 mutableStateOf(if (provider == Provider.CUSTOM_SERVER) keyStore.getCustomBaseUrl() else provider.baseUrl)
             }
             val isConnected = keyStore.isConfigured(provider)
+            val isEnabled = remember(provider, uiTick) { keyStore.isProviderEnabled(provider) }
+            val isPaidAllowed = remember(provider, uiTick) { keyStore.isPaidProviderAllowed(provider) }
+            val isAllowedNow = remember(provider, uiTick, oauthRefreshTick, freeOnlyMode) { keyStore.isAllowedToCall(provider) }
             val viaOAuth = keyStore.isConnectedViaOAuth(provider)
             val isTesting = testingProviders[provider] == true
             val result = testResults[provider]
@@ -115,31 +170,76 @@ fun AccountsScreen(
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     StatusPill(
+                        text = provider.costTier.labelTr,
+                        color = if (provider.costTier.safeInFreeMode) RavnexColors.Success else RavnexColors.Error
+                    )
+                    StatusPill(
                         text = when {
-                            viaOAuth -> "Hesapla Bağlı (OAuth PKCE) ✓"
-                            isConnected -> "Kayıtlı ✓"
-                            else -> "Bağlı Değil"
+                            !isConnected -> "Bağlı Değil"
+                            !isEnabled -> "Devre Dışı"
+                            !isAllowedNow -> "Ücretsiz Modda Kilitli"
+                            viaOAuth -> "OAuth PKCE Bağlı ✓"
+                            else -> "Aktif & Hazır ✓"
                         },
-                        color = if (isConnected) RavnexColors.Success else RavnexColors.TextSecondary
+                        color = when {
+                            isAllowedNow -> RavnexColors.Success
+                            isConnected -> RavnexColors.Warning
+                            else -> RavnexColors.TextSecondary
+                        }
                     )
                     if (primaryProvider == provider) {
-                        StatusPill("Varsayılan Öncelikli ★", RavnexColors.Purple)
+                        StatusPill("Varsayılan ★", RavnexColors.Purple)
                     }
                     if (provider.supportsAudioAsr) {
-                        StatusPill("Türkçe Ses → Altyazı", RavnexColors.Warning)
+                        StatusPill("Ses → Altyazı ASR", RavnexColors.Warning)
                     }
                 }
 
-                Spacer(Modifier.height(10.dp))
+                // Per-provider enable toggle + Paid API explicit opt-in switch
+                if (isConnected) {
+                    Spacer(Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Bu sağlayıcıyı kullan", color = RavnexColors.TextPrimary, fontSize = 12.sp)
+                        Switch(
+                            checked = isEnabled,
+                            onCheckedChange = { on ->
+                                keyStore.setProviderEnabled(provider, on)
+                                uiTick++
+                            }
+                        )
+                    }
+                    if (provider.costTier == CostTier.PAID_API && freeOnlyMode) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("Ücretli API çağrısına açık izin ver", color = RavnexColors.Warning, fontSize = 12.sp)
+                            Switch(
+                                checked = isPaidAllowed,
+                                onCheckedChange = { on ->
+                                    keyStore.setPaidProviderAllowed(provider, on)
+                                    uiTick++
+                                },
+                                colors = SwitchDefaults.colors(checkedTrackColor = RavnexColors.Warning)
+                            )
+                        }
+                    }
+                }
 
-                // Real 1-Tap OAuth 2.0 PKCE sign-in for OpenRouter
+                Spacer(Modifier.height(8.dp))
+
                 if (provider.authMode == AuthMode.OAUTH_PKCE_AND_KEY) {
                     Button(
                         onClick = { pkceManager.startOpenRouterSignIn(context) },
                         modifier = Modifier.fillMaxWidth(),
                         colors = ButtonDefaults.buttonColors(containerColor = RavnexColors.Purple)
                     ) {
-                        Text("OpenRouter Hesabıyla Tek Tıkla Giriş Yap (OAuth PKCE)", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        Text("OpenRouter Hesabıyla Tek Tıkla Giriş (OAuth PKCE)", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                     }
                     Spacer(Modifier.height(8.dp))
                 }
@@ -179,9 +279,11 @@ fun AccountsScreen(
                             if (provider == Provider.CUSTOM_SERVER) {
                                 keyStore.setCustomBaseUrl(customUrl)
                                 if (keyText.isNotBlank()) keyStore.set(provider, keyText) else keyStore.remove(provider)
+                                uiTick++
                                 ClipPipelineController.postToast("Özel sunucu kaydedildi.")
                             } else if (keyText.isNotBlank()) {
                                 keyStore.set(provider, keyText, viaOAuth = false)
+                                uiTick++
                                 ClipPipelineController.postToast("${provider.displayName} anahtarı şifrelenerek kaydedildi ✓")
                             } else {
                                 ClipPipelineController.postToast("Önce geçerli bir API anahtarı girin.")
@@ -195,6 +297,7 @@ fun AccountsScreen(
                         onClick = {
                             if (provider == Provider.CUSTOM_SERVER) keyStore.setCustomBaseUrl(customUrl)
                             else if (keyText.isNotBlank()) keyStore.set(provider, keyText, viaOAuth = viaOAuth)
+                            uiTick++
                             testingProviders[provider] = true
                             scope.launch {
                                 val res = withContext(Dispatchers.IO) {
@@ -202,14 +305,23 @@ fun AccountsScreen(
                                         provider = provider,
                                         key = keyText.ifBlank { keyStore.get(provider) },
                                         customUrl = if (provider == Provider.CUSTOM_SERVER) customUrl else null,
-                                        runLivePing = true
+                                        runLiveChatPing = true,
+                                        runLiveAsrTest = provider.supportsAudioAsr
                                     )
                                 }
                                 testResults[provider] = res
                                 testingProviders[provider] = false
                             }
                         }
-                    ) { Text(if (isTesting) "Test ediliyor…" else "Gerçek Bağlantı Testi", fontSize = 12.sp, color = RavnexColors.TextPrimary) }
+                    ) {
+                        Text(
+                            if (isTesting) "Test ediliyor…"
+                            else if (provider.supportsAudioAsr) "4 Aşamalı Test (Sohbet + ASR)"
+                            else "Gerçek Bağlantı & Sohbet Testi",
+                            fontSize = 12.sp,
+                            color = RavnexColors.TextPrimary
+                        )
+                    }
 
                     if (provider.consoleUrl.isNotBlank()) {
                         OutlinedButton(onClick = { pkceManager.openUrl(context, provider.consoleUrl) }) {
@@ -241,43 +353,73 @@ fun AccountsScreen(
                                 keyStore.setPrimaryProvider(null)
                                 primaryProvider = null
                             }
-                            ClipPipelineController.postToast("${provider.displayName} bağlantısı kaldırıldı.")
+                            uiTick++
+                            ClipPipelineController.postToast("${provider.displayName} kaldırıldı.")
                         }) { Text("Kaldır", fontSize = 12.sp, color = RavnexColors.Error) }
                     }
                 }
 
-                // Live connection test output
+                // 4-Stage Color-Coded Test Report (NEVER marks 402/429/400 green!)
                 result?.let { r ->
-                    Spacer(Modifier.height(8.dp))
+                    Spacer(Modifier.height(10.dp))
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        StatusPill("1. Anahtar: ${if (r.keySaved) "Var ✓" else "Yok ✕"}", if (r.keySaved) RavnexColors.Success else RavnexColors.Error)
+                        StatusPill("2. Katalog: ${r.catalog.state.labelTr}", stageColor(r.catalog.state))
+                        StatusPill("3. Sohbet: ${r.chat.state.labelTr}", stageColor(r.chat.state))
+                        if (provider.supportsAudioAsr) {
+                            StatusPill("4. ASR: ${r.asr.state.labelTr}", stageColor(r.asr.state))
+                        }
+                    }
+                    Spacer(Modifier.height(6.dp))
                     Text(
-                        text = r.message,
+                        text = "${r.message} (${r.latencyMs} ms)",
                         color = if (r.ok) RavnexColors.Success else RavnexColors.Error,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium
                     )
-                    if (r.chatModels.isNotEmpty()) {
+                    if (r.freeChatModels.isNotEmpty() && provider == Provider.OPENROUTER) {
                         Text(
-                            text = "Canlı Sohbet Modelleri (${r.chatModels.size}): " + r.chatModels.take(8).joinToString(", "),
+                            "Doğrulanmış Ücretsiz ($0/:free) Modeller (${r.freeChatModels.size}): " +
+                                r.freeChatModels.take(6).joinToString(", "),
+                            color = RavnexColors.Success,
+                            fontSize = 11.sp
+                        )
+                    } else if (r.chatModels.isNotEmpty()) {
+                        Text(
+                            "Canlı Modeller (${r.chatModels.size}): " + r.chatModels.take(6).joinToString(", "),
                             color = RavnexColors.TextSecondary,
                             fontSize = 11.sp
                         )
                     }
                     if (r.whisperModels.isNotEmpty()) {
-                        Text(
-                            text = "Ses/Altyazı Modelleri: " + r.whisperModels.joinToString(", "),
-                            color = RavnexColors.Warning,
-                            fontSize = 11.sp
-                        )
+                        Text("Ses/ASR Modelleri: ${r.whisperModels.joinToString(", ")}", color = RavnexColors.Warning, fontSize = 11.sp)
                     }
                 }
             }
         }
 
-        // SECTION 2: Consumer Subscription & Web Accounts (Google AI Pro, ChatGPT Plus, Claude Web, Google Flow)
+        // LIVE AI USAGE & COST AUDIT LOG
+        if (state.aiUsageEvents.isNotEmpty()) {
+            SectionCard(
+                title = "Canlı AI Kullanım & Maliyet Denetim Kaydı (${state.aiUsageEvents.size})",
+                subtitle = "Hangi görevde hangi sağlayıcı, model ve maliyet katmanının çağrıldığını şeffafça izleyin."
+            ) {
+                state.aiUsageEvents.take(12).forEach { ev ->
+                    Text(
+                        "${if (ev.success) "✓" else "✕"} [${ev.taskLabel}] ${ev.providerName} · ${ev.model} (${ev.costTier}) -> ${ev.detail}",
+                        color = if (ev.success) RavnexColors.Success else RavnexColors.Error,
+                        fontSize = 11.sp
+                    )
+                    Spacer(Modifier.height(3.dp))
+                }
+            }
+        }
+
+        // SECTION 2: Consumer Subscription & Web Accounts
         Spacer(Modifier.height(6.dp))
-        Text("ABONELİK VE WEB HESAPLARI (GÜVENLİ HESAP KÖPRÜSÜ)", color = RavnexColors.Accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+        Text("ABONELİK VE WEB HESAPLARI (MANUEL KÖPRÜ)", color = RavnexColors.Accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
         Text(
-            "Bu servisler tüketici aboneliklerini 3. parti API olarak açmaz — gizlenmez ve sahte API bağlantısı gibi gösterilmez. Güvenli Köprü ile mevcut aboneliğinizi ek ücret ödemeden kullanabilirsiniz.",
+            "Bu servisler tüketici aboneliklerini 3. parti API olarak açmaz — parola veya çerez istenmez, sahte bağlantı gösterilmez. Gerçek zaman damgalı transkripti kopyalayıp JSON klip planını geri yükleyebilirsiniz.",
             color = RavnexColors.TextSecondary,
             fontSize = 12.sp
         )
@@ -288,28 +430,22 @@ fun AccountsScreen(
             val busy = testingSubs[service] == true
 
             SectionCard(title = service.displayName, subtitle = service.honestExplanationTr) {
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     StatusPill(service.statusBadgeTr, RavnexColors.Warning)
                     if (appStatus.installed) {
                         StatusPill("Uygulama Yüklü v${appStatus.versionName ?: "?"} ✓", RavnexColors.Success)
                     }
                 }
                 Spacer(Modifier.height(10.dp))
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Button(
                         onClick = {
                             val prompt = buildBridgePromptOrDefault(state)
                             GallerySaver.openSubscriptionBridge(context, service, prompt, pkceManager)
-                            ClipPipelineController.postToast("Klip istemi panoya kopyalandı; ${service.displayName} açılıyor…")
+                            ClipPipelineController.postToast("Zaman damgalı istem panoya kopyalandı; ${service.displayName} açılıyor…")
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = RavnexColors.Purple)
-                    ) { Text("İstemi Kopyala & Aç", fontSize = 12.sp) }
+                    ) { Text("Transkript İstemi Kopyala & Aç", fontSize = 12.sp) }
 
                     OutlinedButton(
                         enabled = !busy,
@@ -321,7 +457,7 @@ fun AccountsScreen(
                                 testingSubs[service] = false
                             }
                         }
-                    ) { Text(if (busy) "Test ediliyor…" else "Erişim & Uygulama Testi", fontSize = 12.sp, color = RavnexColors.TextPrimary) }
+                    ) { Text(if (busy) "Test ediliyor…" else "Erişim Testi", fontSize = 12.sp, color = RavnexColors.TextPrimary) }
                 }
 
                 testRes?.let { r ->
@@ -331,10 +467,9 @@ fun AccountsScreen(
             }
         }
 
-        // Subscription Bridge JSON Importer Card
         SectionCard(
-            title = "Abonelik Yanıtını İçe Aktar (ChatGPT Plus / Google AI Pro / Claude)",
-            subtitle = "Abonelik hesabınızdan aldığınız JSON klip planını buraya yapıştırın; RAVNEX Clip bu klipleri 1080p 9:16 olarak işler."
+            title = "Abonelik Yanıtını İçe Aktar (JSON Klip Planı)",
+            subtitle = "Google AI Pro / ChatGPT Plus / Claude'dan aldığınız JSON klip planını buraya yapıştırın."
         ) {
             OutlinedTextField(
                 value = bridgeJsonPaste,
@@ -355,71 +490,173 @@ fun AccountsScreen(
                         state.config.maxDurationSec
                     )
                     if (parsed.isEmpty()) {
-                        bridgeImportStatus = "Geçerli JSON klip aralığı bulunamadı. AI'dan yalnızca JSON dizisi döndürmesini isteyin."
+                        bridgeImportStatus = "Geçerli JSON klip aralığı bulunamadı. Yalnızca JSON dizisi yapıştırın."
                     } else {
-                        bridgeImportStatus = "${parsed.size} klip planı içe aktarıldı; işleme başlatılıyor ✓"
+                        bridgeImportStatus = "${parsed.size} klip planı doğrulandı; işleme başlatılıyor ✓"
                         ClipPipelineController.generateClips(
                             context = context,
                             customProposals = parsed,
-                            customSourceLabel = "Abonelik Hesabı Köprüsü"
+                            customSourceLabel = "Manuel Abonelik Köprüsü"
                         ) { onNavigateToClips() }
                     }
                 },
                 modifier = Modifier.fillMaxWidth(),
                 colors = ButtonDefaults.buttonColors(containerColor = RavnexColors.Accent)
-            ) { Text("Abonelik Yanıtıyla Klipleri Oluştur", fontWeight = FontWeight.Bold) }
-            if (state.source == null) {
-                Spacer(Modifier.height(4.dp))
-                Text("Önce Stüdyo sekmesinden bir video seçin.", color = RavnexColors.TextSecondary, fontSize = 11.sp)
-            }
+            ) { Text("Abonelik Planıyla Klipleri Oluştur", fontWeight = FontWeight.Bold) }
             bridgeImportStatus?.let {
                 Spacer(Modifier.height(4.dp))
                 Text(it, color = RavnexColors.Success, fontSize = 12.sp)
             }
         }
 
-        // SECTION 3: Mobile Video Editors (CapCut & Alight Motion)
+        // SECTION 3: External Video Editors & Optional Cloud Render Engines (Section 7)
         Spacer(Modifier.height(6.dp))
-        Text("VİDEO KURGU UYGULAMALARI", color = RavnexColors.Accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+        Text("HARİCİ VİDEO EDİTÖRLERİ & OPSİYONEL BULUT MOTORLARI", color = RavnexColors.Accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+
+        SectionCard(
+            title = "Harici Dosya Paylaşımı / Gizlilik İzni",
+            subtitle = "Yerel RAVNEX GPU motoru videonuzu HİÇBİR sunucuya göndermez. Kendi bulut sunucunuzu veya Shotstack/JSON2Video gibi opsiyonel motorları kullanmak için bu izni açmalısınız."
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Harici bulut motoruna video yükleme onayı", color = RavnexColors.TextPrimary, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                Switch(
+                    checked = externalUploadConsent,
+                    onCheckedChange = { on ->
+                        keyStore.setExternalUploadConsent(on)
+                        externalUploadConsent = on
+                        uiTick++
+                    }
+                )
+            }
+        }
+
+        CloudRenderProvider.entries.forEach { cloud ->
+            var urlText by remember(cloud) { mutableStateOf(keyStore.getCloudEndpoint(cloud)) }
+            var keyText by remember(cloud) { mutableStateOf(keyStore.getCloudApiKey(cloud).orEmpty()) }
+            val cRes = cloudTestResults[cloud]
+            val cBusy = testingCloud[cloud] == true
+
+            SectionCard(title = cloud.displayName, subtitle = cloud.pricingDisclosureTr) {
+                OutlinedTextField(
+                    value = urlText,
+                    onValueChange = { urlText = it },
+                    label = { Text("Endpoint URL") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                if (cloud != CloudRenderProvider.SELF_HOSTED_RAVNEX) {
+                    Spacer(Modifier.height(6.dp))
+                    OutlinedTextField(
+                        value = keyText,
+                        onValueChange = { keyText = it },
+                        label = { Text("API Anahtarı") },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = {
+                            keyStore.setCloudEndpoint(cloud, urlText)
+                            keyStore.setCloudApiKey(cloud, keyText)
+                            ClipPipelineController.postToast("${cloud.displayName} ayarları kaydedildi ✓")
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = RavnexColors.Accent)
+                    ) { Text("Kaydet", fontSize = 12.sp) }
+                    OutlinedButton(
+                        enabled = !cBusy,
+                        onClick = {
+                            keyStore.setCloudEndpoint(cloud, urlText)
+                            keyStore.setCloudApiKey(cloud, keyText)
+                            testingCloud[cloud] = true
+                            scope.launch {
+                                val res = withContext(Dispatchers.IO) {
+                                    ExternalIntegrations.testCloudRenderProvider(keyStore, cloud)
+                                }
+                                cloudTestResults[cloud] = res
+                                testingCloud[cloud] = false
+                            }
+                        }
+                    ) { Text(if (cBusy) "Test ediliyor…" else "Bağlantı Testi", fontSize = 12.sp, color = RavnexColors.TextPrimary) }
+                }
+                cRes?.let { r ->
+                    Spacer(Modifier.height(6.dp))
+                    Text(r.messageTr, color = if (r.ok) RavnexColors.Success else RavnexColors.Error, fontSize = 11.sp)
+                }
+            }
+        }
 
         EditorAppIntegration.entries.forEach { editor ->
             val appStatus = remember(editor) { GallerySaver.detectInstalledApp(context, editor.packages) }
-            SectionCard(title = editor.displayName, subtitle = editor.descriptionTr) {
+            SectionCard(
+                title = editor.displayName,
+                subtitle = "${editor.officialSupportNoteTr}\n${editor.descriptionTr}"
+            ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     StatusPill(
-                        text = if (appStatus.installed) "Cihazda Yüklü (v${appStatus.versionName ?: "?"}) ✓" else "Cihazda Yüklü Değil",
+                        text = if (appStatus.installed) "Cihazda Yüklü (v${appStatus.versionName ?: "?"}) ✓" else "Yüklü Değil",
                         color = if (appStatus.installed) RavnexColors.Success else RavnexColors.TextSecondary
                     )
                     if (!appStatus.installed) {
-                        OutlinedButton(onClick = { pkceManager.openUrl(context, editor.playStoreUrl) }) {
-                            Text("Play Store", fontSize = 12.sp, color = RavnexColors.Purple)
+                        OutlinedButton(onClick = { ExternalIntegrations.openPlayStoreOrWeb(context, editor) }) {
+                            Text("Play Store / Web", fontSize = 12.sp, color = RavnexColors.Purple)
                         }
                     }
                 }
             }
         }
 
-        // SECTION 4: Free Built-in On-Device Engines
-        Spacer(Modifier.height(6.dp))
+        // SECTION 4: Optional YouTube Data API v3 OAuth Access Token (Section 8)
         SectionCard(
-            title = "Cihaz İçi Ücretsiz Motorlar (Her Zaman Hazır)",
-            subtitle = "İnternet, API anahtarı veya abonelik gerektirmeden doğrudan telefonda çalışır."
+            title = "YouTube Data API v3 Belirteci (Opsiyonel Doğrudan Yükleme)",
+            subtitle = "Zorunlu değildir — Tek Dokunuş Paylaşım Paketi belirteç olmadan çalışır. Doğrudan API yüklemesi için youtube.upload yetkili OAuth Access Token girebilirsiniz (cihazda şifrelenir)."
         ) {
-            Text("✓ ML Kit Yüz Algılama ve Dinamik Kadraj Takibi (Pakete gömülü · Çevrimdışı)", color = RavnexColors.Success, fontSize = 12.sp)
-            Spacer(Modifier.height(4.dp))
-            Text("✓ Cihaz İçi Ses Enerjisi + Konuşma Duraklaması + Sahne Kesme Analizi", color = RavnexColors.Success, fontSize = 12.sp)
-            Spacer(Modifier.height(4.dp))
-            Text("✓ ML Kit Çevrimdışı Dil Algılama ve Çeviri (59 Dil · Ücretsiz)", color = RavnexColors.Success, fontSize = 12.sp)
-            Spacer(Modifier.height(4.dp))
-            Text("✓ OpenGL ES 2.0 + Donanım H.264/AAC Sabit FPS (CFR) Kodlayıcı", color = RavnexColors.Success, fontSize = 12.sp)
+            OutlinedTextField(
+                value = ytTokenDraft,
+                onValueChange = { ytTokenDraft = it },
+                label = { Text("Google OAuth Access Token (youtube.upload)") },
+                singleLine = true,
+                visualTransformation = PasswordVisualTransformation(),
+                modifier = Modifier.fillMaxWidth()
+            )
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(
+                    onClick = {
+                        keyStore.setYouTubeAccessToken(ytTokenDraft)
+                        ClipPipelineController.postToast("YouTube erişim belirteci kaydedildi ✓")
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = RavnexColors.Purple)
+                ) { Text("Belirteci Kaydet", fontSize = 12.sp) }
+                if (ytTokenDraft.isNotBlank()) {
+                    OutlinedButton(onClick = {
+                        ytTokenDraft = ""
+                        keyStore.setYouTubeAccessToken("")
+                        ClipPipelineController.postToast("YouTube belirteci temizlendi.")
+                    }) { Text("Temizle", fontSize = 12.sp, color = RavnexColors.Error) }
+                }
+            }
         }
 
         Spacer(Modifier.height(16.dp))
     }
+}
+
+private fun stageColor(state: StageState): Color = when (state) {
+    StageState.PASSED -> RavnexColors.Success
+    StageState.RATE_LIMITED, StageState.PAID_BLOCKED -> RavnexColors.Warning
+    StageState.NO_BALANCE, StageState.FAILED -> RavnexColors.Error
+    StageState.NOT_SUPPORTED, StageState.NOT_TESTED -> RavnexColors.TextSecondary
 }
 
 private fun buildBridgePromptOrDefault(state: PipelineState): String {
@@ -430,7 +667,7 @@ private fun buildBridgePromptOrDefault(state: PipelineState): String {
             "[${"%.1f".format(it.startMs / 1000.0)}s - ${"%.1f".format(it.endMs / 1000.0)}s] ${it.text}"
         }
     } else {
-        "(Henüz otomatik transkript çıkarılmadı — video konusunu veya transkriptini buraya yapıştırabilirsiniz.)"
+        "(Henüz otomatik transkript çıkarılmadı — önce Stüdyo'da transkript çıkarın veya metninizi buraya yapıştırın.)"
     }
     return AIOrchestrator.buildHighlightPrompt(
         transcript = transcript,

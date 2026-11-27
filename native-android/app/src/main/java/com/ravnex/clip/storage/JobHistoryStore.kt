@@ -1,0 +1,366 @@
+package com.ravnex.clip.storage
+
+import android.content.Context
+import android.util.Log
+import com.ravnex.clip.model.ClipCandidate
+import com.ravnex.clip.model.ClipStatus
+import com.ravnex.clip.model.CropMode
+import com.ravnex.clip.model.ExportedVideoInfo
+import com.ravnex.clip.model.JobRecord
+import com.ravnex.clip.model.SeoPackage
+import com.ravnex.clip.model.SubtitleCue
+import com.ravnex.clip.model.SubtitleStyle
+import com.ravnex.clip.model.SubtitleWord
+import com.ravnex.clip.model.TargetPlatform
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+
+data class JobCheckpoint(
+    val jobId: String,
+    val createdAtMs: Long,
+    val sourcePath: String,
+    val sourceFingerprint: String,
+    val sourceDisplayName: String,
+    val sourceDurationMs: Long,
+    val sourceResolution: String,
+    val sourceFps: Float,
+    val platform: TargetPlatform,
+    val clips: List<ClipCandidate>,
+    val completed: Boolean
+)
+
+/**
+ * Pure JSON codec + atomic disk store for isolated RAVNEX Clip jobs, clip history preservation,
+ * previously-selected time-range exclusion (for diverse re-generation), and safe checkpoint resume.
+ */
+object JobHistoryStore {
+
+    private const val TAG = "JobHistoryStore"
+    private const val MAX_HISTORY_JOBS = 25
+
+    fun jobsRootDir(context: Context): File =
+        File(context.filesDir, "ravnex_jobs").apply { mkdirs() }
+
+    fun jobDir(context: Context, jobId: String): File =
+        File(jobsRootDir(context), jobId).apply { mkdirs() }
+
+    fun saveJobRecord(context: Context, record: JobRecord) {
+        val current = loadHistory(context).filterNot { it.jobId == record.jobId }
+        val updated = (listOf(record) + current).take(MAX_HISTORY_JOBS)
+        val arr = JSONArray()
+        updated.forEach { arr.put(jobRecordToJson(it)) }
+        writeAtomically(File(jobsRootDir(context), "history.json"), arr.toString())
+    }
+
+    fun loadHistory(context: Context): List<JobRecord> {
+        val file = File(jobsRootDir(context), "history.json")
+        if (!file.exists() || file.length() < 2L) return emptyList()
+        return runCatching {
+            val arr = JSONArray(file.readText(Charsets.UTF_8))
+            (0 until arr.length()).mapNotNull { i ->
+                runCatching { jobRecordFromJson(arr.getJSONObject(i)) }.getOrNull()
+            }
+        }.getOrElse {
+            Log.w(TAG, "Failed to load history: ${it.message}")
+            emptyList()
+        }
+    }
+
+    /** Returns all [startMs, endMs] ranges previously produced for [sourceFingerprint] so re-generation picks fresh moments. */
+    fun excludedRangesForSource(context: Context, sourceFingerprint: String): List<Pair<Long, Long>> {
+        if (sourceFingerprint.isBlank()) return emptyList()
+        return loadHistory(context)
+            .filter { it.sourceFingerprint == sourceFingerprint }
+            .flatMap { it.clips }
+            .filter { it.status == ClipStatus.READY && it.endMs > it.startMs }
+            .map { it.startMs to it.endMs }
+    }
+
+    fun deleteClipFromHistory(context: Context, clipId: String): List<JobRecord> {
+        val history = loadHistory(context).mapNotNull { job ->
+            val target = job.clips.firstOrNull { it.id == clipId }
+            if (target != null) {
+                runCatching { target.outputFile?.delete() }
+                runCatching { target.coverImageFile?.delete() }
+            }
+            val remaining = job.clips.filterNot { it.id == clipId }
+            if (remaining.isEmpty()) null else job.copy(clips = remaining)
+        }
+        val arr = JSONArray()
+        history.forEach { arr.put(jobRecordToJson(it)) }
+        writeAtomically(File(jobsRootDir(context), "history.json"), arr.toString())
+        return history
+    }
+
+    fun updateClipInHistory(context: Context, updatedClip: ClipCandidate): List<JobRecord> {
+        val history = loadHistory(context).map { job ->
+            if (job.clips.any { it.id == updatedClip.id }) {
+                job.copy(clips = job.clips.map { if (it.id == updatedClip.id) updatedClip else it })
+            } else job
+        }
+        val arr = JSONArray()
+        history.forEach { arr.put(jobRecordToJson(it)) }
+        writeAtomically(File(jobsRootDir(context), "history.json"), arr.toString())
+        return history
+    }
+
+    fun saveCheckpoint(context: Context, cp: JobCheckpoint) {
+        val obj = JSONObject()
+            .put("jobId", cp.jobId)
+            .put("createdAtMs", cp.createdAtMs)
+            .put("sourcePath", cp.sourcePath)
+            .put("sourceFingerprint", cp.sourceFingerprint)
+            .put("sourceDisplayName", cp.sourceDisplayName)
+            .put("sourceDurationMs", cp.sourceDurationMs)
+            .put("sourceResolution", cp.sourceResolution)
+            .put("sourceFps", cp.sourceFps.toDouble())
+            .put("platform", cp.platform.id)
+            .put("completed", cp.completed)
+            .put("clips", JSONArray().apply { cp.clips.forEach { put(clipToJson(it)) } })
+        writeAtomically(File(jobsRootDir(context), "active_checkpoint.json"), obj.toString())
+    }
+
+    fun loadResumableCheckpoint(context: Context): JobCheckpoint? {
+        val file = File(jobsRootDir(context), "active_checkpoint.json")
+        if (!file.exists() || file.length() < 10L) return null
+        return runCatching {
+            val o = JSONObject(file.readText(Charsets.UTF_8))
+            if (o.optBoolean("completed", true)) return null
+            val srcPath = o.optString("sourcePath", "")
+            if (srcPath.isBlank() || !File(srcPath).exists()) return null
+            val clipsArr = o.optJSONArray("clips") ?: JSONArray()
+            val clips = (0 until clipsArr.length()).mapNotNull { i ->
+                runCatching { clipFromJson(clipsArr.getJSONObject(i)) }.getOrNull()
+            }
+            if (clips.isEmpty() || clips.all { it.status == ClipStatus.READY }) return null
+            JobCheckpoint(
+                jobId = o.getString("jobId"),
+                createdAtMs = o.optLong("createdAtMs", System.currentTimeMillis()),
+                sourcePath = srcPath,
+                sourceFingerprint = o.optString("sourceFingerprint", ""),
+                sourceDisplayName = o.optString("sourceDisplayName", "video.mp4"),
+                sourceDurationMs = o.optLong("sourceDurationMs", 0L),
+                sourceResolution = o.optString("sourceResolution", ""),
+                sourceFps = o.optDouble("sourceFps", 30.0).toFloat(),
+                platform = TargetPlatform.entries.firstOrNull { it.id == o.optString("platform") }
+                    ?: TargetPlatform.YOUTUBE_SHORTS,
+                clips = clips,
+                completed = false
+            )
+        }.getOrNull()
+    }
+
+    fun clearCheckpoint(context: Context) {
+        runCatching { File(jobsRootDir(context), "active_checkpoint.json").delete() }
+    }
+
+    // --- Pure JSON serialization helpers (JVM unit-testable) ---
+
+    fun jobRecordToJson(r: JobRecord): JSONObject = JSONObject()
+        .put("jobId", r.jobId)
+        .put("createdAtMs", r.createdAtMs)
+        .put("sourceFingerprint", r.sourceFingerprint)
+        .put("sourceDisplayName", r.sourceDisplayName)
+        .put("sourceDurationMs", r.sourceDurationMs)
+        .put("sourceResolution", r.sourceResolution)
+        .put("sourceFps", r.sourceFps.toDouble())
+        .put("platform", r.platform.id)
+        .put("completed", r.completed)
+        .put("clips", JSONArray().apply { r.clips.forEach { put(clipToJson(it)) } })
+
+    fun jobRecordFromJson(o: JSONObject): JobRecord {
+        val clipsArr = o.optJSONArray("clips") ?: JSONArray()
+        val clips = (0 until clipsArr.length()).mapNotNull { i ->
+            runCatching { clipFromJson(clipsArr.getJSONObject(i)) }.getOrNull()
+        }
+        return JobRecord(
+            jobId = o.getString("jobId"),
+            createdAtMs = o.optLong("createdAtMs", 0L),
+            sourceFingerprint = o.optString("sourceFingerprint", ""),
+            sourceDisplayName = o.optString("sourceDisplayName", "video.mp4"),
+            sourceDurationMs = o.optLong("sourceDurationMs", 0L),
+            sourceResolution = o.optString("sourceResolution", ""),
+            sourceFps = o.optDouble("sourceFps", 30.0).toFloat(),
+            platform = TargetPlatform.entries.firstOrNull { it.id == o.optString("platform") }
+                ?: TargetPlatform.YOUTUBE_SHORTS,
+            clips = clips,
+            completed = o.optBoolean("completed", true)
+        )
+    }
+
+    fun clipToJson(c: ClipCandidate): JSONObject = JSONObject().apply {
+        put("id", c.id)
+        put("jobId", c.jobId)
+        put("sourceFingerprint", c.sourceFingerprint)
+        put("sourceDisplayName", c.sourceDisplayName)
+        put("index", c.index)
+        put("title", c.title)
+        put("startMs", c.startMs)
+        put("endMs", c.endMs)
+        put("score", c.score.toDouble())
+        put("reason", c.reason)
+        put("selectionSource", c.selectionSource)
+        put("cropMode", c.cropMode.name)
+        put("resolvedCropMode", c.resolvedCropMode.name)
+        put("manualFocusX", c.manualFocusX.toDouble())
+        put("manualFocusY", c.manualFocusY.toDouble())
+        put("manualZoom", c.manualZoom.toDouble())
+        put("outputPath", c.outputFile?.absolutePath ?: "")
+        put("coverPath", c.coverImageFile?.absolutePath ?: "")
+        put("status", c.status.name)
+        put("errorMessage", c.errorMessage ?: "")
+        put("subtitles", JSONArray().apply {
+            c.subtitles.forEach { q ->
+                put(JSONObject()
+                    .put("id", q.id)
+                    .put("s", q.startMs)
+                    .put("e", q.endMs)
+                    .put("t", q.text)
+                    .put("tr", q.translatedText ?: "")
+                    .put("sp", q.speakerLabel ?: "")
+                    .put("w", JSONArray().apply {
+                        q.words.forEach { w -> put(JSONObject().put("t", w.text).put("s", w.startMs).put("e", w.endMs)) }
+                    }))
+            }
+        })
+        c.exportInfo?.let { inf ->
+            put("exportInfo", JSONObject()
+                .put("w", inf.width).put("h", inf.height)
+                .put("fps", inf.fps.toDouble()).put("dur", inf.durationMs)
+                .put("size", inf.fileSizeBytes).put("br", inf.bitrateKbps)
+                .put("audio", inf.hasAudio).put("codec", inf.videoCodec)
+                .put("enc", inf.encoderUsed)
+                .put("healthOk", inf.healthCheckPassed)
+                .put("healthNote", inf.healthNote ?: "")
+                .put("galleryUri", inf.savedGalleryUri ?: ""))
+        }
+        c.seo?.let { seo ->
+            put("seo", JSONObject()
+                .put("platform", seo.platform.id)
+                .put("primaryTitle", seo.primaryTitle)
+                .put("alts", JSONArray(seo.alternativeTitles))
+                .put("desc", seo.description)
+                .put("keywords", JSONArray(seo.keywords))
+                .put("hashtags", JSONArray(seo.hashtags))
+                .put("ytTags", JSONArray(seo.youtubeTags))
+                .put("coverHeadline", seo.coverHeadline)
+                .put("summary", seo.summary)
+                .put("audience", seo.targetAudience)
+                .put("hook", seo.hookSuggestion)
+                .put("retention", seo.estimatedRetentionLabel)
+                .put("generatedBy", seo.generatedBy))
+        }
+    }
+
+    fun clipFromJson(o: JSONObject): ClipCandidate {
+        val outPath = o.optString("outputPath", "").ifBlank { null }
+        val outFile = outPath?.let { File(it) }?.takeIf { it.exists() }
+        val covPath = o.optString("coverPath", "").ifBlank { null }
+        val covFile = covPath?.let { File(it) }?.takeIf { it.exists() }
+
+        val subsArr = o.optJSONArray("subtitles") ?: JSONArray()
+        val subs = (0 until subsArr.length()).mapNotNull { i ->
+            val q = subsArr.optJSONObject(i) ?: return@mapNotNull null
+            val wArr = q.optJSONArray("w")
+            val words = mutableListOf<SubtitleWord>()
+            if (wArr != null) {
+                for (k in 0 until wArr.length()) {
+                    val wo = wArr.optJSONObject(k) ?: continue
+                    words += SubtitleWord(wo.optString("t"), wo.optLong("s"), wo.optLong("e"))
+                }
+            }
+            SubtitleCue(
+                id = q.optString("id").ifBlank { java.util.UUID.randomUUID().toString() },
+                startMs = q.optLong("s"),
+                endMs = q.optLong("e"),
+                text = q.optString("t"),
+                translatedText = q.optString("tr").ifBlank { null },
+                speakerLabel = q.optString("sp").ifBlank { null },
+                words = words
+            )
+        }
+
+        val infoObj = o.optJSONObject("exportInfo")
+        val exportInfo = infoObj?.let {
+            ExportedVideoInfo(
+                width = it.optInt("w"),
+                height = it.optInt("h"),
+                fps = it.optDouble("fps", 30.0).toFloat(),
+                durationMs = it.optLong("dur"),
+                fileSizeBytes = it.optLong("size"),
+                bitrateKbps = it.optInt("br"),
+                hasAudio = it.optBoolean("audio", true),
+                videoCodec = it.optString("codec", "avc"),
+                encoderUsed = it.optString("enc", ""),
+                healthCheckPassed = it.optBoolean("healthOk", true),
+                healthNote = it.optString("healthNote").ifBlank { null },
+                savedGalleryUri = it.optString("galleryUri").ifBlank { null }
+            )
+        }
+
+        val seoObj = o.optJSONObject("seo")
+        val seo = seoObj?.let {
+            SeoPackage(
+                platform = TargetPlatform.entries.firstOrNull { p -> p.id == it.optString("platform") }
+                    ?: TargetPlatform.YOUTUBE_SHORTS,
+                primaryTitle = it.optString("primaryTitle"),
+                alternativeTitles = strList(it.optJSONArray("alts")),
+                description = it.optString("desc"),
+                keywords = strList(it.optJSONArray("keywords")),
+                hashtags = strList(it.optJSONArray("hashtags")),
+                youtubeTags = strList(it.optJSONArray("ytTags")),
+                coverHeadline = it.optString("coverHeadline"),
+                summary = it.optString("summary"),
+                targetAudience = it.optString("audience"),
+                hookSuggestion = it.optString("hook"),
+                estimatedRetentionLabel = it.optString("retention"),
+                generatedBy = it.optString("generatedBy")
+            )
+        }
+
+        val rawStatus = runCatching { ClipStatus.valueOf(o.optString("status", "PENDING")) }.getOrDefault(ClipStatus.PENDING)
+        val effectiveStatus = if (rawStatus == ClipStatus.READY && outFile == null) ClipStatus.PENDING else rawStatus
+
+        return ClipCandidate(
+            id = o.getString("id"),
+            jobId = o.optString("jobId", ""),
+            sourceFingerprint = o.optString("sourceFingerprint", ""),
+            sourceDisplayName = o.optString("sourceDisplayName", ""),
+            index = o.optInt("index", 1),
+            title = o.optString("title", "Klip"),
+            startMs = o.optLong("startMs", 0L),
+            endMs = o.optLong("endMs", 10_000L),
+            score = o.optDouble("score", 70.0).toFloat(),
+            reason = o.optString("reason", ""),
+            selectionSource = o.optString("selectionSource", ""),
+            cropMode = runCatching { CropMode.valueOf(o.optString("cropMode")) }.getOrDefault(CropMode.SMART_AUTO),
+            resolvedCropMode = runCatching { CropMode.valueOf(o.optString("resolvedCropMode")) }.getOrDefault(CropMode.FACE_TRACK),
+            manualFocusX = o.optDouble("manualFocusX", 0.5).toFloat(),
+            manualFocusY = o.optDouble("manualFocusY", 0.5).toFloat(),
+            manualZoom = o.optDouble("manualZoom", 1.0).toFloat(),
+            subtitles = subs,
+            subtitleStyle = SubtitleStyle(),
+            seo = seo,
+            coverImageFile = covFile,
+            outputFile = outFile,
+            exportInfo = exportInfo,
+            status = effectiveStatus,
+            progress = if (effectiveStatus == ClipStatus.READY) 1f else 0f,
+            errorMessage = o.optString("errorMessage").ifBlank { null }
+        )
+    }
+
+    private fun strList(arr: JSONArray?): List<String> =
+        if (arr == null) emptyList() else (0 until arr.length()).mapNotNull { arr.optString(it).ifBlank { null } }
+
+    private fun writeAtomically(target: File, content: String) {
+        target.parentFile?.mkdirs()
+        val tmp = File(target.parentFile, "${target.name}.tmp")
+        tmp.writeText(content, Charsets.UTF_8)
+        if (!tmp.renameTo(target)) {
+            target.writeText(content, Charsets.UTF_8)
+            tmp.delete()
+        }
+    }
+}

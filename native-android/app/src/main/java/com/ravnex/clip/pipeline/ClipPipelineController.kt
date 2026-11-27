@@ -2,27 +2,34 @@ package com.ravnex.clip.pipeline
 
 import android.content.Context
 import android.net.Uri
-import android.os.Environment
 import android.util.Log
 import com.ravnex.clip.ai.AIOrchestrator
 import com.ravnex.clip.ai.AiHighlightProposal
 import com.ravnex.clip.ai.ApiKeyStore
+import com.ravnex.clip.ai.AsrPipeline
 import com.ravnex.clip.ai.HighlightAnalyzer
 import com.ravnex.clip.ai.OnDeviceTranslator
 import com.ravnex.clip.ai.Task
 import com.ravnex.clip.crop.SmartCropEngine
+import com.ravnex.clip.model.AiUsageEvent
 import com.ravnex.clip.model.ClipCandidate
 import com.ravnex.clip.model.ClipStatus
 import com.ravnex.clip.model.ExportConfig
+import com.ravnex.clip.model.JobRecord
 import com.ravnex.clip.model.LanguageOption
+import com.ravnex.clip.model.RenderEngineMode
+import com.ravnex.clip.model.SeoPackage
 import com.ravnex.clip.model.SubtitleCue
 import com.ravnex.clip.model.TranslationDisplayMode
 import com.ravnex.clip.model.VideoMetadata
+import com.ravnex.clip.seo.SeoGenerator
 import com.ravnex.clip.service.ClipProcessingService
+import com.ravnex.clip.storage.JobCheckpoint
+import com.ravnex.clip.storage.JobHistoryStore
 import com.ravnex.clip.subtitle.SubtitleParser
-import com.ravnex.clip.video.AudioExtractor
 import com.ravnex.clip.video.ClipRenderEngine
 import com.ravnex.clip.video.ClipRenderRequest
+import com.ravnex.clip.video.CoverFrameExtractor
 import com.ravnex.clip.video.DeviceCapabilities
 import com.ravnex.clip.video.MediaInspector
 import kotlinx.coroutines.CancellationException
@@ -37,13 +44,22 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.UUID
 
 data class PipelineState(
     val source: VideoMetadata? = null,
     val config: ExportConfig = ExportConfig(),
     val globalSubtitles: List<SubtitleCue> = emptyList(),
+    val globalSubtitlesFingerprint: String = "",
     val transcriptionInfo: String? = null,
+    val asrErrorDetail: String? = null,
+    val activeJobId: String? = null,
     val clips: List<ClipCandidate> = emptyList(),
+    val jobHistory: List<JobRecord> = emptyList(),
+    val resumableCheckpoint: JobCheckpoint? = null,
+    val aiUsageEvents: List<AiUsageEvent> = emptyList(),
+    val shortSourceWarning: String? = null,
+    val previousClipCountForSource: Int = 0,
     val isBusy: Boolean = false,
     val phaseMessage: String = "Galeriden bir video seçerek başlayın.",
     val overallProgress: Float = 0f,
@@ -54,10 +70,16 @@ data class PipelineState(
 )
 
 /**
- * Application-scoped controller orchestrating the full RAVNEX Clip pipeline:
- *  Gallery Ingest -> Audio Extraction -> Turkish Auto-Transcription & Translation ->
- *  AI / On-Device Multi-Clip Selection (>=3 clips) -> ML Kit Dynamic Smart Crop ->
- *  GPU 1080p/2K/4K 24/30/45/60/90/120 FPS CFR MP4 Render + Centered Subtitle Burn-in.
+ * V2 Application-scoped pipeline orchestrator:
+ *  - Isolated job IDs & directories (`files/ravnex_jobs/<jobId>/`) preventing subtitle/cache collisions
+ *  - Preserves ALL previous clip jobs across re-generations & excludes previously picked segments on demand
+ *  - Strict source-fingerprint invalidation preventing cross-video transcript leakage
+ *  - Short-source detection warning (e.g. accidentally selecting a 17s exported clip as input)
+ *  - Resilient 6-min chunked checkpointed ASR (empty transcript NEVER treated as silent success!)
+ *  - Full-video windowed highlight selection (zero 24,000-char cutoff) with natural variable durations
+ *  - Smart Crop V2 (active speaker lip tracking + SPLIT_SCREEN / GAMING_FACECAM auto-director)
+ *  - GPU 9:16 CFR MP4 render + post-export frame health check + Batch SEO + Editable Best Cover JPG
+ *  - Safe checkpoint persistence for resume after interruption/cancel + live AI usage audit log
  */
 object ClipPipelineController {
 
@@ -66,9 +88,28 @@ object ClipPipelineController {
     private val _state = MutableStateFlow(PipelineState())
     val state: StateFlow<PipelineState> = _state.asStateFlow()
 
+    @Volatile
+    private var initialized = false
     private var activeJob: Job? = null
     @Volatile
     private var activeRenderEngine: ClipRenderEngine? = null
+
+    fun initIfNeeded(context: Context) {
+        if (initialized) return
+        initialized = true
+        val appCtx = context.applicationContext
+        scope.launch {
+            val history = JobHistoryStore.loadHistory(appCtx)
+            val checkpoint = JobHistoryStore.loadResumableCheckpoint(appCtx)
+            _state.update { s ->
+                s.copy(
+                    jobHistory = history,
+                    resumableCheckpoint = checkpoint,
+                    clips = if (s.clips.isEmpty()) history.firstOrNull()?.clips.orEmpty() else s.clips
+                )
+            }
+        }
+    }
 
     fun updateConfig(transform: (ExportConfig) -> ExportConfig) {
         _state.update { s ->
@@ -76,7 +117,8 @@ object ClipPipelineController {
             val warns = s.source?.let { src ->
                 DeviceCapabilities.qualityWarnings(src.displayWidth, src.displayHeight, src.fps, next.resolution, next.fps)
             }.orEmpty()
-            s.copy(config = next, warnings = warns)
+            val shortWarn = buildShortSourceWarning(s.source, next)
+            s.copy(config = next, warnings = warns, shortSourceWarning = shortWarn)
         }
     }
 
@@ -88,35 +130,50 @@ object ClipPipelineController {
         _state.update { it.copy(toastMessage = msg) }
     }
 
+    fun recordUsageEvent(ev: AiUsageEvent) {
+        _state.update { s -> s.copy(aiUsageEvents = (listOf(ev) + s.aiUsageEvents).take(40)) }
+    }
+
     fun loadSourceVideo(context: Context, uri: Uri) {
+        initIfNeeded(context)
         if (_state.value.isBusy) {
             postToast("Önce devam eden işlemi tamamlayın veya iptal edin.")
             return
         }
+        val appCtx = context.applicationContext
         scope.launch {
             _state.update {
                 it.copy(
                     isBusy = true,
-                    phaseMessage = "Video inceleniyor ve hazırlanıyor…",
-                    errorMessage = null
+                    phaseMessage = "Kaynak video inceleniyor…",
+                    errorMessage = null,
+                    asrErrorDetail = null
                 )
             }
             try {
-                val meta = MediaInspector.stageAndInspect(context.applicationContext, uri)
+                val meta = MediaInspector.stageAndInspect(appCtx, uri)
                 val cfg = _state.value.config
                 val warns = DeviceCapabilities.qualityWarnings(
                     meta.displayWidth, meta.displayHeight, meta.fps, cfg.resolution, cfg.fps
                 )
-                _state.update {
-                    it.copy(
+                val shortWarn = buildShortSourceWarning(meta, cfg)
+                val prevCount = JobHistoryStore.excludedRangesForSource(appCtx, meta.fingerprint).size
+                val sameSource = _state.value.globalSubtitlesFingerprint == meta.fingerprint
+
+                _state.update { s ->
+                    s.copy(
                         source = meta,
-                        globalSubtitles = emptyList(),
-                        transcriptionInfo = null,
-                        clips = emptyList(),
+                        // Strictly purge subtitles when source changes so old transcript NEVER leaks!
+                        globalSubtitles = if (sameSource) s.globalSubtitles else emptyList(),
+                        globalSubtitlesFingerprint = if (sameSource) s.globalSubtitlesFingerprint else "",
+                        transcriptionInfo = if (sameSource) s.transcriptionInfo else null,
+                        asrErrorDetail = null,
                         isBusy = false,
                         overallProgress = 0f,
                         warnings = warns,
-                        phaseMessage = "Video hazır: ${meta.displayName} (${meta.displayWidth}×${meta.displayHeight} · ${"%.1f".format(meta.fps)} FPS)"
+                        shortSourceWarning = shortWarn,
+                        previousClipCountForSource = prevCount,
+                        phaseMessage = "Kaynak hazır: ${meta.displayName} (${formatSec(meta.durationMs)} · ${meta.displayWidth}×${meta.displayHeight} · ${"%.1f".format(meta.fps)} FPS)"
                     )
                 }
             } catch (e: Exception) {
@@ -132,18 +189,22 @@ object ClipPipelineController {
         }
     }
 
-    fun cancel() {
+    fun cancel(context: Context? = null) {
         activeRenderEngine?.cancel()
         activeJob?.cancel()
         activeJob = null
+        context?.let { ClipProcessingService.stop(it.applicationContext, null) }
         _state.update {
-            it.copy(isBusy = false, phaseMessage = "İşlem kullanıcı tarafından iptal edildi.")
+            it.copy(
+                isBusy = false,
+                phaseMessage = "İşlem iptal edildi. Tamamlanan kontrol noktaları korundu."
+            )
         }
     }
 
     /**
-     * Runs the complete multi-clip production pipeline end-to-end.
-     * Supports optional [customProposals] (from Subscription Bridge) and [overrideSubtitles] (from SRT import or E2E test).
+     * Runs the complete isolated V2 production pipeline.
+     * Preserves previous job clips in [jobHistory] and never overwrites older jobs!
      */
     fun generateClips(
         context: Context,
@@ -152,6 +213,7 @@ object ClipPipelineController {
         overrideSubtitles: List<SubtitleCue>? = null,
         onFinished: (List<ClipCandidate>) -> Unit = {}
     ) {
+        initIfNeeded(context)
         val current = _state.value
         val src = current.source
         if (src == null) {
@@ -165,85 +227,137 @@ object ClipPipelineController {
 
         val appCtx = context.applicationContext
         val cfg = current.config
+        val jobId = "job_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(6)}"
+        val jobDir = JobHistoryStore.jobDir(appCtx, jobId)
+        val clipsDir = File(jobDir, "clips").apply { mkdirs() }
+        val coversDir = File(jobDir, "covers").apply { mkdirs() }
+        val asrCheckpointDir = File(appCtx.filesDir, "ravnex_asr_checkpoints").apply { mkdirs() }
 
         activeJob = scope.launch {
             val keyStore = ApiKeyStore(appCtx)
-            val orchestrator = AIOrchestrator(keyStore) { statusMsg ->
-                _state.update { it.copy(activeProviderInfo = statusMsg) }
-            }
+            val orchestrator = AIOrchestrator(
+                keys = keyStore,
+                onStatus = { statusMsg -> _state.update { it.copy(activeProviderInfo = statusMsg) } },
+                onUsageEvent = { ev -> recordUsageEvent(ev) }
+            )
             val cropEngine = SmartCropEngine()
-            val outDir = clipOutputDir(appCtx)
-            val asrDir = File(appCtx.cacheDir, "asr_chunks").apply { mkdirs() }
             val runWarnings = DeviceCapabilities.qualityWarnings(
                 src.displayWidth, src.displayHeight, src.fps, cfg.resolution, cfg.fps
             ).toMutableList()
 
-            ClipProcessingService.start(appCtx, "Video analiz ediliyor…")
+            if (cfg.renderEngine != RenderEngineMode.RAVNEX_LOCAL) {
+                if (!keyStore.hasExternalUploadConsent()) {
+                    runWarnings += "Harici bulut motoru için gizlilik/yükleme onayı verilmedi; yerel RAVNEX GPU motoru kullanılıyor."
+                } else {
+                    runWarnings += "Bulut motoru yapılandırılmadıysa veya yanıt vermezse yerel RAVNEX GPU motoru otomatik devralır."
+                }
+            }
+
+            ClipProcessingService.start(appCtx, "İş başlatıldı ($jobId)…")
             _state.update {
                 it.copy(
                     isBusy = true,
+                    activeJobId = jobId,
                     clips = emptyList(),
                     overallProgress = 0.03f,
                     errorMessage = null,
+                    asrErrorDetail = null,
                     warnings = runWarnings,
-                    phaseMessage = "Başlatılıyor…"
+                    phaseMessage = "Başlatılıyor ($jobId)…"
                 )
             }
 
             try {
-                // Step 1: Automatic Turkish Speech Transcription (Groq Whisper / OpenAI / Gemini Audio)
-                var globalCues = overrideSubtitles ?: current.globalSubtitles
-                var trInfo = current.transcriptionInfo
+                // Step 1: Source-fingerprinted Resilient Chunked ASR (6-min chunks + checkpoints + retries)
+                var globalCues = when {
+                    overrideSubtitles != null -> SubtitleParser.enforceNonOverlapping(overrideSubtitles)
+                    current.globalSubtitlesFingerprint == src.fingerprint && current.globalSubtitles.isNotEmpty() ->
+                        SubtitleParser.enforceNonOverlapping(current.globalSubtitles)
+                    else -> emptyList()
+                }
+                var trInfo = if (current.globalSubtitlesFingerprint == src.fingerprint) current.transcriptionInfo else null
+                var asrErr: String? = null
 
                 if (overrideSubtitles == null && cfg.subtitleStyle.enabled && src.hasAudio && globalCues.isEmpty()) {
-                    if (orchestrator.hasAnyProviderFor(Task.TRANSCRIPTION)) {
-                        updatePhase(appCtx, "Ses ayrıştırılıyor (Türkçe altyazı için)…", 0.08f)
-                        val chunks = AudioExtractor.extractAudioChunksForAsr(src.localFilePath, asrDir, src.durationMs)
-                        if (chunks.isNotEmpty()) {
-                            try {
-                                updatePhase(appCtx, "Türkçe otomatik altyazı oluşturuluyor…", 0.14f)
-                                val asrRes = orchestrator.transcribeChunks(chunks, cfg.speechLanguage)
-                                globalCues = asrRes.cues
-                                trInfo = "${asrRes.provider.displayName} · ${asrRes.model} (${globalCues.size} satır)"
-                                _state.update { it.copy(globalSubtitles = globalCues, transcriptionInfo = trInfo) }
-                            } catch (e: Exception) {
-                                Log.w(TAG, "Transcription failed: ${e.message}")
-                                runWarnings += "Otomatik altyazı üretilemedi (${e.message}). Klipler altyazısız oluşturulacak; sonradan elle ekleyebilirsiniz."
-                            } finally {
-                                chunks.forEach { runCatching { it.file.delete() } }
-                            }
+                    val asrPipeline = AsrPipeline(orchestrator)
+                    val asrRes = asrPipeline.transcribeWithCheckpoints(
+                        sourcePath = src.localFilePath,
+                        sourceFingerprint = src.fingerprint,
+                        durationMs = src.durationMs,
+                        language = cfg.speechLanguage,
+                        checkpointDir = asrCheckpointDir
+                    ) { msg, p ->
+                        updatePhase(appCtx, msg, 0.05f + p * 0.14f)
+                    }
+
+                    if (asrRes.success && asrRes.cues.isNotEmpty()) {
+                        globalCues = SubtitleParser.enforceNonOverlapping(asrRes.cues)
+                        trInfo = "${asrRes.providerName ?: "ASR"} · ${asrRes.modelName ?: ""} (${globalCues.size} satır · ${asrRes.succeededChunks}/${asrRes.totalChunks} parça)"
+                        asrErr = asrRes.errorDetail
+                        if (asrErr != null) runWarnings += asrErr
+                        _state.update {
+                            it.copy(
+                                globalSubtitles = globalCues,
+                                globalSubtitlesFingerprint = src.fingerprint,
+                                transcriptionInfo = trInfo,
+                                asrErrorDetail = asrErr
+                            )
                         }
                     } else {
-                        runWarnings += "Otomatik Türkçe konuşma tanıma için Hesaplar sekmesinden Groq veya Gemini API anahtarınızı ekleyin. Klipler hazırlandıktan sonra altyazı ekleyebilir veya SRT içe aktarabilirsiniz."
+                        // NEVER treat failed or empty ASR as silent subtitle success!
+                        asrErr = asrRes.errorDetail ?: "Otomatik konuşma tanıma başarısız oldu."
+                        runWarnings += "Altyazı üretilemedi: $asrErr (Klipler altyazısız üretiliyor; sonradan SRT yükleyebilir veya elle ekleyebilirsiniz)."
+                        _state.update { it.copy(asrErrorDetail = asrErr, transcriptionInfo = "Altyazı başarısız") }
+                    }
+                } else if (overrideSubtitles != null) {
+                    trInfo = "İçe aktarılan / Test altyazısı (${globalCues.size} satır)"
+                    _state.update {
+                        it.copy(
+                            globalSubtitles = globalCues,
+                            globalSubtitlesFingerprint = src.fingerprint,
+                            transcriptionInfo = trInfo
+                        )
                     }
                 }
 
-                // Step 2: Optional Auto-Translation (AI Provider -> Free Offline ML Kit Translate fallback)
+                // Step 2: Optional Auto-Translation (Safe Free AI -> Offline ML Kit fallback)
                 var effectiveSubStyle = cfg.subtitleStyle
                 if (globalCues.isNotEmpty() && cfg.translateTo != LanguageOption.NONE) {
-                    updatePhase(appCtx, "Altyazılar ${cfg.translateTo.labelTr} diline çevriliyor…", 0.22f)
+                    updatePhase(appCtx, "Altyazılar ${cfg.translateTo.labelTr} diline çevriliyor…", 0.21f)
                     globalCues = translateCuesResilient(globalCues, cfg.translateTo, cfg.speechLanguage, orchestrator) { st ->
-                        updatePhase(appCtx, st, 0.24f)
+                        updatePhase(appCtx, st, 0.23f)
                     }
                     if (effectiveSubStyle.translationMode == TranslationDisplayMode.ORIGINAL_ONLY) {
                         effectiveSubStyle = effectiveSubStyle.copy(translationMode = TranslationDisplayMode.DUAL_BILINGUAL)
                     }
-                    _state.update { it.copy(globalSubtitles = globalCues) }
+                    _state.update { it.copy(globalSubtitles = globalCues, globalSubtitlesFingerprint = src.fingerprint) }
                 }
 
-                // Step 3: Multi-clip Meaningful Highlight Selection (>=3 clips when video duration allows)
-                updatePhase(appCtx, "Anlamlı klip bölümleri belirleniyor…", 0.28f)
+                // Step 3: Full-Video Intelligent Highlight Selection (NO 24k cutoff, respects excluded previous ranges!)
+                val excludedRanges = if (cfg.excludePreviousClips && customProposals.isNullOrEmpty()) {
+                    JobHistoryStore.excludedRangesForSource(appCtx, src.fingerprint)
+                } else emptyList()
+
+                if (excludedRanges.isNotEmpty()) {
+                    runWarnings += "Önceki üretimlerden ${excludedRanges.size} klip aralığı hariç tutularak yeni bölümler aranıyor."
+                }
+
+                updatePhase(appCtx, "Tüm video analiz edilerek anlamlı klipler seçiliyor…", 0.26f)
                 val candidates: List<ClipCandidate> = if (!customProposals.isNullOrEmpty()) {
                     customProposals.mapIndexed { idx, p ->
                         ClipCandidate(
+                            jobId = jobId,
+                            sourceFingerprint = src.fingerprint,
+                            sourceDisplayName = src.displayName,
                             index = idx + 1,
                             title = p.title,
                             startMs = p.startMs,
                             endMs = p.endMs,
                             score = p.score,
                             reason = p.reason,
-                            selectionSource = customSourceLabel ?: "Abonelik Köprüsü",
+                            selectionSource = customSourceLabel ?: "Manuel Abonelik Köprüsü",
                             cropMode = cfg.cropMode,
+                            resolvedCropMode = cfg.cropMode,
                             manualFocusX = cfg.manualFocusX,
                             manualFocusY = cfg.manualFocusY,
                             manualZoom = cfg.manualZoom,
@@ -254,139 +368,98 @@ object ClipPipelineController {
                 } else {
                     val analyzer = HighlightAnalyzer(orchestrator)
                     analyzer.analyzeAndSelect(
+                        jobId = jobId,
                         sourcePath = src.localFilePath,
+                        sourceFingerprint = src.fingerprint,
+                        sourceDisplayName = src.displayName,
                         durationMs = src.durationMs,
                         minSec = cfg.minDurationSec,
                         maxSec = cfg.maxDurationSec,
                         requestedCount = cfg.clipCount,
                         globalCues = globalCues,
+                        excludedRanges = excludedRanges,
                         defaultCropMode = cfg.cropMode,
                         manualFocusX = cfg.manualFocusX,
                         manualFocusY = cfg.manualFocusY,
                         manualZoom = cfg.manualZoom,
                         subtitleStyle = effectiveSubStyle
-                    ) { msg -> updatePhase(appCtx, msg, 0.30f) }
+                    ) { msg -> updatePhase(appCtx, msg, 0.28f) }
+                }
+
+                if (candidates.size < cfg.clipCount) {
+                    runWarnings += "Kaynak süre/hariç tutma koşulları nedeniyle istenen ${cfg.clipCount} yerine ${candidates.size} benzersiz klip seçilebildi (zorla tekrar doldurulmadı)."
                 }
 
                 _state.update { it.copy(clips = candidates, warnings = runWarnings.distinct()) }
 
-                // Step 4: Isolated Per-Clip Smart Crop Tracking + GPU 9:16 CFR Encoding
-                val totalClips = candidates.size.coerceAtLeast(1)
-                val stamp = System.currentTimeMillis()
-                val updatedClips = candidates.toMutableList()
+                // Step 4: Render each clip with Smart Crop V2 + GPU CFR Render + Checkpointing + Cover + Batch SEO
+                val finalClips = executeClipRenderLoop(
+                    appCtx = appCtx,
+                    jobId = jobId,
+                    src = src,
+                    cfg = cfg,
+                    initialClips = candidates,
+                    clipsDir = clipsDir,
+                    coversDir = coversDir,
+                    cropEngine = cropEngine,
+                    orchestrator = orchestrator
+                )
 
-                for (i in updatedClips.indices) {
-                    val clip = updatedClips[i]
-                    val baseProgress = 0.32f + (i.toFloat() / totalClips) * 0.68f
-                    val clipSpan = 0.68f / totalClips
-
-                    try {
-                        updatedClips[i] = clip.copy(status = ClipStatus.TRACKING, progress = 0.05f, errorMessage = null)
-                        _state.update { it.copy(clips = updatedClips.toList()) }
-                        updatePhase(appCtx, "Klip ${i + 1}/$totalClips: Akıllı kadraj takibi…", baseProgress)
-
-                        val cropTrack = cropEngine.computeCropTrack(
-                            sourcePath = src.localFilePath,
-                            startMs = clip.startMs,
-                            endMs = clip.endMs,
-                            mode = clip.cropMode,
-                            manualFocusX = clip.manualFocusX,
-                            manualFocusY = clip.manualFocusY,
-                            manualZoom = clip.manualZoom
-                        ) { p ->
-                            val cp = 0.05f + p * 0.20f
-                            updatedClips[i] = updatedClips[i].copy(progress = cp)
-                            _state.update { it.copy(clips = updatedClips.toList(), overallProgress = baseProgress + cp * clipSpan) }
-                        }
-
-                        updatedClips[i] = updatedClips[i].copy(
-                            cropTrack = cropTrack,
-                            status = ClipStatus.ENCODING,
-                            progress = 0.25f
-                        )
-                        _state.update { it.copy(clips = updatedClips.toList()) }
-                        updatePhase(appCtx, "Klip ${i + 1}/$totalClips: ${cfg.resolution.label} ${cfg.fps.fps} FPS kodlanıyor…", baseProgress + clipSpan * 0.25f)
-
-                        val outFile = File(outDir, "ravnex_${stamp}_clip${i + 1}.mp4")
-                        val engine = ClipRenderEngine()
-                        activeRenderEngine = engine
-
-                        val res = engine.renderClip(
-                            ClipRenderRequest(
-                                sourcePath = src.localFilePath,
-                                outputFile = outFile,
-                                startMs = clip.startMs,
-                                endMs = clip.endMs,
-                                resolution = cfg.resolution,
-                                targetFps = cfg.fps.fps,
-                                cropMode = clip.cropMode,
-                                cropTrack = cropTrack,
-                                subtitles = clip.subtitles,
-                                subtitleStyle = clip.subtitleStyle,
-                                enhancement = cfg.enhancement
-                            )
-                        ) { p ->
-                            val cp = 0.25f + p * 0.75f
-                            updatedClips[i] = updatedClips[i].copy(progress = cp)
-                            val overall = (baseProgress + cp * clipSpan).coerceIn(0f, 0.99f)
-                            _state.update { it.copy(clips = updatedClips.toList(), overallProgress = overall) }
-                            ClipProcessingService.update(appCtx, "Klip ${i + 1}/$totalClips işleniyor (%${(overall * 100).toInt()})", (overall * 100).toInt())
-                        }
-                        activeRenderEngine = null
-
-                        updatedClips[i] = if (res.success && res.outputFile != null) {
-                            updatedClips[i].copy(
-                                outputFile = res.outputFile,
-                                exportInfo = res.info,
-                                status = ClipStatus.READY,
-                                progress = 1f,
-                                errorMessage = null
-                            )
-                        } else {
-                            updatedClips[i].copy(
-                                status = ClipStatus.FAILED,
-                                progress = 0f,
-                                errorMessage = res.errorMessage ?: "Bilinmeyen kodlama hatası"
-                            )
-                        }
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        Log.e(TAG, "Clip ${i + 1} failed (isolated)", e)
-                        updatedClips[i] = updatedClips[i].copy(
-                            status = ClipStatus.FAILED,
-                            progress = 0f,
-                            errorMessage = e.message ?: e.javaClass.simpleName
-                        )
-                    }
-                    _state.update { it.copy(clips = updatedClips.toList()) }
+                val okCount = finalClips.count { it.status == ClipStatus.READY }
+                val jobRecord = JobRecord(
+                    jobId = jobId,
+                    createdAtMs = System.currentTimeMillis(),
+                    sourceFingerprint = src.fingerprint,
+                    sourceDisplayName = src.displayName,
+                    sourceDurationMs = src.durationMs,
+                    sourceResolution = "${src.displayWidth}×${src.displayHeight}",
+                    sourceFps = src.fps,
+                    platform = cfg.targetPlatform,
+                    clips = finalClips,
+                    completed = okCount > 0
+                )
+                JobHistoryStore.saveJobRecord(appCtx, jobRecord)
+                if (okCount == finalClips.size) {
+                    JobHistoryStore.clearCheckpoint(appCtx)
                 }
 
-                val okCount = updatedClips.count { it.status == ClipStatus.READY }
+                val updatedHistory = JobHistoryStore.loadHistory(appCtx)
+                val prevCount = JobHistoryStore.excludedRangesForSource(appCtx, src.fingerprint).size
                 val summary = if (okCount > 0) {
-                    "$okCount/${updatedClips.size} klip hazır (${cfg.resolution.label} · ${cfg.fps.fps} FPS) ✓"
+                    "$okCount/${finalClips.size} klip hazır (${cfg.resolution.label} · ${cfg.fps.fps} FPS · ${cfg.targetPlatform.shortLabel}) ✓"
                 } else {
                     "Klipler oluşturulamadı — ayrıntılar için klip kartlarını kontrol edin."
                 }
                 _state.update {
                     it.copy(
                         isBusy = false,
+                        clips = finalClips,
+                        jobHistory = updatedHistory,
+                        resumableCheckpoint = JobHistoryStore.loadResumableCheckpoint(appCtx),
+                        previousClipCountForSource = prevCount,
                         overallProgress = 1f,
                         phaseMessage = summary,
-                        errorMessage = if (okCount == 0) updatedClips.firstOrNull()?.errorMessage else null
+                        errorMessage = if (okCount == 0) finalClips.firstOrNull()?.errorMessage else null
                     )
                 }
                 ClipProcessingService.stop(appCtx, summary)
-                withContext(Dispatchers.Main) { onFinished(updatedClips.toList()) }
+                withContext(Dispatchers.Main) { onFinished(finalClips) }
             } catch (_: CancellationException) {
                 ClipProcessingService.stop(appCtx, null)
-                _state.update { it.copy(isBusy = false, phaseMessage = "İşlem iptal edildi.") }
+                _state.update {
+                    it.copy(
+                        isBusy = false,
+                        resumableCheckpoint = JobHistoryStore.loadResumableCheckpoint(appCtx),
+                        phaseMessage = "İşlem iptal edildi. Kaldığınız yerden devam edebilirsiniz."
+                    )
+                }
             } catch (e: Exception) {
                 Log.e(TAG, "Pipeline failed", e)
                 ClipProcessingService.stop(appCtx, null)
                 _state.update {
                     it.copy(
                         isBusy = false,
+                        resumableCheckpoint = JobHistoryStore.loadResumableCheckpoint(appCtx),
                         errorMessage = "İşleme hatası: ${e.message}",
                         phaseMessage = "Hata oluştu."
                     )
@@ -398,10 +471,283 @@ object ClipPipelineController {
         }
     }
 
-    /** Re-renders a single edited clip (after trim, manual crop, subtitle edit, or translation) without re-analyzing the source. */
+    /** Resumes an interrupted/cancelled job safely from its last completed clip checkpoint! */
+    fun resumeInterruptedJob(context: Context, onFinished: (List<ClipCandidate>) -> Unit = {}) {
+        val cp = _state.value.resumableCheckpoint ?: JobHistoryStore.loadResumableCheckpoint(context)
+        if (cp == null) {
+            postToast("Devam edilecek yarım iş bulunamadı.")
+            return
+        }
+        if (_state.value.isBusy) {
+            postToast("Başka bir işlem sürüyor.")
+            return
+        }
+        val appCtx = context.applicationContext
+        val srcFile = File(cp.sourcePath)
+        if (!srcFile.exists()) {
+            JobHistoryStore.clearCheckpoint(appCtx)
+            _state.update { it.copy(resumableCheckpoint = null) }
+            postToast("Kaynak dosya artık cihazda bulunamadığı için kontrol noktası temizlendi.")
+            return
+        }
+
+        activeJob = scope.launch {
+            val cropEngine = SmartCropEngine()
+            try {
+                val meta = MediaInspector.inspectFile(Uri.fromFile(srcFile), cp.sourceDisplayName, srcFile)
+                val cfg = _state.value.config.copy(targetPlatform = cp.platform)
+                val jobDir = JobHistoryStore.jobDir(appCtx, cp.jobId)
+                val clipsDir = File(jobDir, "clips").apply { mkdirs() }
+                val coversDir = File(jobDir, "covers").apply { mkdirs() }
+                val orchestrator = AIOrchestrator(ApiKeyStore(appCtx), onUsageEvent = { recordUsageEvent(it) })
+
+                ClipProcessingService.start(appCtx, "Yarım kalan iş sürdürülüyor…")
+                _state.update {
+                    it.copy(
+                        source = meta,
+                        activeJobId = cp.jobId,
+                        clips = cp.clips,
+                        isBusy = true,
+                        errorMessage = null,
+                        phaseMessage = "Kontrol noktasından sürdürülüyor…"
+                    )
+                }
+
+                val finalClips = executeClipRenderLoop(
+                    appCtx = appCtx,
+                    jobId = cp.jobId,
+                    src = meta,
+                    cfg = cfg,
+                    initialClips = cp.clips,
+                    clipsDir = clipsDir,
+                    coversDir = coversDir,
+                    cropEngine = cropEngine,
+                    orchestrator = orchestrator
+                )
+
+                val okCount = finalClips.count { it.status == ClipStatus.READY }
+                JobHistoryStore.saveJobRecord(
+                    appCtx,
+                    JobRecord(
+                        jobId = cp.jobId,
+                        createdAtMs = cp.createdAtMs,
+                        sourceFingerprint = cp.sourceFingerprint,
+                        sourceDisplayName = cp.sourceDisplayName,
+                        sourceDurationMs = cp.sourceDurationMs,
+                        sourceResolution = cp.sourceResolution,
+                        sourceFps = cp.sourceFps,
+                        platform = cp.platform,
+                        clips = finalClips,
+                        completed = okCount > 0
+                    )
+                )
+                JobHistoryStore.clearCheckpoint(appCtx)
+                val summary = "Kaldığı yerden tamamlandı: $okCount/${finalClips.size} klip hazır ✓"
+                _state.update {
+                    it.copy(
+                        isBusy = false,
+                        clips = finalClips,
+                        jobHistory = JobHistoryStore.loadHistory(appCtx),
+                        resumableCheckpoint = null,
+                        overallProgress = 1f,
+                        phaseMessage = summary
+                    )
+                }
+                ClipProcessingService.stop(appCtx, summary)
+                withContext(Dispatchers.Main) { onFinished(finalClips) }
+            } catch (_: CancellationException) {
+                ClipProcessingService.stop(appCtx, null)
+                _state.update { it.copy(isBusy = false, phaseMessage = "Sürdürme iptal edildi.") }
+            } catch (e: Exception) {
+                ClipProcessingService.stop(appCtx, null)
+                _state.update { it.copy(isBusy = false, errorMessage = "Sürdürme hatası: ${e.message}") }
+            } finally {
+                activeRenderEngine = null
+                cropEngine.close()
+            }
+        }
+    }
+
+    fun dismissResumableCheckpoint(context: Context) {
+        JobHistoryStore.clearCheckpoint(context.applicationContext)
+        _state.update { it.copy(resumableCheckpoint = null) }
+    }
+
+    private suspend fun executeClipRenderLoop(
+        appCtx: Context,
+        jobId: String,
+        src: VideoMetadata,
+        cfg: ExportConfig,
+        initialClips: List<ClipCandidate>,
+        clipsDir: File,
+        coversDir: File,
+        cropEngine: SmartCropEngine,
+        orchestrator: AIOrchestrator
+    ): List<ClipCandidate> {
+        val totalClips = initialClips.size.coerceAtLeast(1)
+        val updatedClips = initialClips.toMutableList()
+
+        fun persistCp(completed: Boolean) {
+            JobHistoryStore.saveCheckpoint(
+                appCtx,
+                JobCheckpoint(
+                    jobId = jobId,
+                    createdAtMs = System.currentTimeMillis(),
+                    sourcePath = src.localFilePath,
+                    sourceFingerprint = src.fingerprint,
+                    sourceDisplayName = src.displayName,
+                    sourceDurationMs = src.durationMs,
+                    sourceResolution = "${src.displayWidth}×${src.displayHeight}",
+                    sourceFps = src.fps,
+                    platform = cfg.targetPlatform,
+                    clips = updatedClips.toList(),
+                    completed = completed
+                )
+            )
+        }
+        persistCp(false)
+
+        for (i in updatedClips.indices) {
+            val clip = updatedClips[i]
+            // Skip clips already rendered during a previous checkpointed run!
+            if (clip.status == ClipStatus.READY && clip.outputFile?.exists() == true) {
+                continue
+            }
+            val baseProgress = 0.30f + (i.toFloat() / totalClips) * 0.60f
+            val clipSpan = 0.60f / totalClips
+
+            try {
+                updatedClips[i] = clip.copy(status = ClipStatus.TRACKING, progress = 0.05f, errorMessage = null)
+                _state.update { it.copy(clips = updatedClips.toList()) }
+                updatePhase(appCtx, "Klip ${i + 1}/$totalClips: Akıllı kadraj ve konuşmacı analizi…", baseProgress)
+
+                val plan = cropEngine.analyzeCropPlan(
+                    sourcePath = src.localFilePath,
+                    startMs = clip.startMs,
+                    endMs = clip.endMs,
+                    mode = clip.cropMode,
+                    manualFocusX = clip.manualFocusX,
+                    manualFocusY = clip.manualFocusY,
+                    manualZoom = clip.manualZoom
+                ) { p ->
+                    val cp = 0.05f + p * 0.20f
+                    updatedClips[i] = updatedClips[i].copy(progress = cp)
+                    _state.update { it.copy(clips = updatedClips.toList(), overallProgress = baseProgress + cp * clipSpan) }
+                }
+
+                updatedClips[i] = updatedClips[i].copy(
+                    resolvedCropMode = plan.resolvedMode,
+                    cropTrack = plan.track,
+                    status = ClipStatus.ENCODING,
+                    progress = 0.25f
+                )
+                _state.update { it.copy(clips = updatedClips.toList()) }
+                updatePhase(
+                    appCtx,
+                    "Klip ${i + 1}/$totalClips: ${cfg.resolution.label} ${cfg.fps.fps} FPS (${plan.resolvedMode.labelTr}) kodlanıyor…",
+                    baseProgress + clipSpan * 0.25f
+                )
+
+                val outFile = File(clipsDir, "ravnex_${jobId}_clip${clip.index}.mp4")
+                val engine = ClipRenderEngine()
+                activeRenderEngine = engine
+
+                val res = engine.renderClip(
+                    ClipRenderRequest(
+                        sourcePath = src.localFilePath,
+                        outputFile = outFile,
+                        startMs = clip.startMs,
+                        endMs = clip.endMs,
+                        resolution = cfg.resolution,
+                        targetFps = cfg.fps.fps,
+                        qualityProfile = cfg.qualityProfile,
+                        sourceBitrateBps = src.bitrateBps,
+                        cropMode = plan.resolvedMode,
+                        cropTrack = plan.track,
+                        subtitles = SubtitleParser.enforceNonOverlapping(clip.subtitles),
+                        subtitleStyle = clip.subtitleStyle,
+                        enhancement = cfg.enhancement
+                    )
+                ) { p ->
+                    val cp = 0.25f + p * 0.75f
+                    updatedClips[i] = updatedClips[i].copy(progress = cp)
+                    val overall = (baseProgress + cp * clipSpan).coerceIn(0f, 0.90f)
+                    _state.update { it.copy(clips = updatedClips.toList(), overallProgress = overall) }
+                    ClipProcessingService.update(
+                        appCtx,
+                        "Klip ${i + 1}/$totalClips işleniyor (%${(overall * 100).toInt()})",
+                        (overall * 100).toInt()
+                    )
+                }
+                activeRenderEngine = null
+
+                updatedClips[i] = if (res.success && res.outputFile != null) {
+                    updatedClips[i].copy(
+                        outputFile = res.outputFile,
+                        exportInfo = res.info,
+                        status = ClipStatus.READY,
+                        progress = 1f,
+                        errorMessage = null
+                    )
+                } else {
+                    updatedClips[i].copy(
+                        status = ClipStatus.FAILED,
+                        progress = 0f,
+                        errorMessage = res.errorMessage ?: "Bilinmeyen kodlama hatası"
+                    )
+                }
+            } catch (e: CancellationException) {
+                persistCp(false)
+                throw e
+            } catch (e: Exception) {
+                // Per-clip fault isolation: 1 clip error never blocks the remaining clips!
+                Log.e(TAG, "Clip ${i + 1} failed (isolated)", e)
+                updatedClips[i] = updatedClips[i].copy(
+                    status = ClipStatus.FAILED,
+                    progress = 0f,
+                    errorMessage = e.message ?: e.javaClass.simpleName
+                )
+            }
+            _state.update { it.copy(clips = updatedClips.toList()) }
+            persistCp(false)
+        }
+
+        // Step 5: Automatic Batch SEO & Best Cover Frame Extraction (1 compact AI call for all clips!)
+        val readyClips = updatedClips.filter { it.status == ClipStatus.READY && it.outputFile != null }
+        if (cfg.generateSeoAndCover && readyClips.isNotEmpty()) {
+            updatePhase(appCtx, "SEO yayın paketi ve en iyi kapak kareleri hazırlanıyor…", 0.93f)
+            val seoMap = runCatching {
+                SeoGenerator.generateBatch(readyClips, cfg.targetPlatform, orchestrator)
+            }.getOrDefault(emptyMap())
+
+            for (i in updatedClips.indices) {
+                val c = updatedClips[i]
+                if (c.status != ClipStatus.READY || c.outputFile == null) continue
+                val seo = seoMap[c.id] ?: SeoGenerator.buildLocalFallback(c, cfg.targetPlatform)
+                val coverFile = File(coversDir, "cover_${jobId}_clip${c.index}.jpg")
+                val generatedCover = CoverFrameExtractor.generateBestCover(
+                    mp4File = c.outputFile,
+                    durationMs = c.exportInfo?.durationMs ?: c.durationMs,
+                    headline = seo.coverHeadline,
+                    outFile = coverFile
+                )
+                updatedClips[i] = c.copy(seo = seo, coverImageFile = generatedCover)
+            }
+            _state.update { it.copy(clips = updatedClips.toList(), overallProgress = 0.99f) }
+        }
+
+        persistCp(true)
+        return updatedClips.toList()
+    }
+
+    /** Re-renders a single edited clip (after trim, manual crop, subtitle edit, or translation) preserving history. */
     fun reExportClip(context: Context, edited: ClipCandidate, onDone: (Boolean) -> Unit = {}) {
         val current = _state.value
-        val src = current.source ?: return
+        val src = current.source
+        if (src == null) {
+            postToast("Düzenlenen klibin kaynak videosu yüklü değil.")
+            return
+        }
         if (current.isBusy) {
             postToast("Başka bir işlem sürüyor.")
             return
@@ -420,7 +766,7 @@ object ClipPipelineController {
                 )
             }
             try {
-                val track = cropEngine.computeCropTrack(
+                val plan = cropEngine.analyzeCropPlan(
                     sourcePath = src.localFilePath,
                     startMs = edited.startMs,
                     endMs = edited.endMs,
@@ -429,7 +775,9 @@ object ClipPipelineController {
                     manualFocusY = edited.manualFocusY,
                     manualZoom = edited.manualZoom
                 )
-                val outFile = File(clipOutputDir(appCtx), "ravnex_edit_${System.currentTimeMillis()}_clip${edited.index}.mp4")
+                val jobId = edited.jobId.ifBlank { "edit_${System.currentTimeMillis()}" }
+                val outDir = File(JobHistoryStore.jobDir(appCtx, jobId), "clips").apply { mkdirs() }
+                val outFile = File(outDir, "ravnex_edit_${System.currentTimeMillis()}_clip${edited.index}.mp4")
                 val engine = ClipRenderEngine()
                 activeRenderEngine = engine
 
@@ -441,9 +789,11 @@ object ClipPipelineController {
                         endMs = edited.endMs,
                         resolution = cfg.resolution,
                         targetFps = cfg.fps.fps,
-                        cropMode = edited.cropMode,
-                        cropTrack = track,
-                        subtitles = edited.subtitles,
+                        qualityProfile = cfg.qualityProfile,
+                        sourceBitrateBps = src.bitrateBps,
+                        cropMode = plan.resolvedMode,
+                        cropTrack = plan.track,
+                        subtitles = SubtitleParser.enforceNonOverlapping(edited.subtitles),
                         subtitleStyle = edited.subtitleStyle,
                         enhancement = cfg.enhancement
                     )
@@ -457,27 +807,39 @@ object ClipPipelineController {
                 }
                 activeRenderEngine = null
 
+                val updatedClip = if (res.success && res.outputFile != null) {
+                    val coverFile = edited.coverImageFile ?: File(
+                        File(JobHistoryStore.jobDir(appCtx, jobId), "covers").apply { mkdirs() },
+                        "cover_edit_${System.currentTimeMillis()}_clip${edited.index}.jpg"
+                    )
+                    val refreshedCover = CoverFrameExtractor.generateBestCover(
+                        mp4File = res.outputFile,
+                        durationMs = res.info?.durationMs ?: edited.durationMs,
+                        headline = edited.seo?.coverHeadline ?: edited.title.take(24),
+                        outFile = coverFile
+                    )
+                    edited.copy(
+                        resolvedCropMode = plan.resolvedMode,
+                        cropTrack = plan.track,
+                        outputFile = res.outputFile,
+                        coverImageFile = refreshedCover ?: edited.coverImageFile,
+                        exportInfo = res.info,
+                        status = ClipStatus.READY,
+                        progress = 1f,
+                        errorMessage = null
+                    )
+                } else {
+                    edited.copy(status = ClipStatus.FAILED, progress = 0f, errorMessage = res.errorMessage)
+                }
+
+                val newHistory = JobHistoryStore.updateClipInHistory(appCtx, updatedClip)
                 _state.update { s ->
                     s.copy(
                         isBusy = false,
                         overallProgress = 1f,
+                        jobHistory = newHistory,
                         phaseMessage = if (res.success) "Klip ${edited.index} güncellendi ✓" else "Klip ${edited.index} hatası: ${res.errorMessage}",
-                        clips = s.clips.map {
-                            if (it.id == edited.id) {
-                                if (res.success && res.outputFile != null) {
-                                    edited.copy(
-                                        cropTrack = track,
-                                        outputFile = res.outputFile,
-                                        exportInfo = res.info,
-                                        status = ClipStatus.READY,
-                                        progress = 1f,
-                                        errorMessage = null
-                                    )
-                                } else {
-                                    edited.copy(status = ClipStatus.FAILED, progress = 0f, errorMessage = res.errorMessage)
-                                }
-                            } else it
-                        }
+                        clips = s.clips.map { if (it.id == edited.id) updatedClip else it }
                     )
                 }
                 ClipProcessingService.stop(appCtx, if (res.success) "Klip ${edited.index} hazır ✓" else null)
@@ -499,13 +861,68 @@ object ClipPipelineController {
         }
     }
 
+    /** Updates SEO metadata and optionally re-renders the editable cover JPG at a chosen timestamp & headline. */
+    fun updateClipSeoAndCover(
+        context: Context,
+        clip: ClipCandidate,
+        updatedSeo: SeoPackage,
+        coverTimestampMs: Long? = null,
+        onDone: (ClipCandidate) -> Unit = {}
+    ) {
+        val appCtx = context.applicationContext
+        scope.launch {
+            var newCover = clip.coverImageFile
+            val mp4 = clip.outputFile
+            if (mp4 != null && mp4.exists()) {
+                val jobId = clip.jobId.ifBlank { "covers" }
+                val coversDir = File(JobHistoryStore.jobDir(appCtx, jobId), "covers").apply { mkdirs() }
+                val dest = File(coversDir, "cover_${clip.id.take(8)}_${System.currentTimeMillis()}.jpg")
+                newCover = if (coverTimestampMs != null) {
+                    CoverFrameExtractor.renderCoverAtTimestamp(mp4, coverTimestampMs, updatedSeo.coverHeadline, dest)
+                } else {
+                    CoverFrameExtractor.generateBestCover(mp4, clip.exportInfo?.durationMs ?: clip.durationMs, updatedSeo.coverHeadline, dest)
+                } ?: clip.coverImageFile
+            }
+            val updated = clip.copy(seo = updatedSeo, coverImageFile = newCover)
+            val newHistory = JobHistoryStore.updateClipInHistory(appCtx, updated)
+            _state.update { s ->
+                s.copy(
+                    clips = s.clips.map { if (it.id == clip.id) updated else it },
+                    jobHistory = newHistory
+                )
+            }
+            withContext(Dispatchers.Main) { onDone(updated) }
+        }
+    }
+
+    /** Records a saved MediaStore Gallery URI on a clip so external editors & social share reuse it cleanly. */
+    fun markClipSavedGalleryUri(context: Context, clipId: String, galleryUri: String) {
+        val appCtx = context.applicationContext
+        scope.launch {
+            var targetUpdated: ClipCandidate? = null
+            _state.update { s ->
+                s.copy(
+                    clips = s.clips.map { c ->
+                        if (c.id == clipId && c.exportInfo != null) {
+                            c.copy(exportInfo = c.exportInfo.copy(savedGalleryUri = galleryUri)).also { targetUpdated = it }
+                        } else c
+                    }
+                )
+            }
+            targetUpdated?.let {
+                val hist = JobHistoryStore.updateClipInHistory(appCtx, it)
+                _state.update { s -> s.copy(jobHistory = hist) }
+            }
+        }
+    }
+
     /** Translates a single clip's subtitles on-demand using AI Orchestrator or free offline ML Kit Translate. */
     suspend fun translateSingleClipCues(
         context: Context,
         cues: List<SubtitleCue>,
         targetLang: LanguageOption
     ): List<SubtitleCue> = withContext(Dispatchers.IO) {
-        val orchestrator = AIOrchestrator(ApiKeyStore(context.applicationContext))
+        val orchestrator = AIOrchestrator(ApiKeyStore(context.applicationContext), onUsageEvent = { recordUsageEvent(it) })
         translateCuesResilient(cues, targetLang, _state.value.config.speechLanguage, orchestrator) {}
     }
 
@@ -528,25 +945,38 @@ object ClipPipelineController {
         }.getOrElse { cues }
     }
 
-    fun deleteClip(clipId: String) {
-        _state.update { s ->
-            val target = s.clips.firstOrNull { it.id == clipId }
-            runCatching { target?.outputFile?.delete() }
-            s.copy(clips = s.clips.filterNot { it.id == clipId })
+    fun deleteClip(context: Context, clipId: String) {
+        val appCtx = context.applicationContext
+        scope.launch {
+            val newHistory = JobHistoryStore.deleteClipFromHistory(appCtx, clipId)
+            _state.update { s ->
+                val target = s.clips.firstOrNull { it.id == clipId }
+                runCatching { target?.outputFile?.delete() }
+                runCatching { target?.coverImageFile?.delete() }
+                s.copy(
+                    clips = s.clips.filterNot { it.id == clipId },
+                    jobHistory = newHistory
+                )
+            }
         }
     }
 
+    /**
+     * Clears ONLY temporary cache/staged/ASR files — NEVER deletes the user's finished saved clips!
+     */
     fun clearCache(context: Context): Long {
         var freed = 0L
         listOf(
             File(context.cacheDir, "staged_sources"),
             File(context.cacheDir, "asr_chunks"),
             File(context.cacheDir, "exports"),
-            clipOutputDir(context)
+            File(context.filesDir, "ravnex_asr_checkpoints")
         ).forEach { dir ->
-            dir.listFiles()?.forEach { f ->
-                freed += f.length()
-                runCatching { f.delete() }
+            dir.walkBottomUp().forEach { f ->
+                if (f.isFile) {
+                    freed += f.length()
+                    runCatching { f.delete() }
+                }
             }
         }
         return freed
@@ -554,6 +984,24 @@ object ClipPipelineController {
 
     fun clipOutputDir(context: Context): File =
         File(context.filesDir, "RAVNEX_CLIP").apply { mkdirs() }
+
+    private fun buildShortSourceWarning(meta: VideoMetadata?, cfg: ExportConfig): String? {
+        if (meta == null) return null
+        val durSec = meta.durationMs / 1000.0
+        val looksLikePreviousOutput = meta.displayName.contains("ravnex", ignoreCase = true) && durSec <= 65.0
+        return when {
+            looksLikePreviousOutput ->
+                "Dikkat: '${meta.displayName}' (${"%.1f".format(durSec)} sn) daha önce üretilmiş bir çıktı klibine benziyor! Yanlışlıkla kısa çıktı videosunu kaynak seçmiş olabilirsiniz."
+            meta.isShortForMultiClip(cfg.minDurationSec, cfg.clipCount) ->
+                "Kısa kaynak uyarısı: Seçili video yalnızca ${"%.1f".format(durSec)} sn uzunluğunda. ${cfg.clipCount} adet ${cfg.minDurationSec}–${cfg.maxDurationSec} sn klip için kaynak yetersiz; yalnızca uygun sayıda anlamlı klip üretilebilir."
+            else -> null
+        }
+    }
+
+    private fun formatSec(ms: Long): String {
+        val total = (ms / 1000L).coerceAtLeast(0L)
+        return "%d:%02d".format(total / 60L, total % 60L)
+    }
 
     private fun updatePhase(context: Context, message: String, progress: Float) {
         _state.update { it.copy(phaseMessage = message, overallProgress = progress) }

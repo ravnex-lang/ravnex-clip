@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.LinearProgressIndicator
@@ -44,6 +45,9 @@ import androidx.media3.common.MediaItem
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import com.ravnex.clip.ai.EditorAppIntegration
+import com.ravnex.clip.integrations.ExternalIntegrations
+import com.ravnex.clip.integrations.TransferResult
+import com.ravnex.clip.integrations.TransferStatus
 import com.ravnex.clip.model.ClipCandidate
 import com.ravnex.clip.model.ClipStatus
 import com.ravnex.clip.pipeline.ClipPipelineController
@@ -53,6 +57,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -63,10 +70,21 @@ fun ClipsScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var editingClip by remember { mutableStateOf<ClipCandidate?>(null) }
+    var seoClip by remember { mutableStateOf<ClipCandidate?>(null) }
+    var shareClip by remember { mutableStateOf<ClipCandidate?>(null) }
     var activePreviewId by remember { mutableStateOf<String?>(null) }
     var batchBusy by remember { mutableStateOf(false) }
+    var transferDialog by remember { mutableStateOf<Triple<EditorAppIntegration, File, TransferResult>?>(null) }
 
-    val readyClips = remember(state.clips) { state.clips.filter { it.status == ClipStatus.READY && it.outputFile?.exists() == true } }
+    val readyClips = remember(state.clips) {
+        state.clips.filter { it.status == ClipStatus.READY && it.outputFile?.exists() == true }
+    }
+    val olderJobs = remember(state.jobHistory, state.activeJobId) {
+        val currentIds = state.clips.map { it.id }.toSet()
+        state.jobHistory.filter { job ->
+            job.jobId != state.activeJobId && job.clips.any { it.id !in currentIds }
+        }
+    }
 
     editingClip?.let { clip ->
         state.source?.let { src ->
@@ -80,6 +98,74 @@ fun ClipsScreen(
                     ClipPipelineController.reExportClip(context, updated)
                 }
             )
+        } ?: run {
+            ClipPipelineController.postToast("Düzenleme için önce klibin kaynak videosunu Stüdyo'dan yükleyin.")
+            editingClip = null
+        }
+    }
+
+    seoClip?.let { clip ->
+        SeoCoverDialog(clip = clip, onDismiss = { seoClip = null })
+    }
+
+    shareClip?.let { clip ->
+        SocialShareSheet(clip = clip, onDismiss = { shareClip = null })
+    }
+
+    // Honest External Editor Transfer Result Dialog (e.g. when Alight Motion build lacks direct video Intent receiver!)
+    transferDialog?.let { (editor, file, result) ->
+        AlertDialog(
+            onDismissRequest = { transferDialog = null },
+            containerColor = RavnexColors.Surface,
+            title = { Text("${editor.displayName} Aktarım Durumu", color = RavnexColors.TextPrimary, fontWeight = FontWeight.Bold) },
+            text = { Text(result.messageTr, color = RavnexColors.TextSecondary, fontSize = 13.sp) },
+            confirmButton = {
+                when (result.status) {
+                    TransferStatus.SAVED_TO_GALLERY_NO_DIRECT_INTENT -> {
+                        Button(
+                            onClick = {
+                                transferDialog = null
+                                result.installedPackage?.let { ExternalIntegrations.openInstalledApp(context, it) }
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = RavnexColors.Purple)
+                        ) { Text("${editor.displayName}'ı Aç") }
+                    }
+                    TransferStatus.APP_NOT_INSTALLED -> {
+                        Button(
+                            onClick = {
+                                transferDialog = null
+                                ExternalIntegrations.openPlayStoreOrWeb(context, editor)
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = RavnexColors.Accent)
+                        ) { Text("Play Store") }
+                    }
+                    else -> {
+                        Button(onClick = { transferDialog = null }) { Text("Tamam") }
+                    }
+                }
+            },
+            dismissButton = {
+                OutlinedButton(onClick = {
+                    transferDialog = null
+                    GallerySaver.shareFile(context, file, "video/mp4", "${editor.displayName} ile Paylaş")
+                }) { Text("Paylaş Menüsü") }
+            }
+        )
+    }
+
+    fun handleEditorTransfer(editor: EditorAppIntegration, clip: ClipCandidate, file: File) {
+        scope.launch {
+            val res = withContext(Dispatchers.IO) {
+                ExternalIntegrations.transferClipToEditor(context, editor, file, clip.exportInfo?.savedGalleryUri)
+            }
+            res.galleryUri?.let { uri ->
+                ClipPipelineController.markClipSavedGalleryUri(context, clip.id, uri.toString())
+            }
+            if (res.status == TransferStatus.TRANSFERRED_DIRECT) {
+                ClipPipelineController.postToast(res.messageTr)
+            } else {
+                transferDialog = Triple(editor, file, res)
+            }
         }
     }
 
@@ -92,10 +178,10 @@ fun ClipsScreen(
     ) {
         Text("Üretilen Klipler", color = RavnexColors.TextPrimary, fontSize = 22.sp, fontWeight = FontWeight.Bold)
 
-        if (state.clips.isEmpty()) {
+        if (state.clips.isEmpty() && state.jobHistory.isEmpty()) {
             SectionCard(title = "Henüz Klip Yok") {
                 Text(
-                    "Stüdyo sekmesinden galeriden bir video seçip 'Klip Oluştur' butonuna dokunun.",
+                    "Stüdyo sekmesinden galeriden bir video seçip 'Otomatik Pro Üretimi Başlat' butonuna dokunun.",
                     color = RavnexColors.TextSecondary,
                     fontSize = 13.sp
                 )
@@ -108,11 +194,11 @@ fun ClipsScreen(
             return
         }
 
-        // Batch Save & ZIP Bar
+        // Batch Save & Complete ZIP Package Bar
         if (readyClips.isNotEmpty()) {
             SectionCard(
                 title = "Toplu İşlemler (${readyClips.size} Hazır Klip)",
-                subtitle = "Tüm 9:16 MP4 klipleri tek dokunuşla galeriye kaydedin veya MP4+SRT ZIP paketi oluşturun."
+                subtitle = "Tüm 9:16 MP4 klipleri tek dokunuşla galeriye kaydedin veya MP4 + SRT + Kapak + SEO ZIP paketi oluşturun."
             ) {
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                     Button(
@@ -151,7 +237,7 @@ fun ClipsScreen(
                                 }
                                 batchBusy = false
                                 if (zip != null) {
-                                    GallerySaver.shareFile(context, zip, "application/zip", "Tüm Klipleri (ZIP) Paylaş / Kaydet")
+                                    GallerySaver.shareFile(context, zip, "application/zip", "Tüm Klipler (MP4+SRT+Kapak+SEO)")
                                 } else {
                                     ClipPipelineController.postToast("ZIP paketi oluşturulamadı.")
                                 }
@@ -160,7 +246,7 @@ fun ClipsScreen(
                         modifier = Modifier.weight(1f).heightIn(min = 46.dp)
                     ) {
                         Text(
-                            "ZIP (MP4+SRT)",
+                            "ZIP Paketi",
                             fontSize = 12.sp,
                             color = RavnexColors.TextPrimary,
                             maxLines = 1
@@ -170,153 +256,235 @@ fun ClipsScreen(
             }
         }
 
-        // Individual Clip Cards
+        // Current Job Clips
         state.clips.forEach { clip ->
-            SectionCard(
-                title = "Klip ${clip.index}  ·  ${clip.title}",
-                subtitle = "${clip.selectionSource}  ·  Skor: %${clip.score.toInt()}"
-            ) {
+            ClipCardItem(
+                clip = clip,
+                activePreviewId = activePreviewId,
+                onTogglePreview = { id -> activePreviewId = if (activePreviewId == id) null else id },
+                onEdit = { editingClip = it },
+                onSeoCover = { seoClip = it },
+                onSocialShare = { shareClip = it },
+                onTransferEditor = { editor, c, f -> handleEditorTransfer(editor, c, f) },
+                onDelete = { id ->
+                    if (activePreviewId == id) activePreviewId = null
+                    ClipPipelineController.deleteClip(context, id)
+                }
+            )
+        }
+
+        // Preserved Previous Generation Jobs (NEVER silently deleted on re-generation!)
+        if (olderJobs.isNotEmpty()) {
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "ÖNCEKİ ÜRETİMLER (KORUNAN GEÇMİŞ · ${olderJobs.size} İŞ)",
+                color = RavnexColors.Accent,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold
+            )
+            val fmt = remember { SimpleDateFormat("dd.MM HH:mm", Locale.getDefault()) }
+            olderJobs.forEach { job ->
                 Text(
-                    "${formatMs(clip.startMs)} → ${formatMs(clip.endMs)} (${"%.1f".format(clip.durationMs / 1000.0)} sn) · Kadraj: ${clip.cropMode.labelTr}",
-                    color = RavnexColors.TextPrimary,
-                    fontSize = 13.sp
+                    "İş: ${job.sourceDisplayName} · ${fmt.format(Date(job.createdAtMs))} · ${job.platform.shortLabel} (${job.clips.size} klip)",
+                    color = RavnexColors.TextSecondary,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium
                 )
-                if (clip.reason.isNotBlank()) {
-                    Spacer(Modifier.height(2.dp))
-                    Text(clip.reason, color = RavnexColors.TextSecondary, fontSize = 12.sp)
+                job.clips.forEach { oldClip ->
+                    ClipCardItem(
+                        clip = oldClip,
+                        activePreviewId = activePreviewId,
+                        onTogglePreview = { id -> activePreviewId = if (activePreviewId == id) null else id },
+                        onEdit = { editingClip = it },
+                        onSeoCover = { seoClip = it },
+                        onSocialShare = { shareClip = it },
+                        onTransferEditor = { editor, c, f -> handleEditorTransfer(editor, c, f) },
+                        onDelete = { id ->
+                            if (activePreviewId == id) activePreviewId = null
+                            ClipPipelineController.deleteClip(context, id)
+                        }
+                    )
+                }
+            }
+        }
+
+        Spacer(Modifier.height(16.dp))
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ClipCardItem(
+    clip: ClipCandidate,
+    activePreviewId: String?,
+    onTogglePreview: (String) -> Unit,
+    onEdit: (ClipCandidate) -> Unit,
+    onSeoCover: (ClipCandidate) -> Unit,
+    onSocialShare: (ClipCandidate) -> Unit,
+    onTransferEditor: (EditorAppIntegration, ClipCandidate, File) -> Unit,
+    onDelete: (String) -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    SectionCard(
+        title = "Klip ${clip.index}  ·  ${clip.seo?.primaryTitle ?: clip.title}",
+        subtitle = "${clip.selectionSource}  ·  Skor: %${clip.score.toInt()}" +
+            (if (clip.sourceDisplayName.isNotBlank()) "\nKaynak: ${clip.sourceDisplayName}" else "")
+    ) {
+        Text(
+            "${formatMs(clip.startMs)} → ${formatMs(clip.endMs)} (${"%.1f".format(clip.durationMs / 1000.0)} sn) · Kadraj: ${clip.resolvedCropMode.labelTr}",
+            color = RavnexColors.TextPrimary,
+            fontSize = 13.sp
+        )
+        if (clip.reason.isNotBlank()) {
+            Spacer(Modifier.height(2.dp))
+            Text(clip.reason, color = RavnexColors.TextSecondary, fontSize = 12.sp)
+        }
+
+        when (clip.status) {
+            ClipStatus.PENDING -> {
+                Spacer(Modifier.height(8.dp))
+                StatusPill("Sırada bekliyor", RavnexColors.TextSecondary)
+            }
+            ClipStatus.TRACKING, ClipStatus.ENCODING -> {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    if (clip.status == ClipStatus.TRACKING) "Aktif konuşmacı & akıllı kadraj analiz ediliyor…"
+                    else "9:16 MP4 kodlanıyor (%${(clip.progress * 100).toInt()})…",
+                    color = RavnexColors.Purple,
+                    fontSize = 12.sp
+                )
+                Spacer(Modifier.height(4.dp))
+                LinearProgressIndicator(
+                    progress = { clip.progress.coerceIn(0f, 1f) },
+                    modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)),
+                    color = RavnexColors.Purple
+                )
+            }
+            ClipStatus.FAILED -> {
+                Spacer(Modifier.height(8.dp))
+                StatusPill("Başarısız", RavnexColors.Error)
+                clip.errorMessage?.let {
+                    Spacer(Modifier.height(4.dp))
+                    Text(it, color = RavnexColors.Error, fontSize = 12.sp)
+                }
+                Spacer(Modifier.height(8.dp))
+                OutlinedButton(onClick = { onEdit(clip) }) {
+                    Text("Ayarları Düzenle ve Tekrar Dene")
+                }
+            }
+            ClipStatus.READY -> {
+                val info = clip.exportInfo
+                val file = clip.outputFile
+                Spacer(Modifier.height(8.dp))
+                if (info != null) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        StatusPill("Çıktı ${info.width}×${info.height}", RavnexColors.Success)
+                        StatusPill("${"%.1f".format(info.fps)} FPS", RavnexColors.Success)
+                        StatusPill(formatFileSize(info.fileSizeBytes), RavnexColors.Purple)
+                        StatusPill(if (info.hasAudio) "H.264 + AAC" else "H.264", RavnexColors.TextSecondary)
+                        if (clip.subtitles.isNotEmpty() && clip.subtitleStyle.enabled) {
+                            StatusPill("${clip.subtitles.size} Altyazı ✓", RavnexColors.Warning)
+                        }
+                        if (clip.coverImageFile?.exists() == true) {
+                            StatusPill("Kapak JPG ✓", RavnexColors.Success)
+                        }
+                        if (!info.healthCheckPassed) {
+                            StatusPill("Kare Uyarısı ⚠", RavnexColors.Error)
+                        }
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        "Kodlayıcı: ${info.encoderUsed} · ~${info.bitrateKbps} kbps" +
+                            (info.healthNote?.let { " · $it" } ?: ""),
+                        color = RavnexColors.TextSecondary,
+                        fontSize = 11.sp
+                    )
                 }
 
-                when (clip.status) {
-                    ClipStatus.PENDING -> {
-                        Spacer(Modifier.height(8.dp))
-                        StatusPill("Sırada bekliyor", RavnexColors.TextSecondary)
+                if (file != null && file.exists()) {
+                    Spacer(Modifier.height(10.dp))
+                    if (activePreviewId == clip.id) {
+                        PortraitClipPlayer(file = file)
+                        Spacer(Modifier.height(6.dp))
+                        OutlinedButton(
+                            onClick = { onTogglePreview(clip.id) },
+                            modifier = Modifier.fillMaxWidth()
+                        ) { Text("Önizlemeyi Kapat") }
+                    } else {
+                        OutlinedButton(
+                            onClick = { onTogglePreview(clip.id) },
+                            modifier = Modifier.fillMaxWidth()
+                        ) { Text("▶ 9:16 Klibi Önizle", color = RavnexColors.TextPrimary) }
                     }
-                    ClipStatus.TRACKING, ClipStatus.ENCODING -> {
-                        Spacer(Modifier.height(8.dp))
-                        Text(
-                            if (clip.status == ClipStatus.TRACKING) "Akıllı kadraj analiz ediliyor…"
-                            else "9:16 MP4 kodlanıyor (%${(clip.progress * 100).toInt()})…",
-                            color = RavnexColors.Purple,
-                            fontSize = 12.sp
-                        )
-                        Spacer(Modifier.height(4.dp))
-                        LinearProgressIndicator(
-                            progress = { clip.progress.coerceIn(0f, 1f) },
-                            modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)),
-                            color = RavnexColors.Purple
-                        )
-                    }
-                    ClipStatus.FAILED -> {
-                        Spacer(Modifier.height(8.dp))
-                        StatusPill("Başarısız", RavnexColors.Error)
-                        clip.errorMessage?.let {
-                            Spacer(Modifier.height(4.dp))
-                            Text(it, color = RavnexColors.Error, fontSize = 12.sp)
-                        }
-                        Spacer(Modifier.height(8.dp))
-                        OutlinedButton(onClick = { editingClip = clip }) {
-                            Text("Ayarları Düzenle ve Tekrar Dene")
-                        }
-                    }
-                    ClipStatus.READY -> {
-                        val info = clip.exportInfo
-                        val file = clip.outputFile
-                        Spacer(Modifier.height(8.dp))
-                        if (info != null) {
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                StatusPill("${info.width}×${info.height}", RavnexColors.Success)
-                                StatusPill("${"%.1f".format(info.fps)} FPS", RavnexColors.Success)
-                                StatusPill(formatFileSize(info.fileSizeBytes), RavnexColors.Purple)
-                                StatusPill(if (info.hasAudio) "H.264 + AAC" else "H.264", RavnexColors.TextSecondary)
-                                if (clip.subtitles.isNotEmpty() && clip.subtitleStyle.enabled) {
-                                    StatusPill("${clip.subtitles.size} Altyazı ✓", RavnexColors.Warning)
-                                }
-                            }
-                            Spacer(Modifier.height(4.dp))
-                            Text(
-                                "Kodlayıcı: ${info.encoderUsed} · ~${info.bitrateKbps} kbps",
-                                color = RavnexColors.TextSecondary,
-                                fontSize = 11.sp
-                            )
-                        }
 
-                        // Inline 9:16 ExoPlayer preview toggle
-                        if (file != null && file.exists()) {
-                            Spacer(Modifier.height(10.dp))
-                            if (activePreviewId == clip.id) {
-                                PortraitClipPlayer(file = file)
-                                Spacer(Modifier.height(6.dp))
-                                OutlinedButton(
-                                    onClick = { activePreviewId = null },
-                                    modifier = Modifier.fillMaxWidth()
-                                ) { Text("Önizlemeyi Kapat") }
-                            } else {
-                                OutlinedButton(
-                                    onClick = { activePreviewId = clip.id },
-                                    modifier = Modifier.fillMaxWidth()
-                                ) { Text("▶ 9:16 Klibi Önizle", color = RavnexColors.TextPrimary) }
-                            }
-
-                            Spacer(Modifier.height(8.dp))
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Button(
-                                    onClick = {
-                                        scope.launch {
-                                            val ok = withContext(Dispatchers.IO) {
-                                                runCatching {
-                                                    GallerySaver.saveVideoToGallery(context, file, "ravnex_clip_${clip.index}_${System.currentTimeMillis()}.mp4")
-                                                }.isSuccess
-                                            }
-                                            ClipPipelineController.postToast(
-                                                if (ok) "Klip ${clip.index} Galeriye kaydedildi ✓" else "Galeriye kaydetme başarısız."
+                    Spacer(Modifier.height(8.dp))
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Button(
+                            onClick = {
+                                scope.launch {
+                                    val savedUri = withContext(Dispatchers.IO) {
+                                        runCatching {
+                                            GallerySaver.saveVideoToGallery(
+                                                context,
+                                                file,
+                                                "ravnex_clip_${clip.index}_${System.currentTimeMillis()}.mp4"
                                             )
-                                        }
-                                    },
-                                    colors = ButtonDefaults.buttonColors(containerColor = RavnexColors.Accent)
-                                ) { Text("Galeriye Kaydet", fontSize = 12.sp) }
-
-                                OutlinedButton(onClick = { editingClip = clip }) {
-                                    Text("Kadraj & Altyazı Düzenle", fontSize = 12.sp, color = RavnexColors.TextPrimary)
+                                        }.getOrNull()
+                                    }
+                                    if (savedUri != null) {
+                                        ClipPipelineController.markClipSavedGalleryUri(context, clip.id, savedUri.toString())
+                                        ClipPipelineController.postToast("Klip ${clip.index} Galeriye kaydedildi ✓")
+                                    } else {
+                                        ClipPipelineController.postToast("Galeriye kaydetme başarısız.")
+                                    }
                                 }
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = RavnexColors.Accent)
+                        ) { Text("Galeriye Kaydet", fontSize = 12.sp) }
 
-                                OutlinedButton(onClick = {
-                                    GallerySaver.shareFile(context, file, "video/mp4", "Klip ${clip.index} Paylaş")
-                                }) { Text("Paylaş", fontSize = 12.sp, color = RavnexColors.TextPrimary) }
+                        Button(
+                            onClick = { onSocialShare(clip) },
+                            colors = ButtonDefaults.buttonColors(containerColor = RavnexColors.Purple)
+                        ) { Text("Yayınla / Paylaş", fontSize = 12.sp) }
 
-                                OutlinedButton(onClick = {
-                                    val launched = GallerySaver.sendClipToEditorApp(context, EditorAppIntegration.CAPCUT, file)
-                                    if (!launched) ClipPipelineController.postToast("CapCut yüklü değil; mağaza sayfası açıldı.")
-                                }) { Text("CapCut", fontSize = 12.sp, color = RavnexColors.Purple) }
+                        OutlinedButton(onClick = { onSeoCover(clip) }) {
+                            Text("SEO & Kapak", fontSize = 12.sp, color = RavnexColors.Success)
+                        }
 
-                                OutlinedButton(onClick = {
-                                    val launched = GallerySaver.sendClipToEditorApp(context, EditorAppIntegration.ALIGHT_MOTION, file)
-                                    if (!launched) ClipPipelineController.postToast("Alight Motion yüklü değil; mağaza sayfası açıldı.")
-                                }) { Text("Alight Motion", fontSize = 12.sp, color = RavnexColors.Purple) }
+                        OutlinedButton(onClick = { onEdit(clip) }) {
+                            Text("Kadraj & Altyazı", fontSize = 12.sp, color = RavnexColors.TextPrimary)
+                        }
 
-                                if (clip.subtitles.isNotEmpty()) {
-                                    OutlinedButton(onClick = {
-                                        val srt = GallerySaver.writeClipSrt(context, clip)
-                                        GallerySaver.shareFile(context, srt, "application/x-subrip", "SRT Altyazı Kaydet/Paylaş")
-                                    }) { Text("SRT", fontSize = 12.sp, color = RavnexColors.Warning) }
-                                }
+                        OutlinedButton(onClick = { onTransferEditor(EditorAppIntegration.CAPCUT, clip, file) }) {
+                            Text("CapCut", fontSize = 12.sp, color = RavnexColors.Purple)
+                        }
 
-                                OutlinedButton(onClick = {
-                                    if (activePreviewId == clip.id) activePreviewId = null
-                                    ClipPipelineController.deleteClip(clip.id)
-                                }) { Text("Sil", fontSize = 12.sp, color = RavnexColors.Error) }
-                            }
+                        OutlinedButton(onClick = { onTransferEditor(EditorAppIntegration.ALIGHT_MOTION, clip, file) }) {
+                            Text("Alight Motion", fontSize = 12.sp, color = RavnexColors.Purple)
+                        }
+
+                        if (clip.subtitles.isNotEmpty()) {
+                            OutlinedButton(onClick = {
+                                val srt = GallerySaver.writeClipSrt(context, clip)
+                                GallerySaver.shareFile(context, srt, "application/x-subrip", "SRT Altyazı")
+                            }) { Text("SRT", fontSize = 12.sp, color = RavnexColors.Warning) }
+                        }
+
+                        OutlinedButton(onClick = { onDelete(clip.id) }) {
+                            Text("Sil", fontSize = 12.sp, color = RavnexColors.Error)
                         }
                     }
                 }
             }
         }
-        Spacer(Modifier.height(16.dp))
     }
 }
 

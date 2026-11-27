@@ -7,14 +7,18 @@ import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 
 /**
- * Encrypted local store for API keys, OpenRouter OAuth PKCE tokens/verifiers,
- * custom server endpoint URLs, and optional pinned model preferences.
- * Gracefully recovers if Android KeyStore becomes invalidated after a ROM/key reset.
+ * Encrypted local store for API keys, OAuth PKCE state, Strict Free-Mode governance,
+ * per-provider enable/paid-opt-in switches, custom/cloud engine endpoints, and user preferences.
+ *
+ * UPGRADE COMPATIBILITY: Strictly preserves V1 FILE_NAME ("ravnex_clip_keys_v2") and all V1 keys
+ * ("key_<id>", "oauth_<id>", "model_<id>", "primary_provider", "custom_base_url") so existing
+ * user keys from commit 2e9e4da migrate with ZERO data loss.
  */
 class ApiKeyStore(context: Context) {
 
     private val prefs: SharedPreferences = openPrefs(context.applicationContext)
 
+    @Suppress("DEPRECATION")
     private fun openPrefs(ctx: Context): SharedPreferences = try {
         val masterKey = MasterKey.Builder(ctx)
             .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
@@ -31,6 +35,7 @@ class ApiKeyStore(context: Context) {
         ctx.getSharedPreferences("${FILE_NAME}_fallback", Context.MODE_PRIVATE)
     }
 
+    // --- V1-compatible API Key Accessors ---
     fun get(provider: Provider): String? =
         prefs.getString("key_${provider.id}", null)?.trim()?.takeIf { it.isNotEmpty() }
 
@@ -89,6 +94,70 @@ class ApiKeyStore(context: Context) {
         return v
     }
 
+    // --- V2 Zero-Cost & Spending Safety Controls (Section 11) ---
+    /** Default TRUE: blocks paid/unknown-cost providers & paid OpenRouter models unless explicitly unlocked. */
+    fun isFreeOnlyMode(): Boolean = prefs.getBoolean("v2_free_only_mode", true)
+
+    fun setFreeOnlyMode(enabled: Boolean) {
+        prefs.edit().putBoolean("v2_free_only_mode", enabled).apply()
+    }
+
+    /** Per-provider manual disable switch so user can pause any provider without deleting its key. */
+    fun isProviderEnabled(provider: Provider): Boolean =
+        prefs.getBoolean("v2_enabled_${provider.id}", true)
+
+    fun setProviderEnabled(provider: Provider, enabled: Boolean) {
+        prefs.edit().putBoolean("v2_enabled_${provider.id}", enabled).apply()
+    }
+
+    /** Explicit per-provider opt-in to allow a PAID_API provider (OpenAI / Claude / DeepSeek / Moonshot). */
+    fun isPaidProviderAllowed(provider: Provider): Boolean =
+        if (provider.costTier.safeInFreeMode) true
+        else prefs.getBoolean("v2_paid_allow_${provider.id}", false)
+
+    fun setPaidProviderAllowed(provider: Provider, allowed: Boolean) {
+        prefs.edit().putBoolean("v2_paid_allow_${provider.id}", allowed).apply()
+    }
+
+    /** Returns true ONLY if provider has credentials, is enabled, and satisfies Free-Only spending safety. */
+    fun isAllowedToCall(provider: Provider): Boolean {
+        if (!isConfigured(provider)) return false
+        if (!isProviderEnabled(provider)) return false
+        if (isFreeOnlyMode() && !provider.costTier.safeInFreeMode && !isPaidProviderAllowed(provider)) {
+            return false
+        }
+        return true
+    }
+
+    // --- Optional Cloud Render & Social OAuth Credentials ---
+    fun getCloudEndpoint(provider: CloudRenderProvider): String =
+        prefs.getString("v2_cloud_url_${provider.id}", provider.baseUrl)?.trim().orEmpty()
+
+    fun setCloudEndpoint(provider: CloudRenderProvider, url: String) {
+        prefs.edit().putString("v2_cloud_url_${provider.id}", url.trim().trimEnd('/')).apply()
+    }
+
+    fun getCloudApiKey(provider: CloudRenderProvider): String? =
+        prefs.getString("v2_cloud_key_${provider.id}", null)?.trim()?.takeIf { it.isNotEmpty() }
+
+    fun setCloudApiKey(provider: CloudRenderProvider, key: String) {
+        prefs.edit().putString("v2_cloud_key_${provider.id}", key.trim()).apply()
+    }
+
+    fun getYouTubeAccessToken(): String? =
+        prefs.getString("v2_youtube_access_token", null)?.trim()?.takeIf { it.isNotEmpty() }
+
+    fun setYouTubeAccessToken(token: String) {
+        if (token.isBlank()) prefs.edit().remove("v2_youtube_access_token").apply()
+        else prefs.edit().putString("v2_youtube_access_token", token.trim()).apply()
+    }
+
+    fun hasExternalUploadConsent(): Boolean = prefs.getBoolean("v2_external_upload_consent", false)
+
+    fun setExternalUploadConsent(accepted: Boolean) {
+        prefs.edit().putBoolean("v2_external_upload_consent", accepted).apply()
+    }
+
     fun isConfigured(provider: Provider): Boolean = when (provider) {
         Provider.CUSTOM_SERVER -> getCustomBaseUrl().startsWith("http")
         else -> get(provider) != null
@@ -96,8 +165,11 @@ class ApiKeyStore(context: Context) {
 
     fun configured(): List<Provider> = Provider.entries.filter { isConfigured(it) }
 
+    fun activeSafeProviders(): List<Provider> = Provider.entries.filter { isAllowedToCall(it) }
+
     companion object {
         private const val TAG = "ApiKeyStore"
-        private const val FILE_NAME = "ravnex_clip_keys_v2"
+        // Preserved identically from V1 for seamless upgrade with zero key loss!
+        const val FILE_NAME = "ravnex_clip_keys_v2"
     }
 }

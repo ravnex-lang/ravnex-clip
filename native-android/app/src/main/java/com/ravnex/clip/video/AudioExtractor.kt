@@ -165,7 +165,8 @@ object AudioExtractor {
         endUs: Long,
         outFile: File,
         bitrateBps: Int = 128_000,
-        forceMono: Boolean = true
+        forceMono: Boolean = true,
+        applySoftLimiter: Boolean = true
     ): Boolean {
         val extractor = MediaExtractor()
         var decoder: MediaCodec? = null
@@ -235,6 +236,9 @@ object AudioExtractor {
                             val pcm = ByteArray(decInfo.size)
                             decBuf.get(pcm)
                             val monoOrStereo = if (forceMono && inChannels > 1) downmixToMono(pcm, inChannels) else pcm
+                            if (applySoftLimiter) {
+                                applySoftPeakLimiterInPlace(monoOrStereo)
+                            }
 
                             var pos = 0
                             while (pos < monoOrStereo.size) {
@@ -338,6 +342,29 @@ object AudioExtractor {
             outBuf.putShort((acc / channels).coerceIn(-32768, 32767).toShort())
         }
         return out
+    }
+
+    /**
+     * Soft-knee PCM peak limiter: keeps normal speech untouched (<= 0.82 full scale) and smoothly
+     * compresses hot peaks toward 0.96 using tanh saturation to eliminate harsh digital clipping pops.
+     */
+    private fun applySoftPeakLimiterInPlace(pcm: ByteArray) {
+        val buf = ByteBuffer.wrap(pcm).order(ByteOrder.LITTLE_ENDIAN)
+        val count = pcm.size / 2
+        val knee = 0.82
+        val ceiling = 0.96
+        val head = ceiling - knee
+        for (i in 0 until count) {
+            val s = buf.getShort(i * 2).toInt()
+            val norm = s / 32768.0
+            val absN = kotlin.math.abs(norm)
+            if (absN > knee) {
+                val excess = (absN - knee) / head
+                val limited = knee + head * kotlin.math.tanh(excess)
+                val signed = if (norm < 0.0) -limited else limited
+                buf.putShort(i * 2, (signed * 32767.0).toInt().coerceIn(-32768, 32767).toShort())
+            }
+        }
     }
 
     /**

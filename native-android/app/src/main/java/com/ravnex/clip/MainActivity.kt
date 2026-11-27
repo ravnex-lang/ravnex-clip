@@ -36,8 +36,10 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.lifecycleScope
 import com.ravnex.clip.ai.ApiKeyStore
 import com.ravnex.clip.ai.OAuthPkceManager
+import com.ravnex.clip.model.ClipCandidate
 import com.ravnex.clip.model.CropMode
 import com.ravnex.clip.model.FpsOption
+import com.ravnex.clip.model.QualityProfile
 import com.ravnex.clip.model.ResolutionPreset
 import com.ravnex.clip.model.SubtitleCue
 import com.ravnex.clip.model.SubtitlePosition
@@ -49,10 +51,13 @@ import com.ravnex.clip.ui.RavnexColors
 import com.ravnex.clip.ui.RavnexTheme
 import com.ravnex.clip.ui.SettingsScreen
 import com.ravnex.clip.ui.StudioScreen
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
 import java.io.File
 
 class MainActivity : ComponentActivity() {
@@ -75,6 +80,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        ClipPipelineController.initIfNeeded(applicationContext)
         handleIncomingIntent(intent)
 
         setContent {
@@ -92,9 +98,10 @@ class MainActivity : ComponentActivity() {
                     containerColor = RavnexColors.Background,
                     bottomBar = {
                         NavigationBar(containerColor = RavnexColors.Surface) {
+                            val totalClips = state.clips.size
                             val tabs = listOf(
                                 Triple("Stüdyo", Icons.Rounded.PlayArrow, 0),
-                                Triple("Klipler (${state.clips.size})", Icons.AutoMirrored.Rounded.List, 1),
+                                Triple("Klipler ($totalClips)", Icons.AutoMirrored.Rounded.List, 1),
                                 Triple("Hesaplar", Icons.Rounded.AccountCircle, 2),
                                 Triple("Ayarlar", Icons.Rounded.Settings, 3)
                             )
@@ -195,7 +202,8 @@ class MainActivity : ComponentActivity() {
             return
         }
 
-        // 3. Automated debug-only E2E verification hook (runs real multi-clip + FPS + dynamic crop + Turkish subtitles on emulator)
+        // 3. Automated debug-only V2 E2E verification hook (multi-clip, FPS, dynamic/split-screen crop,
+        //    Turkish 2-line pixel-wrapped subtitles, SEO & cover JPG, short-source warning, and re-generation!)
         val isDebuggable = (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
         if (isDebuggable && (intent.getBooleanExtra("ravnex_local_smoke", false) || intent.getBooleanExtra("ravnex_e2e_test", false))) {
             runAutomatedEmulatorE2e(intent)
@@ -213,26 +221,33 @@ class MainActivity : ComponentActivity() {
         val targetFps = FpsOption.fromInt(intent.getIntExtra("target_fps", 30))
         val clipCount = intent.getIntExtra("clip_count", 3).coerceIn(1, 6)
         val minSec = intent.getIntExtra("min_sec", 10).coerceIn(3, 60)
-        val maxSec = intent.getIntExtra("max_sec", 20).coerceIn(minSec, 120)
+        val maxSec = intent.getIntExtra("max_sec", 24).coerceIn(minSec, 120)
         val withTurkishSubtitles = intent.getBooleanExtra("with_subtitles", true)
+        val cropModeName = intent.getStringExtra("crop_mode") ?: CropMode.SMART_AUTO.name
+        val cropMode = runCatching { CropMode.valueOf(cropModeName) }.getOrDefault(CropMode.SMART_AUTO)
+        val excludePrev = intent.getBooleanExtra("exclude_previous", true)
+        val runSecondPass = intent.getBooleanExtra("run_second_pass", false)
+        val reportName = intent.getStringExtra("report_name") ?: "e2e_result.json"
 
         ClipPipelineController.updateConfig {
             it.copy(
                 resolution = ResolutionPreset.FHD_1080P,
                 fps = targetFps,
+                qualityProfile = QualityProfile.HIGH,
                 clipCount = clipCount,
                 minDurationSec = minSec,
                 maxDurationSec = maxSec,
-                cropMode = CropMode.SMART_AUTO,
+                excludePreviousClips = excludePrev,
+                cropMode = cropMode,
+                generateSeoAndCover = true,
                 subtitleStyle = it.subtitleStyle
-                    .withPreset(SubtitlePreset.MODERN_BOLD)
-                    .copy(enabled = withTurkishSubtitles, position = SubtitlePosition.BOTTOM)
+                    .withPreset(SubtitlePreset.HORMOZI_YELLOW)
+                    .copy(enabled = withTurkishSubtitles, position = SubtitlePosition.BOTTOM, maxLines = 2)
             )
         }
 
         lifecycleScope.launch {
             ClipPipelineController.loadSourceVideo(this@MainActivity, Uri.fromFile(fixture))
-            // Wait until source inspection completes
             for (i in 0 until 80) {
                 val st = ClipPipelineController.state.value
                 if (!st.isBusy && st.source != null) break
@@ -243,14 +258,14 @@ class MainActivity : ComponentActivity() {
                 buildList {
                     var t = 0L
                     val phrases = listOf(
-                        "RAVNEX Clip ile gerçek 1080p dikey video üretimi başlıyor",
-                        "Her Türkçe altyazı satırı kendi genişliğine göre bağımsız ortalanır",
-                        "Dinamik akıllı kadraj konuşmacıyı sahne boyunca takip eder",
-                        "Şimdi üçüncü ve en etkileyici sahneye yumuşak geçiş yapıyoruz"
+                        "RAVNEX Clip V2 gerçek piksel ölçümüyle tam ortalı Türkçe altyazı üretir.",
+                        "Uzun videoların tamamı kesilmeden analiz edilip anlamlı kliplere ayrılır.",
+                        "Aktif konuşmacı ve bölünmüş ekran kadrajı sahneye göre otomatik uyum sağlar.",
+                        "Her klip için kapak karesi ve dürüst SEO paketi tek dokunuşta hazır olur."
                     )
                     var idx = 0
                     while (t < src.durationMs) {
-                        val end = (t + 3500L).coerceAtMost(src.durationMs)
+                        val end = (t + 3600L).coerceAtMost(src.durationMs)
                         add(SubtitleCue(startMs = t, endMs = end, text = phrases[idx % phrases.size]))
                         t = end
                         idx++
@@ -258,12 +273,68 @@ class MainActivity : ComponentActivity() {
                 }
             } else emptyList()
 
+            val pass1Done = CompletableDeferred<List<ClipCandidate>>()
             ClipPipelineController.generateClips(
                 context = this@MainActivity,
                 overrideSubtitles = testSubtitles
-            ) {
-                activeTab = 1
+            ) { pass1Done.complete(it) }
+            val pass1Clips = pass1Done.await()
+
+            var pass2Clips: List<ClipCandidate> = emptyList()
+            if (runSecondPass) {
+                ClipPipelineController.updateConfig { it.copy(excludePreviousClips = true) }
+                val pass2Done = CompletableDeferred<List<ClipCandidate>>()
+                ClipPipelineController.generateClips(
+                    context = this@MainActivity,
+                    overrideSubtitles = testSubtitles
+                ) { pass2Done.complete(it) }
+                pass2Clips = pass2Done.await()
+            }
+
+            activeTab = 1
+            val finalState = ClipPipelineController.state.value
+            writeE2eReport(
+                outFile = File(File(filesDir, "e2e").apply { mkdirs() }, reportName),
+                shortSourceWarning = finalState.shortSourceWarning,
+                historyJobsCount = finalState.jobHistory.size,
+                pass1 = pass1Clips,
+                pass2 = pass2Clips
+            )
+        }
+    }
+
+    private fun writeE2eReport(
+        outFile: File,
+        shortSourceWarning: String?,
+        historyJobsCount: Int,
+        pass1: List<ClipCandidate>,
+        pass2: List<ClipCandidate>
+    ) {
+        fun encodeList(list: List<ClipCandidate>) = JSONArray().apply {
+            list.forEach { c ->
+                put(JSONObject()
+                    .put("jobId", c.jobId)
+                    .put("index", c.index)
+                    .put("status", c.status.name)
+                    .put("startMs", c.startMs)
+                    .put("endMs", c.endMs)
+                    .put("durationMs", c.durationMs)
+                    .put("resolvedCropMode", c.resolvedCropMode.name)
+                    .put("outputPath", c.outputFile?.absolutePath ?: "")
+                    .put("coverPath", c.coverImageFile?.absolutePath ?: "")
+                    .put("hasSeo", c.seo != null)
+                    .put("seoTitle", c.seo?.primaryTitle ?: "")
+                    .put("healthPassed", c.exportInfo?.healthCheckPassed ?: false)
+                    .put("fps", c.exportInfo?.fps?.toDouble() ?: 0.0)
+                    .put("width", c.exportInfo?.width ?: 0)
+                    .put("height", c.exportInfo?.height ?: 0))
             }
         }
+        val root = JSONObject()
+            .put("shortSourceWarning", shortSourceWarning ?: "")
+            .put("historyJobsCount", historyJobsCount)
+            .put("pass1", encodeList(pass1))
+            .put("pass2", encodeList(pass2))
+        runCatching { outFile.writeText(root.toString(2), Charsets.UTF_8) }
     }
 }

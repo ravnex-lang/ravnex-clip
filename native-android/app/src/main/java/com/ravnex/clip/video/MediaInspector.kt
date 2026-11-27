@@ -168,6 +168,7 @@ object MediaInspector {
 
         if (durationMs < 400L) return null
         val bitrateKbps = if (durationMs > 0) ((file.length() * 8L) / durationMs).toInt() else 0
+        val (healthOk, healthNote) = runFrameHealthCheck(file, durationMs)
         return ExportedVideoInfo(
             width = width,
             height = height,
@@ -177,8 +178,91 @@ object MediaInspector {
             bitrateKbps = bitrateKbps,
             hasAudio = hasAudio,
             videoCodec = videoCodec,
-            encoderUsed = encoderUsed
+            encoderUsed = encoderUsed,
+            healthCheckPassed = healthOk,
+            healthNote = healthNote
         )
+    }
+
+    /**
+     * Post-export frame health check: decodes 3 lightweight thumbnails (15%, 50%, 85%) to catch
+     * black-screen encoder glitches or corrupt video tracks immediately after render.
+     */
+    private fun runFrameHealthCheck(file: File, durationMs: Long): Pair<Boolean, String> {
+        val retriever = MediaMetadataRetriever()
+        return try {
+            retriever.setDataSource(file.absolutePath)
+            val points = listOf(
+                (durationMs * 0.15).toLong().coerceAtLeast(100L),
+                (durationMs * 0.50).toLong().coerceAtLeast(200L),
+                (durationMs * 0.85).toLong().coerceAtLeast(300L)
+            )
+            val lumas = mutableListOf<ByteArray>()
+            val means = mutableListOf<Double>()
+
+            for (ms in points) {
+                val bmp = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                    retriever.getScaledFrameAtTime(ms * 1000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 144, 144)
+                } else {
+                    retriever.getFrameAtTime(ms * 1000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                }
+                if (bmp != null) {
+                    try {
+                        val grid = sampleLumaGrid(bmp, 24, 24)
+                        lumas += grid
+                        means += grid.map { (it.toInt() and 0xFF).toDouble() }.average()
+                    } finally {
+                        bmp.recycle()
+                    }
+                }
+            }
+
+            if (means.isEmpty()) {
+                return false to "Uyarı: Kare örneği çözümlenemedi"
+            }
+            val avgLuma = means.average()
+            if (avgLuma < 3.5) {
+                return false to "Uyarı: Siyah/karanlık çıktı algılandı (ort. parlaklık=${String.format("%.1f", avgLuma)})"
+            }
+            if (lumas.size >= 2 && durationMs >= 3000L) {
+                var maxDiff = 0.0
+                for (i in 1 until lumas.size) {
+                    var sum = 0L
+                    val a = lumas[i - 1]
+                    val b = lumas[i]
+                    for (k in a.indices) sum += kotlin.math.abs((a[k].toInt() and 0xFF) - (b[k].toInt() and 0xFF))
+                    val d = sum.toDouble() / a.size
+                    if (d > maxDiff) maxDiff = d
+                }
+                if (maxDiff < 0.25) {
+                    return true to "Not: Sabit sahne (kare değişimi çok düşük — statik video değilse kontrol edin)"
+                }
+            }
+            true to "Görüntü sağlıklı (${lumas.size} kare doğrulandı, parlaklık=${avgLuma.toInt()}/255)"
+        } catch (e: Throwable) {
+            true to "Kare kontrolü atlandı: ${e.message?.take(48)}"
+        } finally {
+            runCatching { retriever.release() }
+        }
+    }
+
+    private fun sampleLumaGrid(bmp: android.graphics.Bitmap, gw: Int, gh: Int): ByteArray {
+        val out = ByteArray(gw * gh)
+        val sw = bmp.width.coerceAtLeast(1)
+        val sh = bmp.height.coerceAtLeast(1)
+        var idx = 0
+        for (y in 0 until gh) {
+            val py = ((y + 0.5f) * sh / gh).toInt().coerceIn(0, sh - 1)
+            for (x in 0 until gw) {
+                val px = ((x + 0.5f) * sw / gw).toInt().coerceIn(0, sw - 1)
+                val c = bmp.getPixel(px, py)
+                val r = (c shr 16) and 0xFF
+                val g = (c shr 8) and 0xFF
+                val b = c and 0xFF
+                out[idx++] = (((r * 77 + g * 150 + b * 29) shr 8).coerceIn(0, 255)).toByte()
+            }
+        }
+        return out
     }
 
     private fun stageUriToLocalFile(context: Context, uri: Uri, displayName: String): File {

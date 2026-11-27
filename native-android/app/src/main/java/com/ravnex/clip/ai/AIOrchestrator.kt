@@ -2,6 +2,7 @@ package com.ravnex.clip.ai
 
 import android.util.Base64
 import android.util.Log
+import com.ravnex.clip.model.AiUsageEvent
 import com.ravnex.clip.model.LanguageOption
 import com.ravnex.clip.model.SubtitleCue
 import com.ravnex.clip.subtitle.SubtitleParser
@@ -15,7 +16,11 @@ import okhttp3.RequestBody.Companion.asRequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import kotlin.math.sin
 
 data class AIResult(
     val text: String,
@@ -23,16 +28,60 @@ data class AIResult(
     val model: String
 )
 
+enum class StageState(val labelTr: String, val isSuccess: Boolean) {
+    PASSED("Başarılı ✓", true),
+    FAILED("Başarısız ✕", false),
+    RATE_LIMITED("Kota/Hız Sınırı (429)", false),
+    NO_BALANCE("Bakiye/Ödeme Gerekli (402)", false),
+    PAID_BLOCKED("Ücretsiz Modda Kilitli", false),
+    NOT_SUPPORTED("Bu Sağlayıcıda Yok", false),
+    NOT_TESTED("Test Edilmedi", false)
+}
+
+data class StageCheck(
+    val state: StageState,
+    val httpCode: Int = 0,
+    val detail: String = ""
+)
+
+/**
+ * Honest 4-stage connection test result (Section 11):
+ *  1. Key saved
+ *  2. Live /models catalog access
+ *  3. Real minimal chat inference response
+ *  4. Real ASR audio transcription test (for ASR-capable providers)
+ * NEVER marks HTTP 402, 429, 400, 401, 403, or 404 as green/passed!
+ */
 data class ConnectionTestResult(
     val provider: Provider,
-    val ok: Boolean,
-    val httpCode: Int,
+    val keySaved: Boolean,
+    val catalog: StageCheck,
+    val chat: StageCheck,
+    val asr: StageCheck,
     val latencyMs: Long,
     val chatModels: List<String>,
+    val freeChatModels: List<String>,
     val whisperModels: List<String>,
-    val message: String,
     val testedModel: String? = null
-)
+) {
+    /** Overall ok ONLY when catalog AND at least one real inference stage (chat or asr) genuinely PASSED! */
+    val ok: Boolean get() = catalog.state.isSuccess && (chat.state.isSuccess || asr.state.isSuccess)
+    val httpCode: Int get() = when {
+        chat.httpCode > 0 && !chat.state.isSuccess -> chat.httpCode
+        catalog.httpCode > 0 -> catalog.httpCode
+        else -> asr.httpCode
+    }
+    val message: String get() = buildString {
+        append("Katalog: ${catalog.state.labelTr}")
+        if (catalog.detail.isNotBlank()) append(" (${catalog.detail})")
+        append(" · Sohbet: ${chat.state.labelTr}")
+        if (chat.detail.isNotBlank()) append(" (${chat.detail})")
+        if (provider.supportsAudioAsr) {
+            append(" · Ses/ASR: ${asr.state.labelTr}")
+            if (asr.detail.isNotBlank()) append(" (${asr.detail})")
+        }
+    }
+}
 
 data class TranscriptionResult(
     val cues: List<SubtitleCue>,
@@ -46,42 +95,53 @@ data class AiHighlightProposal(
     val startMs: Long,
     val endMs: Long,
     val score: Float,
-    val reason: String
+    val reason: String,
+    val hookType: String = ""
 )
 
 class AllProvidersFailedException(val errors: List<String>) :
-    Exception("Hiçbir AI sağlayıcısı yanıt veremedi:\n" + errors.joinToString("\n"))
+    Exception("Hiçbir uygun AI sağlayıcısı yanıt veremedi:\n" + errors.joinToString("\n"))
 
 /**
- * Multi-provider AI orchestrator with live model discovery and resilient failover:
- *  - HTTP 404 / 400 -> invalidates cache and immediately tries next live model (fixes Gemini/Groq 404!)
- *  - HTTP 429 / 5xx -> tries next model or fails over seamlessly to next configured provider
- *  - HTTP 401 / 403 -> reports exact auth failure and moves to next provider
- *  - Supports Gemini, Groq, NVIDIA NIM, Claude (Anthropic native), OpenAI, DeepSeek, Kimi, OpenRouter, Mistral, Custom Server.
+ * V2 Multi-provider AI Orchestrator with strict Zero-Cost governance:
+ *  - Free-Only Mode (default ON): NEVER calls PAID_API providers without explicit per-provider opt-in,
+ *    and NEVER calls paid models on OpenRouter (strictly :free / pricing == 0 only!).
+ *  - Complete HTTP error classification (400/401/402/403/404/429/5xx) with bounded retries & free failover.
+ *  - Separate 4-stage real testing (Key -> Catalog -> Real Chat -> Real WAV ASR).
+ *  - Live AiUsageEvent audit trail showing exactly which provider & model ran each task.
  */
 class AIOrchestrator(
     private val keyProvider: (Provider) -> String?,
     private val customBaseUrlProvider: () -> String = { "" },
     private val preferredModelProvider: (Provider) -> String? = { null },
     private val primaryProvider: () -> Provider? = { null },
+    private val freeOnlyModeProvider: () -> Boolean = { true },
+    private val providerEnabledProvider: (Provider) -> Boolean = { true },
+    private val paidAllowedProvider: (Provider) -> Boolean = { it.costTier.safeInFreeMode },
     private val baseUrlOverrides: Map<Provider, String> = emptyMap(),
     private val catalog: ModelCatalog = ModelCatalog(),
     private val http: OkHttpClient = ModelCatalog.defaultClient(),
-    private val onStatus: (String) -> Unit = {}
+    private val onStatus: (String) -> Unit = {},
+    private val onUsageEvent: (AiUsageEvent) -> Unit = {}
 ) {
     constructor(
         keys: ApiKeyStore,
         catalog: ModelCatalog = ModelCatalog(),
         http: OkHttpClient = ModelCatalog.defaultClient(),
-        onStatus: (String) -> Unit = {}
+        onStatus: (String) -> Unit = {},
+        onUsageEvent: (AiUsageEvent) -> Unit = {}
     ) : this(
         keyProvider = { keys.get(it) },
         customBaseUrlProvider = { keys.getCustomBaseUrl() },
         preferredModelProvider = { keys.getPreferredModel(it) },
         primaryProvider = { keys.getPrimaryProvider() },
+        freeOnlyModeProvider = { keys.isFreeOnlyMode() },
+        providerEnabledProvider = { keys.isProviderEnabled(it) },
+        paidAllowedProvider = { keys.isPaidProviderAllowed(it) },
         catalog = catalog,
         http = http,
-        onStatus = onStatus
+        onStatus = onStatus,
+        onUsageEvent = onUsageEvent
     )
 
     private fun resolveBaseUrl(provider: Provider): String {
@@ -90,207 +150,296 @@ class AIOrchestrator(
         return provider.baseUrl.trimEnd('/')
     }
 
-    private fun orderedProviders(task: Task): List<Provider> {
+    fun isProviderPermitted(provider: Provider): Boolean {
+        if (!providerEnabledProvider(provider)) return false
+        val base = resolveBaseUrl(provider)
+        val hasCred = if (provider == Provider.CUSTOM_SERVER) base.startsWith("http") else !keyProvider(provider).isNullOrBlank()
+        if (!hasCred) return false
+        if (freeOnlyModeProvider() && !provider.costTier.safeInFreeMode && !paidAllowedProvider(provider)) {
+            return false
+        }
+        return true
+    }
+
+    fun orderedPermittedProviders(task: Task, excludeProviders: Set<Provider> = emptySet()): List<Provider> {
         val base = Provider.defaultPriority.getValue(task).toMutableList()
         val fav = primaryProvider()
         if (fav != null && fav in base) {
             base.remove(fav)
             base.add(0, fav)
         }
-        return base
+        return base.filter { it !in excludeProviders && isProviderPermitted(it) }
     }
 
-    fun hasAnyProviderFor(task: Task): Boolean = orderedProviders(task).any { p ->
-        if (p == Provider.CUSTOM_SERVER) resolveBaseUrl(p).startsWith("http")
-        else !keyProvider(p).isNullOrBlank()
-    }
+    fun hasAnyProviderFor(task: Task): Boolean = orderedPermittedProviders(task).isNotEmpty()
 
-    fun complete(task: Task, prompt: String, imageJpegBase64: String? = null): AIResult {
+    fun complete(
+        task: Task,
+        prompt: String,
+        imagesJpegBase64: List<String> = emptyList(),
+        excludeProviders: Set<Provider> = emptySet()
+    ): AIResult {
         val errors = mutableListOf<String>()
-        for (p in orderedProviders(task)) {
+        val freeOnly = freeOnlyModeProvider()
+        val candidates = orderedPermittedProviders(task, excludeProviders)
+
+        for (p in candidates) {
             val base = resolveBaseUrl(p)
             val key = keyProvider(p)
-            if (p == Provider.CUSTOM_SERVER) {
-                if (!base.startsWith("http")) continue
-            } else if (key.isNullOrBlank()) {
-                continue
-            }
 
             val models = try {
-                val live = catalog.chatModels(p, key, base)
-                val pinned = preferredModelProvider(p)
+                val live = catalog.chatModels(p, key, base, freeOnly = freeOnly)
+                val pinned = preferredModelProvider(p)?.takeIf { pinnedId ->
+                    // Never allow a paid pinned OpenRouter model in strict free-only mode
+                    !(freeOnly && p == Provider.OPENROUTER && !ModelCatalogParser.isOpenRouterModelVerifiedFree(pinnedId, null))
+                }
                 if (pinned != null) (listOf(pinned) + live).distinct() else live
             } catch (e: ApiException) {
-                errors += "${p.displayName}: Yetkilendirme / katalog hatası (HTTP ${e.code})"
+                recordUsage(task, p, "catalog", false, "HTTP ${e.code}: ${e.message}")
+                errors += "${p.displayName}: Katalog hatası (HTTP ${e.code})"
                 continue
             } catch (e: Exception) {
+                recordUsage(task, p, "catalog", false, e.message ?: "ağ hatası")
                 errors += "${p.displayName}: Katalog alınamadı (${e.message})"
                 continue
             }
 
-            modelLoop@ for (model in models.take(5)) {
-                onStatus("${p.displayName} · $model deneniyor…")
+            if (models.isEmpty()) {
+                errors += "${p.displayName}: Ücretsiz modda kullanılabilir model yok"
+                continue
+            }
+
+            modelLoop@ for (model in models.take(4)) {
+                onStatus("${p.displayName} · $model çalışıyor…")
                 try {
                     val text = when (p) {
-                        Provider.GEMINI -> callGemini(base, key!!, model, prompt, imageJpegBase64, null)
-                        Provider.CLAUDE -> callClaude(base, key!!, model, prompt, imageJpegBase64)
-                        else -> callOpenAiCompatible(p, base, key, model, prompt, imageJpegBase64)
+                        Provider.GEMINI -> callGemini(base, key!!, model, prompt, imagesJpegBase64, null)
+                        Provider.CLAUDE -> callClaude(base, key!!, model, prompt, imagesJpegBase64)
+                        else -> callOpenAiCompatible(p, base, key, model, prompt, imagesJpegBase64)
                     }
+                    if (text.isBlank()) throw ApiException(p, 502, "Boş model yanıtı")
                     onStatus("Aktif AI: ${p.displayName} · $model")
+                    recordUsage(task, p, model, true, "OK")
                     return AIResult(text, p, model)
                 } catch (e: ApiException) {
                     Log.w(TAG, "task=$task provider=${p.id} model=$model code=${e.code}", e)
+                    recordUsage(task, p, model, false, "HTTP ${e.code}")
                     when (e.code) {
                         400, 404 -> {
                             catalog.invalidate(p)
-                            errors += "${p.displayName}/$model: model desteklenmiyor (HTTP ${e.code})"
+                            errors += "${p.displayName}/$model: HTTP ${e.code}"
+                            // Credit/balance 400 on Claude shouldn't loop all models
+                            if (e.code == 400 && p == Provider.CLAUDE) break@modelLoop
                             continue@modelLoop
                         }
-                        401, 403 -> {
-                            errors += "${p.displayName}: API anahtarı geçersiz/yetkisiz (HTTP ${e.code})"
+                        401, 402, 403 -> {
+                            errors += "${p.displayName}: HTTP ${e.code} (${e.message?.take(90)})"
                             break@modelLoop
                         }
                         429 -> {
-                            errors += "${p.displayName}/$model: kota/hız sınırı (HTTP 429)"
-                            // On Gemini/OpenRouter another flash/free model often has separate quota; try next model once.
+                            errors += "${p.displayName}/$model: Kota/hız sınırı (HTTP 429)"
                             if (p == Provider.GEMINI || p == Provider.OPENROUTER) continue@modelLoop else break@modelLoop
                         }
                         else -> {
-                            errors += "${p.displayName}/$model: servis hatası (HTTP ${e.code})"
+                            errors += "${p.displayName}/$model: Servis hatası (HTTP ${e.code})"
                             break@modelLoop
                         }
                     }
                 } catch (e: Exception) {
                     Log.e(TAG, "task=$task provider=${p.id} model=$model", e)
+                    recordUsage(task, p, model, false, e.javaClass.simpleName)
                     errors += "${p.displayName}: ${e.javaClass.simpleName}: ${e.message}"
                     break@modelLoop
                 }
             }
         }
         if (errors.isEmpty()) {
-            errors += "Bu görev için bağlı AI sağlayıcısı yok (Hesaplar sekmesinden Gemini, Groq, NVIDIA veya OpenRouter ekleyin)."
+            val hint = if (freeOnly) {
+                "Ücretsiz modda kullanılabilir AI sağlayıcısı yok (Gemini, Groq, NVIDIA veya OpenRouter :free bağlayın; ücretli API'ler harcama korumasıyla kilitlidir)."
+            } else {
+                "Bu görev için bağlı ve etkin AI sağlayıcısı yok."
+            }
+            errors += hint
         }
         throw AllProvidersFailedException(errors)
     }
 
     /**
-     * Real connection test: queries live /models AND optionally verifies an actual minimal inference request
-     * so we NEVER show a fake green checkmark when a key is revoked or models return 404.
+     * Real 4-stage connection & inference test (Key -> Live Catalog -> Real Chat -> Real WAV ASR).
+     * Strictly NEVER reports HTTP 402, 429, 400, 401, 403, or 404 as green/passed!
      */
     fun testConnection(
         provider: Provider,
         key: String?,
         customUrl: String? = null,
-        runLivePing: Boolean = true
+        runLiveChatPing: Boolean = true,
+        runLiveAsrTest: Boolean = false,
+        allowPaidForTest: Boolean = false
     ): ConnectionTestResult {
         val started = System.currentTimeMillis()
         val base = (customUrl?.takeIf { it.isNotBlank() } ?: resolveBaseUrl(provider)).trimEnd('/')
-        if (!base.startsWith("http")) {
-            return ConnectionTestResult(provider, false, 0, 0, emptyList(), emptyList(), "Geçerli bir URL girin.")
-        }
-        if (provider != Provider.CUSTOM_SERVER && key.isNullOrBlank()) {
-            return ConnectionTestResult(provider, false, 0, 0, emptyList(), emptyList(), "API anahtarı boş.")
-        }
-
-        return try {
-            catalog.invalidate(provider)
-            val entry = catalog.getEntry(provider, key, base, forceRefresh = true)
-            val latency = System.currentTimeMillis() - started
-            val chat = entry.chatModels
-            val whisper = entry.whisperModels
-
-            if (chat.isEmpty() && whisper.isEmpty()) {
-                return ConnectionTestResult(
-                    provider, false, 200, latency, emptyList(), emptyList(),
-                    "Bağlanıldı ancak bu hesapta kullanılabilir sohbet veya ses modeli bulunamadı."
-                )
-            }
-
-            // Optional real generation ping on the top live model to prove inference returns HTTP 200 (not 404/403).
-            if (runLivePing && chat.isNotEmpty()) {
-                var pingModel: String? = null
-                var lastErr: String? = null
-                for (candidate in chat.take(3)) {
-                    try {
-                        val reply = when (provider) {
-                            Provider.GEMINI -> callGemini(base, key!!, candidate, "Sadece OK yaz.", null, null)
-                            Provider.CLAUDE -> callClaude(base, key!!, candidate, "Sadece OK yaz.", null)
-                            else -> callOpenAiCompatible(provider, base, key, candidate, "Sadece OK yaz.", null)
-                        }
-                        if (reply.isNotBlank()) {
-                            pingModel = candidate
-                            break
-                        }
-                    } catch (e: ApiException) {
-                        lastErr = "HTTP ${e.code} ($candidate)"
-                        if (e.code == 401 || e.code == 403) {
-                            return ConnectionTestResult(
-                                provider, false, e.code, System.currentTimeMillis() - started,
-                                chat, whisper, "Anahtar yetkisiz (HTTP ${e.code})"
-                            )
-                        }
-                        if (e.code == 429) {
-                            // Models endpoint succeeded + key valid, just temporarily rate-limited on inference.
-                            return ConnectionTestResult(
-                                provider, true, 429, System.currentTimeMillis() - started,
-                                chat, whisper,
-                                "Anahtar doğrulandı (${chat.size} model) · Uyarı: şu an hız sınırı (429)",
-                                testedModel = candidate
-                            )
-                        }
-                    }
-                }
-                val totalMs = System.currentTimeMillis() - started
-                return if (pingModel != null) {
-                    ConnectionTestResult(
-                        provider, true, 200, totalMs, chat, whisper,
-                        "Doğrulandı ✓ · $pingModel (${totalMs} ms)",
-                        testedModel = pingModel
-                    )
-                } else {
-                    ConnectionTestResult(
-                        provider, true, 200, totalMs, chat, whisper,
-                        "Katalog doğrulandı (${chat.size} model), test yanıtı uyarısı: ${lastErr ?: "bilinmiyor"}"
-                    )
-                }
-            }
-
-            ConnectionTestResult(
-                provider, true, 200, latency, chat, whisper,
-                "Bağlandı ✓ · ${chat.size} model${if (whisper.isNotEmpty()) " + ${whisper.size} Whisper" else ""} (${latency} ms)",
-                testedModel = chat.firstOrNull()
+        val hasCred = if (provider == Provider.CUSTOM_SERVER) base.startsWith("http") else !key.isNullOrBlank()
+        if (!hasCred) {
+            return ConnectionTestResult(
+                provider = provider,
+                keySaved = false,
+                catalog = StageCheck(StageState.FAILED, 0, "Anahtar veya URL eksik"),
+                chat = StageCheck(StageState.NOT_TESTED),
+                asr = StageCheck(if (provider.supportsAudioAsr) StageState.NOT_TESTED else StageState.NOT_SUPPORTED),
+                latencyMs = 0,
+                chatModels = emptyList(),
+                freeChatModels = emptyList(),
+                whisperModels = emptyList()
             )
+        }
+
+        // Stage 1: Live /models catalog check (read-only, zero inference cost!)
+        val entry = try {
+            catalog.invalidate(provider)
+            catalog.getEntry(provider, key, base, forceRefresh = true)
         } catch (e: ApiException) {
-            ConnectionTestResult(
-                provider, false, e.code, System.currentTimeMillis() - started,
-                emptyList(), emptyList(),
-                when (e.code) {
-                    401, 403 -> "API anahtarı geçersiz veya yetkisiz (HTTP ${e.code})"
-                    404 -> "Uç nokta veya model bulunamadı (HTTP 404)"
-                    429 -> "Kota veya hız sınırı aşıldı (HTTP 429)"
-                    else -> "Sunucu hatası (HTTP ${e.code})"
-                }
+            val st = mapHttpToStageState(e.code)
+            return ConnectionTestResult(
+                provider = provider,
+                keySaved = true,
+                catalog = StageCheck(st, e.code, e.message.orEmpty().take(120)),
+                chat = StageCheck(StageState.NOT_TESTED),
+                asr = StageCheck(if (provider.supportsAudioAsr) StageState.NOT_TESTED else StageState.NOT_SUPPORTED),
+                latencyMs = System.currentTimeMillis() - started,
+                chatModels = emptyList(),
+                freeChatModels = emptyList(),
+                whisperModels = emptyList()
             )
         } catch (e: Exception) {
-            ConnectionTestResult(
-                provider, false, 0, System.currentTimeMillis() - started,
-                emptyList(), emptyList(),
-                "Bağlantı hatası: ${e.message ?: e.javaClass.simpleName}"
+            return ConnectionTestResult(
+                provider = provider,
+                keySaved = true,
+                catalog = StageCheck(StageState.FAILED, 0, e.message ?: e.javaClass.simpleName),
+                chat = StageCheck(StageState.NOT_TESTED),
+                asr = StageCheck(if (provider.supportsAudioAsr) StageState.NOT_TESTED else StageState.NOT_SUPPORTED),
+                latencyMs = System.currentTimeMillis() - started,
+                chatModels = emptyList(),
+                freeChatModels = emptyList(),
+                whisperModels = emptyList()
             )
+        }
+
+        val freeOnly = freeOnlyModeProvider()
+        val usableChat = if (freeOnly && provider == Provider.OPENROUTER) entry.freeChatModels else entry.chatModels
+        val catalogStage = if (usableChat.isNotEmpty() || entry.whisperModels.isNotEmpty()) {
+            val freeNote = if (provider == Provider.OPENROUTER) "${entry.freeChatModels.size} ücretsiz / ${entry.chatModels.size} toplam" else "${usableChat.size} model"
+            StageCheck(StageState.PASSED, 200, freeNote)
+        } else {
+            StageCheck(StageState.FAILED, 200, "Ücretsiz/uygun model bulunamadı")
+        }
+
+        // Spending guard: block paid inference pings unless explicitly permitted!
+        val blockedByFreeGuard = freeOnly && !provider.costTier.safeInFreeMode && !paidAllowedProvider(provider) && !allowPaidForTest
+
+        // Stage 2: Real minimal chat inference check
+        var testedModel: String? = null
+        val chatStage = when {
+            blockedByFreeGuard -> StageCheck(StageState.PAID_BLOCKED, 0, "Ücretli API — harcama koruması nedeniyle çağrılmadı")
+            !runLiveChatPing -> StageCheck(StageState.NOT_TESTED)
+            usableChat.isEmpty() -> StageCheck(StageState.FAILED, 0, "Sohbet modeli yok")
+            else -> runChatPing(provider, base, key, usableChat.take(3)).also { testedModel = it.second }.first
+        }
+
+        // Stage 3: Real ASR audio transcription check (using embedded 0.6s 16kHz PCM WAV probe!)
+        val asrStage = when {
+            !provider.supportsAudioAsr -> StageCheck(StageState.NOT_SUPPORTED)
+            blockedByFreeGuard -> StageCheck(StageState.PAID_BLOCKED, 0, "Ücretli ASR — harcama korumasıyla kilitli")
+            !runLiveAsrTest -> StageCheck(StageState.NOT_TESTED, 0, "ASR testi için 'Ses/ASR Testi' kullanın")
+            else -> runAsrProbe(provider, base, key!!, entry)
+        }
+
+        return ConnectionTestResult(
+            provider = provider,
+            keySaved = true,
+            catalog = catalogStage,
+            chat = chatStage,
+            asr = asrStage,
+            latencyMs = System.currentTimeMillis() - started,
+            chatModels = entry.chatModels,
+            freeChatModels = entry.freeChatModels,
+            whisperModels = entry.whisperModels,
+            testedModel = testedModel ?: usableChat.firstOrNull()
+        )
+    }
+
+    private fun runChatPing(
+        provider: Provider,
+        base: String,
+        key: String?,
+        models: List<String>
+    ): Pair<StageCheck, String?> {
+        var lastState = StageState.FAILED
+        var lastCode = 0
+        var lastDetail = ""
+        for (model in models) {
+            try {
+                val reply = when (provider) {
+                    Provider.GEMINI -> callGemini(base, key!!, model, "Sadece OK yaz.", emptyList(), null)
+                    Provider.CLAUDE -> callClaude(base, key!!, model, "Sadece OK yaz.", emptyList())
+                    else -> callOpenAiCompatible(provider, base, key, model, "Sadece OK yaz.", emptyList())
+                }
+                if (reply.isNotBlank()) {
+                    return StageCheck(StageState.PASSED, 200, "$model yanıt verdi") to model
+                }
+            } catch (e: ApiException) {
+                lastCode = e.code
+                lastState = mapHttpToStageState(e.code)
+                lastDetail = "$model → HTTP ${e.code}: ${e.message?.substringAfter("— ")?.take(90) ?: ""}"
+                // 401/402/403 or Claude 400 balance stop immediately — NEVER pretend success!
+                if (e.code in listOf(401, 402, 403) || (e.code == 400 && provider == Provider.CLAUDE)) {
+                    return StageCheck(lastState, lastCode, lastDetail) to model
+                }
+            } catch (e: Exception) {
+                lastDetail = "$model → ${e.javaClass.simpleName}: ${e.message}"
+                return StageCheck(StageState.FAILED, 0, lastDetail) to model
+            }
+        }
+        return StageCheck(lastState, lastCode, lastDetail) to models.firstOrNull()
+    }
+
+    /** Sends a real compact 0.6-second 16kHz mono PCM WAV probe to verify live Whisper / Gemini ASR endpoint! */
+    private fun runAsrProbe(provider: Provider, base: String, key: String, entry: ModelCatalogEntry): StageCheck {
+        val wavFile = File.createTempFile("ravnex_asr_probe", ".wav")
+        return try {
+            wavFile.writeBytes(generateProbeWavBytes())
+            when (provider) {
+                Provider.GROQ, Provider.OPENAI -> {
+                    val m = entry.whisperModels.firstOrNull() ?: provider.whisperFallbacks.firstOrNull()
+                        ?: return StageCheck(StageState.FAILED, 0, "Whisper modeli bulunamadı")
+                    callWhisper(provider, base, key, m, wavFile, "tr", "audio/wav")
+                    StageCheck(StageState.PASSED, 200, "$m uç noktası doğrulandı")
+                }
+                Provider.GEMINI -> {
+                    val m = entry.chatModels.firstOrNull() ?: provider.chatFallbacks.first()
+                    val b64 = Base64.encodeToString(wavFile.readBytes(), Base64.NO_WRAP)
+                    callGemini(base, key, m, "Bu ses kaydını duyduysan sadece OK yaz.", emptyList(), "audio/wav" to b64)
+                    StageCheck(StageState.PASSED, 200, "$m ses girişi doğrulandı")
+                }
+                else -> StageCheck(StageState.NOT_SUPPORTED)
+            }
+        } catch (e: ApiException) {
+            StageCheck(mapHttpToStageState(e.code), e.code, e.message.orEmpty().take(100))
+        } catch (e: Exception) {
+            StageCheck(StageState.FAILED, 0, e.message ?: e.javaClass.simpleName)
+        } finally {
+            runCatching { wavFile.delete() }
         }
     }
 
-    /**
-     * Transcribes extracted audio chunks into time-aligned Turkish (or source language) SubtitleCues.
-     * Priority: Groq Whisper (word+segment verbose_json) -> OpenAI Whisper -> Gemini Native Audio!
-     */
-    fun transcribeChunks(chunks: List<AudioChunk>, language: String = "tr"): TranscriptionResult {
-        if (chunks.isEmpty()) throw IllegalArgumentException("Transkripsiyon için ses parçası bulunamadı.")
+    /** Transcribes a SINGLE audio chunk via permitted ASR providers (Groq Whisper -> Gemini Audio -> OpenAI if paid-allowed). */
+    fun transcribeSingleChunk(chunk: AudioChunk, language: String = "auto"): TranscriptionResult {
         val errors = mutableListOf<String>()
+        val providers = orderedPermittedProviders(Task.TRANSCRIPTION)
 
-        for (p in orderedProviders(Task.TRANSCRIPTION)) {
+        for (p in providers) {
             val key = keyProvider(p) ?: continue
             val base = resolveBaseUrl(p)
+            val mime = if (chunk.file.name.endsWith(".wav", ignoreCase = true)) "audio/wav" else "audio/mp4"
 
             if (p == Provider.GROQ || p == Provider.OPENAI) {
                 val whisperModels = runCatching { catalog.whisperModels(p, key, base) }
@@ -299,63 +448,56 @@ class AIOrchestrator(
 
                 for (model in whisperModels) {
                     try {
-                        val allCues = mutableListOf<SubtitleCue>()
-                        var detectedLang = language
-                        for ((idx, chunk) in chunks.withIndex()) {
-                            onStatus("Türkçe altyazı (${idx + 1}/${chunks.size}): ${p.displayName} · $model")
-                            val raw = callWhisper(p, base, key, model, chunk.file, language)
-                            val obj = runCatching { JSONObject(raw) }.getOrNull()
-                            obj?.optString("language")?.takeIf { it.isNotBlank() }?.let { detectedLang = it }
-                            allCues += SubtitleParser.parseWhisperVerboseJson(raw, chunk.offsetMs)
-                        }
-                        return TranscriptionResult(
-                            cues = SubtitleParser.filterHallucinations(allCues),
-                            provider = p,
-                            model = model,
-                            detectedLanguage = detectedLang
-                        )
+                        onStatus("ASR: ${p.displayName} · $model")
+                        val raw = callWhisper(p, base, key, model, chunk.file, language, mime)
+                        val obj = runCatching { JSONObject(raw) }.getOrNull()
+                        val detectedLang = obj?.optString("language")?.takeIf { it.isNotBlank() }
+                            ?: if (language == "auto") "tr" else language
+                        val cues = SubtitleParser.parseWhisperVerboseJson(raw, chunk.offsetMs)
+                        recordUsage(Task.TRANSCRIPTION, p, model, true, "${cues.size} satır ($detectedLang)")
+                        return TranscriptionResult(cues, p, model, detectedLang)
                     } catch (e: ApiException) {
-                        Log.w(TAG, "Whisper failed ${p.id}/$model: ${e.code}", e)
-                        errors += "${p.displayName}/$model: HTTP ${e.code}"
+                        recordUsage(Task.TRANSCRIPTION, p, model, false, "HTTP ${e.code}")
+                        errors += "${p.displayName}/$model: HTTP ${e.code} (${e.message?.take(80)})"
                         if (e.code != 404 && e.code != 400) break
                     } catch (e: Exception) {
+                        recordUsage(Task.TRANSCRIPTION, p, model, false, e.javaClass.simpleName)
                         errors += "${p.displayName}/$model: ${e.message}"
                         break
                     }
                 }
             } else if (p == Provider.GEMINI) {
-                val models = runCatching { catalog.chatModels(p, key, base) }.getOrDefault(p.chatFallbacks)
+                val models = runCatching { catalog.chatModels(p, key, base, freeOnly = freeOnlyModeProvider()) }
+                    .getOrDefault(p.chatFallbacks)
                 for (model in models.take(3)) {
                     try {
-                        val allCues = mutableListOf<SubtitleCue>()
-                        for ((idx, chunk) in chunks.withIndex()) {
-                            if (chunk.file.length() > 16_000_000L) {
-                                throw IllegalStateException("Ses parçası Gemini satır içi sınırından büyük (>16MB)")
-                            }
-                            onStatus("Ses analizi (${idx + 1}/${chunks.size}): Gemini · $model")
-                            val b64 = Base64.encodeToString(chunk.file.readBytes(), Base64.NO_WRAP)
-                            val prompt = """
-                                Bu ses kaydındaki konuşmaları kelimesi kelimesine transkribe et (varsayılan dil: $language).
-                                YALNIZCA geçerli bir JSON dizisi döndür, başka açıklama ekleme.
-                                Sessiz kısımlarda uydurma cümle yazma. Kısa, doğal cümle parçaları (en fazla 6 kelime) oluştur.
-                                Format:
-                                [{"startMs": 0, "endMs": 2400, "text": "Konuşulan metin buraya"}]
-                            """.trimIndent()
-                            val raw = callGemini(base, key, model, prompt, null, "audio/mp4" to b64)
-                            allCues += SubtitleParser.parseLlmTranscriptJson(raw, chunk.offsetMs)
+                        if (chunk.file.length() > 16_000_000L) {
+                            throw IllegalStateException("Ses parçası Gemini satır içi sınırından büyük (>16MB)")
                         }
-                        if (allCues.isNotEmpty()) {
-                            return TranscriptionResult(
-                                cues = SubtitleParser.filterHallucinations(allCues),
-                                provider = p,
-                                model = model,
-                                detectedLanguage = language
-                            )
-                        }
+                        onStatus("Ses ASR: Gemini · $model")
+                        val b64 = Base64.encodeToString(chunk.file.readBytes(), Base64.NO_WRAP)
+                        val langHint = if (language == "auto") "Konuşulan dili otomatik algıla ve orijinal dilinde (Türkçe ise Türkçe imla ve noktalama ile) yaz."
+                        else "Varsayılan konuşma dili: $language."
+                        val prompt = """
+                            Bu ses kaydındaki gerçek insan konuşmalarını doğru noktalama ve zaman damgalarıyla transkribe et.
+                            $langHint
+                            Kurallar:
+                            - Sessizlik, müzik veya gürültüde uydurma cümle yazma; konuşma yoksa boş dizi [] döndür.
+                            - Her satır kısa ve doğal (en fazla 6-8 kelime) olsun.
+                            - Konuşmacı değişiyorsa "speaker" alanına "K1", "K2" yaz.
+                            - YALNIZCA geçerli JSON dizisi döndür:
+                            [{"startMs": 0, "endMs": 2400, "speaker": "K1", "text": "Konuşulan metin"}]
+                        """.trimIndent()
+                        val raw = callGemini(base, key, model, prompt, emptyList(), mime to b64)
+                        val cues = SubtitleParser.parseLlmTranscriptJson(raw, chunk.offsetMs)
+                        recordUsage(Task.TRANSCRIPTION, p, model, true, "${cues.size} satır")
+                        return TranscriptionResult(cues, p, model, if (language == "auto") "tr" else language)
                     } catch (e: ApiException) {
+                        recordUsage(Task.TRANSCRIPTION, p, model, false, "HTTP ${e.code}")
                         errors += "Gemini/$model ses: HTTP ${e.code}"
                         if (e.code != 404 && e.code != 400) break
                     } catch (e: Exception) {
+                        recordUsage(Task.TRANSCRIPTION, p, model, false, e.javaClass.simpleName)
                         errors += "Gemini/$model ses: ${e.message}"
                         break
                     }
@@ -363,31 +505,28 @@ class AIOrchestrator(
             }
         }
         throw AllProvidersFailedException(
-            errors.ifEmpty { listOf("Otomatik ses transkripsiyonu için Groq, Gemini veya OpenAI API anahtarı ekleyin.") }
+            errors.ifEmpty { listOf("Aktif ASR sağlayıcısı yok (Ücretsiz modda Groq veya Gemini API anahtarı ekleyin).") }
         )
     }
 
-    /**
-     * Asks the connected AI provider to choose the most engaging, complete-thought Shorts/Reels clips.
-     */
-    fun selectHighlights(
-        cues: List<SubtitleCue>,
-        durationMs: Long,
-        minSec: Int,
-        maxSec: Int,
-        requestedCount: Int
-    ): Pair<List<AiHighlightProposal>, AIResult> {
-        val transcriptLines = cues.joinToString("\n") {
-            "[${it.startMs / 1000.0}s - ${it.endMs / 1000.0}s] ${it.text}"
-        }.take(24_000)
-
-        val prompt = buildHighlightPrompt(transcriptLines, durationMs, minSec, maxSec, requestedCount)
-        val result = complete(Task.CONTENT_ANALYSIS, prompt)
-        val parsed = parseHighlightResponse(result.text, durationMs, minSec, maxSec)
-        return parsed to result
+    /** Convenience wrapper transcribing multiple chunks sequentially (kept for compatibility). */
+    fun transcribeChunks(chunks: List<AudioChunk>, language: String = "auto"): TranscriptionResult {
+        if (chunks.isEmpty()) throw IllegalArgumentException("Transkripsiyon için ses parçası bulunamadı.")
+        val allCues = mutableListOf<SubtitleCue>()
+        var lastProvider = Provider.GROQ
+        var lastModel = ""
+        var lang = language
+        for (chunk in chunks) {
+            val r = transcribeSingleChunk(chunk, language)
+            allCues += r.cues
+            lastProvider = r.provider
+            lastModel = r.model
+            lang = r.detectedLanguage
+        }
+        return TranscriptionResult(SubtitleParser.filterHallucinations(allCues), lastProvider, lastModel, lang)
     }
 
-    /** Translates a list of subtitle cues while preserving exact cue IDs and timestamps. */
+    /** Translates subtitle cues in batches preserving exact cue indices & timestamps. */
     fun translateSubtitles(
         cues: List<SubtitleCue>,
         targetLanguage: LanguageOption
@@ -395,34 +534,42 @@ class AIOrchestrator(
         if (cues.isEmpty() || targetLanguage == LanguageOption.NONE) {
             throw IllegalArgumentException("Çevrilecek altyazı veya hedef dil geçersiz.")
         }
-        val payloadArr = JSONArray()
-        cues.forEachIndexed { idx, c ->
-            payloadArr.put(JSONObject().put("i", idx).put("t", c.text))
-        }
-        val prompt = """
-            Aşağıdaki video altyazı satırlarını doğal, akıcı ve kısa şekilde ${targetLanguage.labelTr} (${targetLanguage.code}) diline çevir.
-            Satır sırasını ve "i" indekslerini kesinlikle koru. YALNIZCA JSON dizisi döndür:
-            [{"i": 0, "tr": "Çeviri metni"}]
+        val translatedMap = mutableMapOf<Int, String>()
+        var lastRes: AIResult? = null
+        // Batch in chunks of 45 cues so even long 60-minute videos translate completely without token truncation!
+        val batchSize = 45
+        var offset = 0
+        while (offset < cues.size) {
+            val end = minOf(offset + batchSize, cues.size)
+            val payloadArr = JSONArray()
+            for (idx in offset until end) {
+                payloadArr.put(JSONObject().put("i", idx).put("t", cues[idx].text))
+            }
+            val prompt = """
+                Aşağıdaki video altyazı satırlarını doğal, akıcı, kısa ve doğru noktalama ile ${targetLanguage.labelTr} (${targetLanguage.code}) diline çevir.
+                Satır sırasını ve "i" indekslerini kesinlikle koru. YALNIZCA geçerli JSON dizisi döndür:
+                [{"i": 0, "tr": "Çeviri metni"}]
 
-            Girdi:
-            $payloadArr
-        """.trimIndent()
-
-        val result = complete(Task.TRANSLATION, prompt)
-        val jsonStr = SubtitleParser.extractJsonArray(result.text)
-            ?: throw IllegalStateException("AI çeviri yanıtı JSON biçiminde değildi.")
-        val arr = JSONArray(jsonStr)
-        val map = mutableMapOf<Int, String>()
-        for (k in 0 until arr.length()) {
-            val o = arr.optJSONObject(k) ?: continue
-            val idx = o.optInt("i", -1)
-            val tr = o.optString("tr", o.optString("text", "")).trim()
-            if (idx >= 0 && tr.isNotEmpty()) map[idx] = tr
+                Girdi:
+                $payloadArr
+            """.trimIndent()
+            val result = complete(Task.TRANSLATION, prompt)
+            lastRes = result
+            val jsonStr = SubtitleParser.extractJsonArray(result.text)
+                ?: throw IllegalStateException("AI çeviri yanıtı JSON biçiminde değildi.")
+            val arr = JSONArray(jsonStr)
+            for (k in 0 until arr.length()) {
+                val o = arr.optJSONObject(k) ?: continue
+                val idx = o.optInt("i", -1)
+                val tr = o.optString("tr", o.optString("text", "")).trim()
+                if (idx >= 0 && tr.isNotEmpty()) translatedMap[idx] = tr
+            }
+            offset = end
         }
         val updated = cues.mapIndexed { idx, c ->
-            c.copy(translatedText = map[idx] ?: c.translatedText)
+            c.copy(translatedText = translatedMap[idx] ?: c.translatedText)
         }
-        return updated to result
+        return updated to lastRes!!
     }
 
     private fun callWhisper(
@@ -431,18 +578,20 @@ class AIOrchestrator(
         key: String,
         model: String,
         audioFile: File,
-        language: String
+        language: String,
+        mimeType: String
     ): String {
-        val body = MultipartBody.Builder().setType(MultipartBody.FORM)
+        val builder = MultipartBody.Builder().setType(MultipartBody.FORM)
             .addFormDataPart("model", model)
-            .addFormDataPart("language", language)
             .addFormDataPart("response_format", "verbose_json")
             .addFormDataPart("timestamp_granularities[]", "word")
             .addFormDataPart("timestamp_granularities[]", "segment")
             .addFormDataPart("temperature", "0")
-            .addFormDataPart("file", audioFile.name, audioFile.asRequestBody("audio/mp4".toMediaType()))
-            .build()
-        return post(provider, "$base/audio/transcriptions", key, body)
+            .addFormDataPart("file", audioFile.name, audioFile.asRequestBody(mimeType.toMediaType()))
+        if (language.isNotBlank() && language != "auto") {
+            builder.addFormDataPart("language", language)
+        }
+        return post(provider, "$base/audio/transcriptions", key, builder.build())
     }
 
     private fun callGemini(
@@ -450,14 +599,14 @@ class AIOrchestrator(
         key: String,
         model: String,
         prompt: String,
-        imageJpegBase64: String?,
+        imagesJpegBase64: List<String>,
         inlineAudio: Pair<String, String>?
     ): String {
         val parts = JSONArray().put(JSONObject().put("text", prompt))
-        if (imageJpegBase64 != null) {
+        for (img in imagesJpegBase64) {
             parts.put(JSONObject().put("inline_data", JSONObject()
                 .put("mime_type", "image/jpeg")
-                .put("data", imageJpegBase64)))
+                .put("data", img)))
         }
         if (inlineAudio != null) {
             parts.put(JSONObject().put("inline_data", JSONObject()
@@ -477,7 +626,9 @@ class AIOrchestrator(
 
         http.newCall(req).execute().use { resp ->
             val raw = resp.body?.string().orEmpty()
-            if (!resp.isSuccessful) throw ApiException(Provider.GEMINI, resp.code, raw.take(300))
+            if (!resp.isSuccessful) {
+                throw ApiException(Provider.GEMINI, resp.code, ModelCatalogParser.extractReadableError(raw, resp.code))
+            }
             val candidates = JSONObject(raw).optJSONArray("candidates")
                 ?: throw ApiException(Provider.GEMINI, 502, "Boş Gemini yanıtı")
             val contentParts = candidates.getJSONObject(0)
@@ -497,16 +648,16 @@ class AIOrchestrator(
         key: String,
         model: String,
         prompt: String,
-        imageJpegBase64: String?
+        imagesJpegBase64: List<String>
     ): String {
         val contentArr = JSONArray()
-        if (imageJpegBase64 != null) {
+        for (img in imagesJpegBase64) {
             contentArr.put(JSONObject()
                 .put("type", "image")
                 .put("source", JSONObject()
                     .put("type", "base64")
                     .put("media_type", "image/jpeg")
-                    .put("data", imageJpegBase64)))
+                    .put("data", img)))
         }
         contentArr.put(JSONObject().put("type", "text").put("text", prompt))
 
@@ -524,7 +675,9 @@ class AIOrchestrator(
 
         http.newCall(req).execute().use { resp ->
             val raw = resp.body?.string().orEmpty()
-            if (!resp.isSuccessful) throw ApiException(Provider.CLAUDE, resp.code, raw.take(300))
+            if (!resp.isSuccessful) {
+                throw ApiException(Provider.CLAUDE, resp.code, ModelCatalogParser.extractReadableError(raw, resp.code))
+            }
             val blocks = JSONObject(raw).getJSONArray("content")
             val sb = StringBuilder()
             for (i in 0 until blocks.length()) {
@@ -541,19 +694,21 @@ class AIOrchestrator(
         key: String?,
         model: String,
         prompt: String,
-        imageJpegBase64: String?
+        imagesJpegBase64: List<String>
     ): String {
-        val content: Any = if (imageJpegBase64 == null) {
+        val content: Any = if (imagesJpegBase64.isEmpty()) {
             prompt
         } else {
-            JSONArray()
-                .put(JSONObject().put("type", "text").put("text", prompt))
-                .put(JSONObject().put("type", "image_url")
-                    .put("image_url", JSONObject().put("url", "data:image/jpeg;base64,$imageJpegBase64")))
+            val arr = JSONArray().put(JSONObject().put("type", "text").put("text", prompt))
+            for (img in imagesJpegBase64) {
+                arr.put(JSONObject().put("type", "image_url")
+                    .put("image_url", JSONObject().put("url", "data:image/jpeg;base64,$img")))
+            }
+            arr
         }
         val reqJson = JSONObject()
             .put("model", model)
-            .put("temperature", 0.3)
+            .put("temperature", 0.25)
             .put("messages", JSONArray().put(JSONObject().put("role", "user").put("content", content)))
 
         val raw = post(provider, "$base/chat/completions", key, reqJson.toString().toRequestBody(JSON_MEDIA))
@@ -573,36 +728,91 @@ class AIOrchestrator(
         }
         http.newCall(b.build()).execute().use { resp ->
             val raw = resp.body?.string().orEmpty()
-            if (!resp.isSuccessful) throw ApiException(provider, resp.code, raw.take(300))
+            if (!resp.isSuccessful) {
+                throw ApiException(provider, resp.code, ModelCatalogParser.extractReadableError(raw, resp.code))
+            }
             return raw
         }
+    }
+
+    private fun recordUsage(task: Task, provider: Provider, model: String, success: Boolean, detail: String) {
+        onUsageEvent(
+            AiUsageEvent(
+                taskLabel = task.name,
+                providerName = provider.displayName,
+                model = model,
+                costTier = provider.costTier.labelTr,
+                success = success,
+                detail = detail.take(120)
+            )
+        )
+    }
+
+    private fun mapHttpToStageState(code: Int): StageState = when (code) {
+        402 -> StageState.NO_BALANCE
+        429 -> StageState.RATE_LIMITED
+        else -> StageState.FAILED
     }
 
     companion object {
         private const val TAG = "AIOrchestrator"
         private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
 
-        /**
-         * Builds the standardized Turkish highlight selection prompt used both by direct API calls
-         * and by the Consumer Subscription Bridge (ChatGPT Plus / Google AI Pro / Claude Pro).
-         */
+        /** Generates a tiny valid 0.6s 16kHz 16-bit mono WAV (~19 KB) for real live ASR endpoint probing. */
+        fun generateProbeWavBytes(): ByteArray {
+            val sampleRate = 16000
+            val numSamples = (sampleRate * 0.6).toInt()
+            val dataSize = numSamples * 2
+            val out = ByteArrayOutputStream(44 + dataSize)
+            val hdr = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN).apply {
+                put("RIFF".toByteArray(Charsets.US_ASCII))
+                putInt(36 + dataSize)
+                put("WAVE".toByteArray(Charsets.US_ASCII))
+                put("fmt ".toByteArray(Charsets.US_ASCII))
+                putInt(16)
+                putShort(1) // PCM
+                putShort(1) // mono
+                putInt(sampleRate)
+                putInt(sampleRate * 2)
+                putShort(2)
+                putShort(16)
+                put("data".toByteArray(Charsets.US_ASCII))
+                putInt(dataSize)
+            }
+            out.write(hdr.array())
+            val pcm = ByteBuffer.allocate(dataSize).order(ByteOrder.LITTLE_ENDIAN)
+            for (i in 0 until numSamples) {
+                val s = (sin(2.0 * Math.PI * 300.0 * i / sampleRate) * 1200.0).toInt().toShort()
+                pcm.putShort(s)
+            }
+            out.write(pcm.array())
+            return out.toByteArray()
+        }
+
         fun buildHighlightPrompt(
             transcript: String,
             durationMs: Long,
             minSec: Int,
             maxSec: Int,
-            requestedCount: Int
+            requestedCount: Int,
+            excludedRanges: List<Pair<Long, Long>> = emptyList()
         ): String {
             val durSec = durationMs / 1000.0
+            val excludeNote = if (excludedRanges.isEmpty()) "" else {
+                val formatted = excludedRanges.joinToString(", ") {
+                    "${"%.1f".format(it.first / 1000.0)}s-${"%.1f".format(it.second / 1000.0)}s"
+                }
+                "\n- ÖNEMLİ: Daha önce seçilen şu zaman aralıklarını KESİNLİKLE tekrar seçme: [$formatted]"
+            }
             return """
-                Sen uzman bir kısa video (Reels/Shorts/TikTok) editörüsün.
-                Toplam süresi ${"%.1f".format(durSec)} saniye olan videonun zaman damgalı transkriptini incele ve birbirinden bağımsız, çakışmayan, anlam bütünlüğü olan en iyi $requestedCount klibi seç.
+                Sen profesyonel bir kısa video (Shorts/Reels/TikTok) yönetmeni ve kurgu editörüsün.
+                Toplam süresi ${"%.1f".format(durSec)} saniye olan videonun zaman damgalı transkriptini analiz et ve birbirinden bağımsız, çakışmayan, anlam bütünlüğü tam en iyi $requestedCount klibi seç.
                 Kurallar:
-                - Her klip $minSec ile $maxSec saniye arasında olmalı (video kısaysa en makul aralık).
-                - Cümle ortasından başlama veya cümle ortasında kesme.
-                - Güçlü giriş (hook), bilgi yoğunluğu, duygusal vurgu veya net sonuç içeren bölümleri seç.
+                - Her klip $minSec ile $maxSec saniye arasında olmalı; TÜM klipleri aynı süreye (ör. 60 sn) sabitleme, her klip kendi hikayesinin doğal akışına göre farklı uzunlukta olabilir.
+                - Güçlü ilk 2-3 sn kancası (hook), mizah, merak, şaşkınlık, duygu, tartışma veya yoğun bilgi içeren bölümleri seç.
+                - Başlangıç ve bitiş cümle ortasında olmasın; doğal giriş ve tatmin edici kapanış olsun.$excludeNote
                 - YALNIZCA geçerli JSON dizisi döndür, ek açıklama yazma:
-                [{"title":"Kısa Türkçe başlık","startSec":12.5,"endSec":42.0,"score":92,"reason":"Neden seçildiğinin 1 cümle Türkçe özeti"}]
+                [{"title":"Kısa Türkçe başlık","startSec":12.5,"endSec":38.2,"score":92,"hookType":"Merak/Bilgi/Mizah/Tartışma","reason":"Neden seçildiğinin 1 cümle Türkçe özeti"}]
 
                 Transkript:
                 $transcript
@@ -635,10 +845,11 @@ class AIOrchestrator(
                 if (endMs - startMs > maxMs) endMs = (startMs + maxMs).coerceAtMost(durationMs)
                 if (endMs - startMs < 2000L) continue
 
-                val title = o.optString("title", "Öne Çıkan An ${i + 1}").trim().ifEmpty { "Öne Çıkan An ${i + 1}" }
+                val title = o.optString("title", "Öne Çıkan Bölüm ${i + 1}").trim().ifEmpty { "Öne Çıkan Bölüm ${i + 1}" }
                 val score = o.optDouble("score", 82.0).toFloat().coerceIn(0f, 100f)
-                val reason = o.optString("reason", "Yüksek etkileşimli bölüm").trim()
-                out += AiHighlightProposal(title, startMs, endMs, score, reason)
+                val hookType = o.optString("hookType", "").trim()
+                val reason = o.optString("reason", "Yüksek etkileşimli anlamlı bölüm").trim()
+                out += AiHighlightProposal(title, startMs, endMs, score, reason, hookType)
             }
             return out
         }

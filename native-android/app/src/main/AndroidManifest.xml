@@ -13,15 +13,36 @@
     <uses-permission android:name="android.permission.WAKE_LOCK" />
 
     <queries>
-        <!-- Video editing apps for direct handoff & real install detection -->
+        <!-- External video editing apps (explicit package visibility for Android 11-16) -->
         <package android:name="com.lemon.lvoverseas" />
         <package android:name="com.lemon.lv" />
         <package android:name="com.alightcreative.motion" />
+        <package android:name="com.canva.editor" />
+        <package android:name="com.adobe.spark.post" />
+        <!-- Social publishing platforms -->
+        <package android:name="com.google.android.youtube" />
+        <package android:name="com.zhiliaoapp.musically" />
+        <package android:name="com.ss.android.ugc.trill" />
+        <package android:name="com.instagram.android" />
+        <package android:name="com.facebook.katana" />
+        <package android:name="com.twitter.android" />
         <!-- Consumer AI subscription apps for safe account bridge detection -->
         <package android:name="com.google.android.apps.bard" />
         <package android:name="com.openai.chatgpt" />
         <package android:name="com.anthropic.claude" />
-        <!-- Chrome Custom Tabs for OAuth PKCE & web sign-in -->
+        <!-- Intent visibility so PackageManager.queryIntentActivities accurately resolves Alight Motion / CapCut / Social receivers -->
+        <intent>
+            <action android:name="android.intent.action.SEND" />
+            <data android:mimeType="video/*" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.EDIT" />
+            <data android:mimeType="video/*" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:mimeType="video/*" />
+        </intent>
         <intent>
             <action android:name="android.support.customtabs.action.CustomTabsService" />
         </intent>
@@ -50,7 +71,7 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-            <!-- OpenRouter OAuth 2.0 PKCE callback -->
+            <!-- OpenRouter & YouTube OAuth 2.0 PKCE callback -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
