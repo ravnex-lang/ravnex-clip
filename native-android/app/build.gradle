@@ -1,37 +1,116 @@
 plugins {
     id 'com.android.application'
     id 'org.jetbrains.kotlin.android'
+    id 'org.jetbrains.kotlin.plugin.compose'
 }
+
+def ksPath = System.getenv('RAVNEX_KEYSTORE_PATH')
+def hasReleaseKey = ksPath != null && new File(ksPath).exists()
+
 android {
     namespace 'com.ravnex.clip'
     compileSdk 36
+
     defaultConfig {
         applicationId 'com.ravnex.clip'
-        minSdk 24
-        targetSdk 34
-        versionCode 5
-        versionName '0.4.0-dev'
+        minSdk 26
+        targetSdk 35
+        versionCode 10
+        versionName '1.0.0'
+        testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
+        ndk {
+            abiFilters 'arm64-v8a', 'armeabi-v7a', 'x86_64'
+        }
     }
+
+    signingConfigs {
+        if (hasReleaseKey) {
+            release {
+                storeFile file(ksPath)
+                storePassword System.getenv('RAVNEX_KEYSTORE_PASSWORD')
+                keyAlias System.getenv('RAVNEX_KEY_ALIAS')
+                keyPassword System.getenv('RAVNEX_KEY_PASSWORD')
+            }
+        }
+    }
+
+    buildTypes {
+        debug {
+            minifyEnabled false
+        }
+        release {
+            minifyEnabled false
+            // Always sign release APK so it is directly installable on POCO X8 Pro / Android devices.
+            signingConfig hasReleaseKey ? signingConfigs.release : signingConfigs.debug
+        }
+    }
+
+    buildFeatures {
+        compose true
+        buildConfig true
+    }
+
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17
         targetCompatibility JavaVersion.VERSION_17
     }
-    kotlinOptions { jvmTarget = '17' }
+
+    kotlinOptions {
+        jvmTarget = '17'
+    }
+
+    packaging {
+        resources {
+            excludes += [
+                'META-INF/AL2.0',
+                'META-INF/LGPL2.1',
+                'META-INF/*.kotlin_module'
+            ]
+        }
+    }
+
+    testOptions {
+        unitTests.returnDefaultValues = true
+    }
 }
 
 dependencies {
-    implementation 'androidx.media3:media3-transformer:1.11.1'
-    implementation 'androidx.media3:media3-effect:1.11.1'
+    def composeBom = platform('androidx.compose:compose-bom:2025.06.00')
+    implementation composeBom
+    androidTestImplementation composeBom
+
+    implementation 'androidx.compose.ui:ui'
+    implementation 'androidx.compose.ui:ui-graphics'
+    implementation 'androidx.compose.foundation:foundation'
+    implementation 'androidx.compose.material3:material3'
+    implementation 'androidx.compose.material:material-icons-core'
+    implementation 'androidx.activity:activity-compose:1.10.1'
+    implementation 'androidx.lifecycle:lifecycle-runtime-compose:2.9.1'
+    implementation 'androidx.lifecycle:lifecycle-viewmodel-compose:2.9.1'
+    implementation 'androidx.core:core-ktx:1.16.0'
+    implementation 'androidx.browser:browser:1.8.0'
+
+    // Media3 ExoPlayer for smooth in-app source and clip preview
+    implementation 'androidx.media3:media3-exoplayer:1.11.1'
+    implementation 'androidx.media3:media3-ui:1.11.1'
     implementation 'androidx.media3:media3-common:1.11.1'
-    implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1'
+
+    // Coroutines, networking & secure local key storage
+    implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2'
+    implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-play-services:1.10.2'
     implementation 'com.squareup.okhttp3:okhttp:4.12.0'
-    implementation 'androidx.security:security-crypto:1.1.0-alpha06'
-    implementation 'com.google.android.material:material:1.12.0'
-    implementation 'androidx.fragment:fragment-ktx:1.8.5'
-    implementation 'androidx.lifecycle:lifecycle-runtime-ktx:2.8.7'
-    implementation 'androidx.core:core-ktx:1.13.1'
-    // ML Kit
+    implementation 'androidx.security:security-crypto:1.1.0'
+
+    // On-device, offline, free: ML Kit face detection (bundled), language ID & translation
     implementation 'com.google.mlkit:face-detection:16.1.7'
-    implementation 'com.google.mlkit:object-detection:17.0.2'
-    implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-play-services:1.8.1'
+    implementation 'com.google.mlkit:language-id:17.0.6'
+    implementation 'com.google.mlkit:translate:17.0.3'
+
+    // Unit & instrumented testing
+    testImplementation 'junit:junit:4.13.2'
+    testImplementation 'org.json:json:20240303'
+    testImplementation 'com.squareup.okhttp3:mockwebserver:4.12.0'
+    androidTestImplementation 'androidx.test:runner:1.6.2'
+    androidTestImplementation 'androidx.test:rules:1.6.1'
+    androidTestImplementation 'androidx.test.ext:junit:1.2.1'
 }

@@ -1,17 +1,19 @@
-name: RAVNEX CLIP Android Offline MP4 Test
+name: RAVNEX CLIP Android E2E MP4 & Emulator Verification
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [develop, main]
     paths:
       - 'native-android/**'
       - '.github/workflows/android-local-video.yml'
+      - '.github/scripts/offline_mp4_test.sh'
+      - 'verification/fixtures/**'
 permissions:
   contents: read
 jobs:
   mp4:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -20,43 +22,50 @@ jobs:
           java-version: '17'
       - uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: '8.11.1'
+          gradle-version: '8.13'
       - name: KVM permission
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
-      - name: Make a real H264 AAC MP4 source
+      - name: Generate 40s 1280x720 30fps moving-face H264/AAC test fixture
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq ffmpeg
-          ffmpeg -hide_banner -loglevel error -y -f lavfi -i testsrc2=size=320x180:rate=24 -f lavfi -i sine=frequency=440:sample_rate=48000 -t 5 -c:v libx264 -preset ultrafast -pix_fmt yuv420p -c:a aac /tmp/ravnex-fixture.mp4
-          ffprobe -v error -show_entries format=duration -of default=nw=1 /tmp/ravnex-fixture.mp4
-      - name: Install Android API 36 for Media3
+          sudo apt-get install -y -qq ffmpeg python3-pil
+          ffmpeg -hide_banner -loglevel error -y \
+            -f lavfi -i "color=c=0x161B26:s=1280x720:r=30:d=40" \
+            -loop 1 -i verification/fixtures/test_face.jpg \
+            -f lavfi -i "aevalsrc='(between(t,1,12.5)+between(t,14.5,25.5)+between(t,27.5,39))*0.35*sin(2*PI*320*t)*(0.5+0.5*sin(2*PI*3*t))':s=48000:d=40" \
+            -filter_complex "[0:v]drawbox=x=0:y=0:w=420:h=720:color=0x1A3A6B@0.75:t=fill,drawbox=x=860:y=0:w=420:h=720:color=0x6B2B1A@0.75:t=fill[bg];[1:v]scale=320:426[face];[bg][face]overlay=x='if(lt(t,13),60,if(lt(t,26),900,60+(t-26)*55))':y=140:shortest=1[v]" \
+            -map "[v]" -map 2:a -t 40 \
+            -c:v libx264 -preset fast -pix_fmt yuv420p -g 30 -r 30 \
+            -c:a aac -b:a 128k -ar 48000 -ac 2 \
+            /tmp/ravnex-fixture.mp4
+          ffprobe -v error -show_entries stream=codec_type,codec_name,width,height,avg_frame_rate:format=duration -of default=nw=1 /tmp/ravnex-fixture.mp4
+      - name: Install Android API 36
         run: |
-          SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager | head -1)"
-          "$SDKMANAGER" --install "platforms;android-36" "build-tools;36.0.0"
-      - name: Build actual offline-capable Android app
+          SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -path '*/bin/sdkmanager' | sort -V | tail -n 1)"
+          yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+          "$SDKMANAGER" "platforms;android-36" "build-tools;36.0.0"
+      - name: Build Debug & AndroidTest APKs
         working-directory: native-android
-        run: gradle :app:assembleDebug --no-daemon --stacktrace
-      - name: Emulator MP4 input to vertical output, with sound
+        run: gradle :app:assembleDebug :app:assembleDebugAndroidTest --no-daemon --stacktrace
+      - name: Run Real Emulator Multi-Clip, 24/30/45/60 FPS, Smart Crop & Subtitle E2E Suite
         uses: reactivecircus/android-emulator-runner@v2
         with:
-          api-level: 29
+          api-level: 30
           arch: x86_64
           target: google_apis
-          ram-size: 3072M
+          ram-size: 4096M
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
           script: bash .github/scripts/offline_mp4_test.sh
-      - name: Upload real encoded MP4 and screenshot
+      - name: Upload Real Exported MP4s, Frame PNGs, Screenshots & Logs
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: RAVNEX-CLIP-Android-Offline-Test-Video
+          name: RAVNEX-CLIP-Android-E2E-Evidence
           path: |
-            /tmp/ravnex-android-output.mp4
-            /tmp/ravnex-local-emulator.png
-            /tmp/ravnex-local-logcat.txt
+            /tmp/ravnex-evidence/
           if-no-files-found: warn
-          retention-days: 14
+          retention-days: 30

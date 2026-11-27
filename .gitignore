@@ -52,3 +52,9 @@ CLAUDE.local.md
 
 # Rust build output
 osrender/target/
+
+# Android local build & Gradle caches
+native-android/.gradle/
+native-android/local.properties
+native-android/**/build/
+

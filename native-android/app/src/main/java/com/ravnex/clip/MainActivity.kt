@@ -1,0 +1,269 @@
+package com.ravnex.clip
+
+import android.Manifest
+import android.content.Intent
+import android.content.pm.ApplicationInfo
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.os.Environment
+import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AccountCircle
+import androidx.compose.material.icons.rounded.List
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material3.Icon
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.lifecycleScope
+import com.ravnex.clip.ai.ApiKeyStore
+import com.ravnex.clip.ai.OAuthPkceManager
+import com.ravnex.clip.model.CropMode
+import com.ravnex.clip.model.FpsOption
+import com.ravnex.clip.model.ResolutionPreset
+import com.ravnex.clip.model.SubtitleCue
+import com.ravnex.clip.model.SubtitlePosition
+import com.ravnex.clip.model.SubtitlePreset
+import com.ravnex.clip.pipeline.ClipPipelineController
+import com.ravnex.clip.ui.AccountsScreen
+import com.ravnex.clip.ui.ClipsScreen
+import com.ravnex.clip.ui.RavnexColors
+import com.ravnex.clip.ui.RavnexTheme
+import com.ravnex.clip.ui.SettingsScreen
+import com.ravnex.clip.ui.StudioScreen
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+
+class MainActivity : ComponentActivity() {
+
+    private var activeTab by mutableIntStateOf(0)
+    private var oauthRefreshTick by mutableIntStateOf(0)
+
+    private val pickVideoLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            runCatching {
+                contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            ClipPipelineController.loadSourceVideo(this, uri)
+        }
+    }
+
+    private val permissionLauncher = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        // Permissions are best-effort; OpenDocument SAF still works on all Android versions.
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        requestInitialPermissions()
+        handleIncomingIntent(intent)
+
+        setContent {
+            RavnexTheme {
+                val state by ClipPipelineController.state.collectAsState()
+
+                LaunchedEffect(state.toastMessage) {
+                    state.toastMessage?.let { msg ->
+                        Toast.makeText(this@MainActivity, msg, Toast.LENGTH_LONG).show()
+                        ClipPipelineController.consumeToast()
+                    }
+                }
+
+                Scaffold(
+                    containerColor = RavnexColors.Background,
+                    bottomBar = {
+                        NavigationBar(containerColor = RavnexColors.Surface) {
+                            val tabs = listOf(
+                                Triple("Stüdyo", Icons.Rounded.PlayArrow, 0),
+                                Triple("Klipler (${state.clips.size})", Icons.Rounded.List, 1),
+                                Triple("Hesaplar", Icons.Rounded.AccountCircle, 2),
+                                Triple("Ayarlar", Icons.Rounded.Settings, 3)
+                            )
+                            tabs.forEach { (label, icon, idx) ->
+                                NavigationBarItem(
+                                    selected = activeTab == idx,
+                                    onClick = { activeTab = idx },
+                                    icon = { Icon(icon, contentDescription = label) },
+                                    label = { Text(label, fontSize = 11.sp) },
+                                    colors = NavigationBarItemDefaults.colors(
+                                        selectedIconColor = Color.White,
+                                        selectedTextColor = RavnexColors.Accent,
+                                        indicatorColor = RavnexColors.Accent,
+                                        unselectedIconColor = RavnexColors.TextSecondary,
+                                        unselectedTextColor = RavnexColors.TextSecondary
+                                    )
+                                )
+                            }
+                        }
+                    }
+                ) { padding ->
+                    Box(modifier = Modifier.fillMaxSize().padding(padding)) {
+                        when (activeTab) {
+                            0 -> StudioScreen(
+                                state = state,
+                                onPickVideo = { pickVideoLauncher.launch(arrayOf("video/*")) },
+                                onOpenAccounts = { activeTab = 2 },
+                                onNavigateToClips = { activeTab = 1 }
+                            )
+                            1 -> ClipsScreen(
+                                state = state,
+                                onGoToStudio = { activeTab = 0 }
+                            )
+                            2 -> AccountsScreen(
+                                state = state,
+                                oauthRefreshTick = oauthRefreshTick,
+                                onNavigateToClips = { activeTab = 1 }
+                            )
+                            3 -> SettingsScreen()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIncomingIntent(intent)
+    }
+
+    private fun requestInitialPermissions() {
+        val perms = mutableListOf<String>()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            perms += Manifest.permission.READ_MEDIA_VIDEO
+            perms += Manifest.permission.POST_NOTIFICATIONS
+        } else {
+            perms += Manifest.permission.READ_EXTERNAL_STORAGE
+        }
+        runCatching { permissionLauncher.launch(perms.toTypedArray()) }
+    }
+
+    private fun handleIncomingIntent(intent: Intent?) {
+        if (intent == null) return
+
+        // 1. OpenRouter OAuth 2.0 PKCE callback: ravnexclip://oauth/openrouter?code=...
+        val data: Uri? = intent.data
+        if (intent.action == Intent.ACTION_VIEW && data?.scheme == "ravnexclip" && data.host == "oauth") {
+            val code = data.getQueryParameter("code")
+            if (!code.isNullOrBlank()) {
+                activeTab = 2
+                lifecycleScope.launch {
+                    val result = withContext(Dispatchers.IO) {
+                        runCatching { OAuthPkceManager(ApiKeyStore(applicationContext)).exchangeOpenRouterCode(code) }
+                    }
+                    result.onSuccess {
+                        oauthRefreshTick++
+                        ClipPipelineController.postToast("OpenRouter hesabınız OAuth PKCE ile bağlandı ✓")
+                    }.onFailure { e ->
+                        ClipPipelineController.postToast("OpenRouter girişi başarısız: ${e.message}")
+                    }
+                }
+            }
+            return
+        }
+
+        // 2. Direct video share from Android Gallery into RAVNEX Clip
+        if (intent.action == Intent.ACTION_SEND && intent.type?.startsWith("video/") == true) {
+            val sharedUri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+            } else {
+                @Suppress("DEPRECATION")
+                intent.getParcelableExtra(Intent.EXTRA_STREAM)
+            }
+            if (sharedUri != null) {
+                activeTab = 0
+                ClipPipelineController.loadSourceVideo(this, sharedUri)
+            }
+            return
+        }
+
+        // 3. Automated debug-only E2E verification hook (runs real multi-clip + FPS + dynamic crop + Turkish subtitles on emulator)
+        val isDebuggable = (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
+        if (isDebuggable && (intent.getBooleanExtra("ravnex_local_smoke", false) || intent.getBooleanExtra("ravnex_e2e_test", false))) {
+            runAutomatedEmulatorE2e(intent)
+        }
+    }
+
+    private fun runAutomatedEmulatorE2e(intent: Intent) {
+        val fixtureName = intent.getStringExtra("fixture_name") ?: "ravnex-fixture.mp4"
+        val fixture = File(getExternalFilesDir(Environment.DIRECTORY_MOVIES), fixtureName)
+        if (!fixture.isFile) return
+
+        val targetFps = FpsOption.fromInt(intent.getIntExtra("target_fps", 30))
+        val clipCount = intent.getIntExtra("clip_count", 3).coerceIn(1, 6)
+        val minSec = intent.getIntExtra("min_sec", 10).coerceIn(3, 60)
+        val maxSec = intent.getIntExtra("max_sec", 20).coerceIn(minSec, 120)
+        val withTurkishSubtitles = intent.getBooleanExtra("with_subtitles", true)
+
+        ClipPipelineController.updateConfig {
+            it.copy(
+                resolution = ResolutionPreset.FHD_1080P,
+                fps = targetFps,
+                clipCount = clipCount,
+                minDurationSec = minSec,
+                maxDurationSec = maxSec,
+                cropMode = CropMode.SMART_AUTO,
+                subtitleStyle = it.subtitleStyle
+                    .withPreset(SubtitlePreset.MODERN_BOLD)
+                    .copy(enabled = withTurkishSubtitles, position = SubtitlePosition.BOTTOM)
+            )
+        }
+
+        lifecycleScope.launch {
+            ClipPipelineController.loadSourceVideo(this@MainActivity, Uri.fromFile(fixture))
+            // Wait until source inspection completes
+            for (i in 0 until 80) {
+                val st = ClipPipelineController.state.value
+                if (!st.isBusy && st.source != null) break
+                delay(200)
+            }
+            val src = ClipPipelineController.state.value.source ?: return@launch
+            val testSubtitles = if (withTurkishSubtitles) {
+                buildList {
+                    var t = 0L
+                    val phrases = listOf(
+                        "RAVNEX Clip ile gerçek 1080p dikey video üretimi başlıyor",
+                        "Her Türkçe altyazı satırı kendi genişliğine göre bağımsız ortalanır",
+                        "Dinamik akıllı kadraj konuşmacıyı sahne boyunca takip eder",
+                        "Şimdi üçüncü ve en etkileyici sahneye yumuşak geçiş yapıyoruz"
+                    )
+                    var idx = 0
+                    while (t < src.durationMs) {
+                        val end = (t + 3500L).coerceAtMost(src.durationMs)
+                        add(SubtitleCue(startMs = t, endMs = end, text = phrases[idx % phrases.size]))
+                        t = end
+                        idx++
+                    }
+                }
+            } else emptyList()
+
+            ClipPipelineController.generateClips(
+                context = this@MainActivity,
+                overrideSubtitles = testSubtitles
+            ) {
+                activeTab = 1
+            }
+        }
+    }
+}

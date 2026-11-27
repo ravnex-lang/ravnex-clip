@@ -3,86 +3,160 @@ package com.ravnex.clip.service
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
+import com.ravnex.clip.MainActivity
 import com.ravnex.clip.R
-import com.ravnex.clip.video.VideoProcessor
-import java.io.File
-import java.util.concurrent.Executors
 
 /**
- * Foreground service so long clip exports survive the app going to background.
- * Input: source path + parallel arrays of start/end ms. Results are broadcast with ACTION_DONE.
+ * Keeps multi-clip GPU video transcoding alive in the background on POCO / HyperOS / Android 14-16
+ * with a live progress notification and a bounded partial WakeLock.
  */
 class ClipProcessingService : Service() {
-    companion object {
-        const val CHANNEL = "clip_processing"
-        const val ACTION_DONE = "com.ravnex.clip.CLIPS_DONE"
-        const val EXTRA_SOURCE = "source"; const val EXTRA_STARTS = "starts"; const val EXTRA_ENDS = "ends"
-        const val EXTRA_FPS = "fps"; const val EXTRA_OUTPUTS = "outputs"; const val EXTRA_ERRORS = "errors"
-        private const val NOTIF_ID = 4201
 
-        fun start(ctx: Context, source: File, starts: LongArray, ends: LongArray, fps: Int = 30) {
-            val i = Intent(ctx, ClipProcessingService::class.java)
-                .putExtra(EXTRA_SOURCE, source.absolutePath).putExtra(EXTRA_STARTS, starts)
-                .putExtra(EXTRA_ENDS, ends).putExtra(EXTRA_FPS, fps)
-            if (Build.VERSION.SDK_INT >= 26) ctx.startForegroundService(i) else ctx.startService(i)
-        }
-    }
-
-    private val executor = Executors.newSingleThreadExecutor()
+    private var wakeLock: PowerManager.WakeLock? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+    override fun onCreate() {
+        super.onCreate()
         createChannel()
-        ServiceCompat.startForeground(this, NOTIF_ID, notification(getString(R.string.notification_processing_text), 0, true),
-            if (Build.VERSION.SDK_INT >= 29) ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC else 0)
-        val src = intent?.getStringExtra(EXTRA_SOURCE)
-        val starts = intent?.getLongArrayExtra(EXTRA_STARTS)
-        val ends = intent?.getLongArrayExtra(EXTRA_ENDS)
-        val fps = intent?.getIntExtra(EXTRA_FPS, 30) ?: 30
-        if (src == null || starts == null || ends == null || starts.size != ends.size) { stopSelf(startId); return START_NOT_STICKY }
+        val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+        wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "RavnexClip::RenderLock").apply {
+            setReferenceCounted(false)
+        }
+    }
 
-        executor.execute {
-            val outDir = File(getExternalFilesDir(null) ?: filesDir, "clips").apply { mkdirs() }
-            val stamp = System.currentTimeMillis()
-            val reqs = starts.indices.map { VideoProcessor.ClipRequest(starts[it], ends[it], File(outDir, "ravnex_${stamp}_${it + 1}.mp4"), fps) }
-            val nm = getSystemService(NotificationManager::class.java)
-            val results = VideoProcessor().processClips(File(src), reqs) { idx, p ->
-                val total = ((idx + p) / reqs.size * 100).toInt()
-                nm.notify(NOTIF_ID, notification(getString(R.string.status_processing, idx + 1, reqs.size), total, true))
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            ACTION_STOP -> {
+                val summary = intent.getStringExtra(EXTRA_TEXT)
+                if (!summary.isNullOrBlank()) {
+                    val nm = getSystemService(NotificationManager::class.java)
+                    nm.notify(NOTIF_DONE_ID, buildNotification(
+                        title = getString(R.string.notification_complete_title),
+                        text = summary,
+                        progress = 100,
+                        ongoing = false
+                    ))
+                }
+                releaseWakeLock()
+                ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+                stopSelf()
             }
-            val ok = results.filter { it.success }
-            sendBroadcast(Intent(ACTION_DONE).setPackage(packageName)
-                .putExtra(EXTRA_OUTPUTS, ok.mapNotNull { it.outputFile?.absolutePath }.toTypedArray())
-                .putExtra(EXTRA_ERRORS, results.filter { !it.success }.map { it.errorMessage ?: "?" }.toTypedArray()))
-            ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_DETACH)
-            nm.notify(NOTIF_ID, notification(
-                if (ok.isNotEmpty()) getString(R.string.notification_complete_text, ok.size) else getString(R.string.status_failed), 100, false))
-            stopSelf(startId)
+            ACTION_UPDATE -> {
+                val text = intent.getStringExtra(EXTRA_TEXT) ?: getString(R.string.notification_processing_text)
+                val progress = intent.getIntExtra(EXTRA_PROGRESS, 0).coerceIn(0, 100)
+                val nm = getSystemService(NotificationManager::class.java)
+                nm.notify(NOTIF_ID, buildNotification(
+                    title = getString(R.string.notification_processing_title),
+                    text = text,
+                    progress = progress,
+                    ongoing = true
+                ))
+            }
+            else -> {
+                val text = intent?.getStringExtra(EXTRA_TEXT) ?: getString(R.string.notification_processing_text)
+                val progress = intent?.getIntExtra(EXTRA_PROGRESS, 0)?.coerceIn(0, 100) ?: 0
+                val notif = buildNotification(
+                    title = getString(R.string.notification_processing_title),
+                    text = text,
+                    progress = progress,
+                    ongoing = true
+                )
+                val fgsType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+                } else 0
+                ServiceCompat.startForeground(this, NOTIF_ID, notif, fgsType)
+                // Acquire max 30-minute safety WakeLock so CPU/GPU isn't throttled if screen locks.
+                runCatching { wakeLock?.acquire(30 * 60_000L) }
+            }
         }
         return START_NOT_STICKY
     }
 
-    private fun createChannel() {
-        if (Build.VERSION.SDK_INT >= 26) getSystemService(NotificationManager::class.java)
-            .createNotificationChannel(NotificationChannel(CHANNEL, getString(R.string.notification_channel_name), NotificationManager.IMPORTANCE_LOW))
+    private fun buildNotification(title: String, text: String, progress: Int, ongoing: Boolean): Notification {
+        val openIntent = PendingIntent.getActivity(
+            this,
+            0,
+            Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        return NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.ic_media_play)
+            .setContentTitle(title)
+            .setContentText(text)
+            .setContentIntent(openIntent)
+            .setOngoing(ongoing)
+            .setOnlyAlertOnce(true)
+            .setAutoCancel(!ongoing)
+            .apply { if (ongoing) setProgress(100, progress, progress == 0) }
+            .build()
     }
 
-    private fun notification(text: String, progress: Int, ongoing: Boolean): Notification =
-        NotificationCompat.Builder(this, CHANNEL)
-            .setSmallIcon(android.R.drawable.stat_sys_download)
-            .setContentTitle(getString(if (ongoing) R.string.notification_processing_title else R.string.notification_complete_title))
-            .setContentText(text).setOngoing(ongoing).setOnlyAlertOnce(true)
-            .apply { if (ongoing) setProgress(100, progress, false) }
-            .build()
+    private fun createChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val channel = NotificationChannel(
+                CHANNEL_ID,
+                getString(R.string.notification_channel_name),
+                NotificationManager.IMPORTANCE_LOW
+            )
+            getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
+        }
+    }
 
-    override fun onDestroy() { executor.shutdownNow(); super.onDestroy() }
+    private fun releaseWakeLock() {
+        runCatching {
+            if (wakeLock?.isHeld == true) wakeLock?.release()
+        }
+    }
+
+    override fun onDestroy() {
+        releaseWakeLock()
+        super.onDestroy()
+    }
+
+    companion object {
+        private const val CHANNEL_ID = "ravnex_clip_processing"
+        private const val NOTIF_ID = 4201
+        private const val NOTIF_DONE_ID = 4202
+        private const val ACTION_START = "com.ravnex.clip.FGS_START"
+        private const val ACTION_UPDATE = "com.ravnex.clip.FGS_UPDATE"
+        private const val ACTION_STOP = "com.ravnex.clip.FGS_STOP"
+        private const val EXTRA_TEXT = "text"
+        private const val EXTRA_PROGRESS = "progress"
+
+        fun start(context: Context, text: String) {
+            val intent = Intent(context, ClipProcessingService::class.java)
+                .setAction(ACTION_START)
+                .putExtra(EXTRA_TEXT, text)
+            runCatching {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) context.startForegroundService(intent)
+                else context.startService(intent)
+            }
+        }
+
+        fun update(context: Context, text: String, progress: Int) {
+            val intent = Intent(context, ClipProcessingService::class.java)
+                .setAction(ACTION_UPDATE)
+                .putExtra(EXTRA_TEXT, text)
+                .putExtra(EXTRA_PROGRESS, progress)
+            runCatching { context.startService(intent) }
+        }
+
+        fun stop(context: Context, completionSummary: String? = null) {
+            val intent = Intent(context, ClipProcessingService::class.java)
+                .setAction(ACTION_STOP)
+                .putExtra(EXTRA_TEXT, completionSummary)
+            runCatching { context.startService(intent) }
+        }
+    }
 }
