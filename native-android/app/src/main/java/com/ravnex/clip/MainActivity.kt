@@ -15,8 +15,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.List
 import androidx.compose.material.icons.rounded.AccountCircle
-import androidx.compose.material.icons.rounded.List
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.Icon
@@ -70,12 +70,11 @@ class MainActivity : ComponentActivity() {
     }
 
     private val permissionLauncher = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
-        // Permissions are best-effort; OpenDocument SAF still works on all Android versions.
+        // Notification / media permissions are best-effort; OpenDocument SAF & MediaStore work without upfront prompts.
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        requestInitialPermissions()
         handleIncomingIntent(intent)
 
         setContent {
@@ -95,7 +94,7 @@ class MainActivity : ComponentActivity() {
                         NavigationBar(containerColor = RavnexColors.Surface) {
                             val tabs = listOf(
                                 Triple("Stüdyo", Icons.Rounded.PlayArrow, 0),
-                                Triple("Klipler (${state.clips.size})", Icons.Rounded.List, 1),
+                                Triple("Klipler (${state.clips.size})", Icons.AutoMirrored.Rounded.List, 1),
                                 Triple("Hesaplar", Icons.Rounded.AccountCircle, 2),
                                 Triple("Ayarlar", Icons.Rounded.Settings, 3)
                             )
@@ -121,7 +120,10 @@ class MainActivity : ComponentActivity() {
                         when (activeTab) {
                             0 -> StudioScreen(
                                 state = state,
-                                onPickVideo = { pickVideoLauncher.launch(arrayOf("video/*")) },
+                                onPickVideo = {
+                                    requestNotificationPermissionIfNeeded()
+                                    pickVideoLauncher.launch(arrayOf("video/*"))
+                                },
                                 onOpenAccounts = { activeTab = 2 },
                                 onNavigateToClips = { activeTab = 1 }
                             )
@@ -148,15 +150,10 @@ class MainActivity : ComponentActivity() {
         handleIncomingIntent(intent)
     }
 
-    private fun requestInitialPermissions() {
-        val perms = mutableListOf<String>()
+    private fun requestNotificationPermissionIfNeeded() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            perms += Manifest.permission.READ_MEDIA_VIDEO
-            perms += Manifest.permission.POST_NOTIFICATIONS
-        } else {
-            perms += Manifest.permission.READ_EXTERNAL_STORAGE
+            runCatching { permissionLauncher.launch(arrayOf(Manifest.permission.POST_NOTIFICATIONS)) }
         }
-        runCatching { permissionLauncher.launch(perms.toTypedArray()) }
     }
 
     private fun handleIncomingIntent(intent: Intent?) {
@@ -207,8 +204,11 @@ class MainActivity : ComponentActivity() {
 
     private fun runAutomatedEmulatorE2e(intent: Intent) {
         val fixtureName = intent.getStringExtra("fixture_name") ?: "ravnex-fixture.mp4"
-        val fixture = File(getExternalFilesDir(Environment.DIRECTORY_MOVIES), fixtureName)
-        if (!fixture.isFile) return
+        val candidates = listOf(
+            File(filesDir, "e2e/$fixtureName"),
+            File(getExternalFilesDir(Environment.DIRECTORY_MOVIES), fixtureName)
+        )
+        val fixture = candidates.firstOrNull { it.isFile } ?: return
 
         val targetFps = FpsOption.fromInt(intent.getIntExtra("target_fps", 30))
         val clipCount = intent.getIntExtra("clip_count", 3).coerceIn(1, 6)

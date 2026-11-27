@@ -76,7 +76,7 @@ fun StudioScreen(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Column {
+            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
                 Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("RAVNEX", color = RavnexColors.TextPrimary, fontSize = 26.sp, fontWeight = FontWeight.Black)
                     Text("CLIP", color = RavnexColors.Accent, fontSize = 26.sp, fontWeight = FontWeight.Black)

@@ -5,13 +5,14 @@ EVIDENCE_DIR=/tmp/ravnex-evidence
 mkdir -p "$EVIDENCE_DIR"
 
 echo "=== 1. Installing RAVNEX Clip Debug & AndroidTest APKs ==="
-adb install -r native-android/app/build/outputs/apk/debug/app-debug.apk
-adb install -r native-android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+adb install -r -g native-android/app/build/outputs/apk/debug/app-debug.apk
+adb install -r -g native-android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
 
-adb shell rm -rf /sdcard/Android/data/com.ravnex.clip/files/Movies/RAVNEX_CLIP
-adb shell rm -rf /sdcard/Android/data/com.ravnex.clip/files/Movies/RAVNEX_INSTRUMENTED
-adb shell mkdir -p /sdcard/Android/data/com.ravnex.clip/files/Movies
-adb push /tmp/ravnex-fixture.mp4 /sdcard/Android/data/com.ravnex.clip/files/Movies/ravnex-fixture.mp4
+echo "=== 1b. Staging 40s Moving-Face H.264/AAC Fixture via run-as (Android 11+ Scoped Storage Safe) ==="
+adb push /tmp/ravnex-fixture.mp4 /data/local/tmp/ravnex-fixture.mp4
+adb shell "run-as com.ravnex.clip sh -c 'rm -rf files/RAVNEX_CLIP files/e2e_instrumented files/e2e && mkdir -p files/e2e'"
+adb shell "cat /data/local/tmp/ravnex-fixture.mp4 | run-as com.ravnex.clip sh -c 'cat > files/e2e/ravnex-fixture.mp4'"
+adb shell "run-as com.ravnex.clip ls -lh files/e2e/ravnex-fixture.mp4"
 
 echo "=== 2. Running Instrumented Tests (Turkish Subtitle Pixel Symmetry + 24/30/45/60 FPS 1080p Render) ==="
 adb shell am instrument -w -r \
@@ -27,9 +28,8 @@ fi
 
 echo "=== 3. Pulling & Verifying 24 / 30 / 45 / 60 FPS Exported MP4s with ffprobe ==="
 for fps in 24 30 45 60; do
-  remote="/sdcard/Android/data/com.ravnex.clip/files/Movies/RAVNEX_INSTRUMENTED/verify_${fps}fps.mp4"
   local_file="$EVIDENCE_DIR/verify_${fps}fps.mp4"
-  adb pull "$remote" "$local_file"
+  adb exec-out "run-as com.ravnex.clip cat files/e2e_instrumented/verify_${fps}fps.mp4" > "$local_file"
   echo "--- ffprobe verify_${fps}fps.mp4 ---"
   ffprobe -v error -show_entries stream=codec_type,codec_name,width,height,avg_frame_rate,r_frame_rate:format=duration,bit_rate,size -of default=nw=1 "$local_file" | tee "$EVIDENCE_DIR/probe_${fps}fps.txt"
   ffprobe -v error -select_streams v:0 -show_entries stream=width,height -of csv=p=0 "$local_file" | grep -x '1080,1920'
@@ -62,13 +62,13 @@ found=0
 prev_sig=""
 stable=0
 for i in $(seq 1 210); do
-  files=$(adb shell find /sdcard/Android/data/com.ravnex.clip/files/Movies/RAVNEX_CLIP -name '*.mp4' 2>/dev/null | tr -d '\r' | sort || true)
+  files=$(adb shell "run-as com.ravnex.clip sh -c 'ls files/RAVNEX_CLIP/*.mp4 2>/dev/null'" | tr -d '\r' | sort || true)
   count=$(echo "$files" | grep -c '\.mp4$' || true)
   if [ "$count" -ge 3 ]; then
     sig=""
     all_big=1
     for f in $files; do
-      sz=$(adb shell stat -c %s "$f" 2>/dev/null | tr -dc '0-9' || echo 0)
+      sz=$(adb shell "run-as com.ravnex.clip stat -c %s '$f' 2>/dev/null" | tr -dc '0-9' || echo 0)
       sz=${sz:-0}
       sig="${sig}${f}:${sz};"
       if [ "$sz" -lt 100000 ]; then all_big=0; fi
@@ -98,17 +98,17 @@ fi
 
 if [ "$found" -ne 1 ]; then
   echo "MULTI-CLIP E2E DID NOT PRODUCE 3 CLIPS"
-  adb shell ls -la /sdcard/Android/data/com.ravnex.clip/files/Movies/RAVNEX_CLIP || true
+  adb shell "run-as com.ravnex.clip ls -la files/RAVNEX_CLIP" || true
   tail -n 100 "$EVIDENCE_DIR/logcat-e2e.txt"
   exit 1
 fi
 
-echo "=== 5. Pulling & Verifying ALL 3 Exported Clips + Dynamic Smart Crop Movement ==="
+echo "=== 5. Pulling & Verifying ALL 3 Exported Clips + Dynamic Smart Crop + Burned Turkish Subtitles ==="
 idx=0
-for remote in $(adb shell find /sdcard/Android/data/com.ravnex.clip/files/Movies/RAVNEX_CLIP -name '*.mp4' 2>/dev/null | tr -d '\r' | sort); do
+for remote in $(adb shell "run-as com.ravnex.clip sh -c 'ls files/RAVNEX_CLIP/*.mp4 2>/dev/null'" | tr -d '\r' | sort); do
   idx=$((idx + 1))
   out="$EVIDENCE_DIR/e2e_clip_${idx}.mp4"
-  adb pull "$remote" "$out"
+  adb exec-out "run-as com.ravnex.clip cat '$remote'" > "$out"
   echo "--- ffprobe e2e_clip_${idx}.mp4 ---"
   ffprobe -v error -show_entries stream=codec_type,codec_name,width,height,avg_frame_rate:format=duration,bit_rate,size -of default=nw=1 "$out" | tee "$EVIDENCE_DIR/probe_clip_${idx}.txt"
   ffprobe -v error -select_streams v:0 -show_entries stream=width,height -of csv=p=0 "$out" | grep -x '1080,1920'
@@ -124,29 +124,40 @@ PY
   ffmpeg -hide_banner -loglevel error -y -ss 3.0 -i "$out" -frames:v 1 "$EVIDENCE_DIR/e2e_clip_${idx}_frame.png"
 done
 
-echo "=== 6. Verifying Dynamic Crop Tracked Left (Blue Panel) vs Right (Red-Brown Panel) Across Clips ==="
-python3 - "$EVIDENCE_DIR/e2e_clip_1_frame.png" "$EVIDENCE_DIR/e2e_clip_2_frame.png" <<'PY'
+echo "=== 6. Verifying Dynamic Crop Tracked Left (Blue Panel) vs Right (Warm Panel) & Burned Subtitles ==="
+python3 - "$EVIDENCE_DIR/e2e_clip_1_frame.png" "$EVIDENCE_DIR/e2e_clip_2_frame.png" "$EVIDENCE_DIR/e2e_clip_3_frame.png" <<'PY'
 import sys
 from PIL import Image
 
 def avg_top_rgb(path):
     im = Image.open(path).convert("RGB")
-    # Sample upper background corners away from face & bottom subtitles
     w, h = im.size
-    px = im.crop((0, 0, w, int(h * 0.14))).getdata()
+    px = list(im.crop((0, 0, w, int(h * 0.14))).getdata())
     r = sum(p[0] for p in px) / len(px)
     g = sum(p[1] for p in px) / len(px)
     b = sum(p[2] for p in px) / len(px)
     return r, g, b
 
+def count_bright_subtitle_pixels(path):
+    im = Image.open(path).convert("RGB")
+    w, h = im.size
+    # Bottom subtitle safe zone: y in [65%..87%], centered horizontally [10%..90%]
+    px = list(im.crop((int(w * 0.10), int(h * 0.65), int(w * 0.90), int(h * 0.87))).getdata())
+    return sum(1 for (r, g, b) in px if r > 220 and g > 220 and b > 220)
+
 c1 = avg_top_rgb(sys.argv[1])
 c2 = avg_top_rgb(sys.argv[2])
 print(f"Clip 1 top-bg RGB={tuple(round(v,1) for v in c1)} (left blue panel expected)")
 print(f"Clip 2 top-bg RGB={tuple(round(v,1) for v in c2)} (right warm panel expected)")
-# Clip 1 tracks left blue panel (B > R), Clip 2 tracks right warm panel (R > B)!
 assert c1[2] > c1[0] + 15, f"Clip 1 did not track left subject (RGB={c1})"
 assert c2[0] > c2[2] + 15, f"Clip 2 did not track right subject (RGB={c2})"
-print("DYNAMIC_SMART_CROP_TRACKING_VERIFIED_OK")
+
+for i, p in enumerate(sys.argv[1:], 1):
+    white_px = count_bright_subtitle_pixels(p)
+    print(f"Clip {i} burned white subtitle pixels in bottom safe zone = {white_px}")
+    assert white_px > 1500, f"Clip {i} missing burned subtitles in frame ({white_px} px)"
+
+print("DYNAMIC_SMART_CROP_AND_SUBTITLES_VERIFIED_OK")
 PY
 
 echo "=== ALL ANDROID E2E MP4 TESTS PASSED (3 CLIPS + 24/30/45/60 FPS + DYNAMIC CROP + TURKISH SUBTITLES) ==="

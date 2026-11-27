@@ -553,7 +553,7 @@ object ClipPipelineController {
     }
 
     fun clipOutputDir(context: Context): File =
-        File(context.getExternalFilesDir(Environment.DIRECTORY_MOVIES) ?: context.filesDir, "RAVNEX_CLIP").apply { mkdirs() }
+        File(context.filesDir, "RAVNEX_CLIP").apply { mkdirs() }
 
     private fun updatePhase(context: Context, message: String, progress: Float) {
         _state.update { it.copy(phaseMessage = message, overallProgress = progress) }

@@ -94,12 +94,15 @@ class ClipEngineInstrumentedTest {
     @Test
     fun renderEngineExports1080pPortraitAt24_30_45_60FpsWithDynamicCropAndSubtitles() = runBlocking {
         val ctx = InstrumentationRegistry.getInstrumentation().targetContext
-        val fixture = File(ctx.getExternalFilesDir(Environment.DIRECTORY_MOVIES), "ravnex-fixture.mp4")
-        if (!fixture.exists()) {
+        val fixture = listOf(
+            File(ctx.filesDir, "e2e/ravnex-fixture.mp4"),
+            File(ctx.getExternalFilesDir(Environment.DIRECTORY_MOVIES), "ravnex-fixture.mp4")
+        ).firstOrNull { it.exists() }
+        if (fixture == null) {
             // Skip cleanly if fixture wasn't pushed by CI script
             return@runBlocking
         }
-        val outDir = File(ctx.getExternalFilesDir(Environment.DIRECTORY_MOVIES), "RAVNEX_INSTRUMENTED").apply { mkdirs() }
+        val outDir = File(ctx.filesDir, "e2e_instrumented").apply { mkdirs() }
         val engine = ClipRenderEngine()
         val cropEngine = SmartCropEngine()
 
