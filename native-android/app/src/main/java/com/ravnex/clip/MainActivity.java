@@ -72,6 +72,8 @@ public class MainActivity extends Activity {
         TextView brand = text("RAVNEX",29,FG,true); root.addView(brand);
         TextView title = text("CLIP",37,ACCENT,true); root.addView(title);
         root.addView(text("Özel video üretim stüdyosu  •  Telefon + kendi motorun",13,MUTED,false));
+        Button accounts = button("Hesaplar ve AI Bağlantıları", false); root.addView(accounts);
+        accounts.setOnClickListener(v -> startActivity(new android.content.Intent(this, com.ravnex.clip.ui.AccountsActivity.class)));
         addSpace(root,18);
         root.addView(label("KAYNAK VİDEO"));
         Button browse = button("Galeriden MP4 / video seç", true); root.addView(browse);
