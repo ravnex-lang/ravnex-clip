@@ -143,8 +143,11 @@ object CoverFrameExtractor {
 
     private fun extractFullCoverFrame(retriever: MediaMetadataRetriever, timeUs: Long): Bitmap? {
         return try {
-            // Preserve true output dimensions (e.g. 1080x1920, 1920x1080, 1080x1080, 2520x1080) up to 2560px long edge
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            val vw = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
+            val vh = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
+            val needsDownscale = maxOf(vw, vh) > 2560
+            // Never upscale <= 2560px exports (getScaledFrameAtTime upscales 1080x1920 -> 1440x2560 on Android!)
+            if (needsDownscale && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
                 retriever.getScaledFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 2560, 2560)
                     ?: retriever.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
             } else {

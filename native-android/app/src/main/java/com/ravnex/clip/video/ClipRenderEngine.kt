@@ -126,8 +126,10 @@ class ClipRenderEngine {
         // Mandatory H.264/AVC pipeline (HW first, then SW fallback)
         val avcCandidates = DeviceCapabilities.findEncodersFor(outW, outH, fps, MediaFormat.MIMETYPE_VIDEO_AVC)
         for (c in avcCandidates) {
-            if (c.supportsHighProfile) attempts += EncoderAttempt(c.name, c.isHardware, MediaCodecInfo.CodecProfileLevel.AVCProfileHigh, MediaFormat.MIMETYPE_VIDEO_AVC)
-            if (c.supportsMainProfile) attempts += EncoderAttempt(c.name, c.isHardware, MediaCodecInfo.CodecProfileLevel.AVCProfileMain, MediaFormat.MIMETYPE_VIDEO_AVC)
+            if (c.isHardware) {
+                if (c.supportsHighProfile) attempts += EncoderAttempt(c.name, true, MediaCodecInfo.CodecProfileLevel.AVCProfileHigh, MediaFormat.MIMETYPE_VIDEO_AVC)
+                if (c.supportsMainProfile) attempts += EncoderAttempt(c.name, true, MediaCodecInfo.CodecProfileLevel.AVCProfileMain, MediaFormat.MIMETYPE_VIDEO_AVC)
+            }
             attempts += EncoderAttempt(c.name, c.isHardware, null, MediaFormat.MIMETYPE_VIDEO_AVC)
         }
         if (attempts.isEmpty()) {
