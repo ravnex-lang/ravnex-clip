@@ -1,57 +1,48 @@
-name: RAVNEX Clip APK Build
+name: Build RAVNEX Clip APK
+
 on:
   push:
-    branches: [develop, main]
-    paths: ['native-android/**', '.github/workflows/build-apk.yml']
+    branches: [ develop, main ]
   pull_request:
-    paths: ['native-android/**']
+    branches: [ main ]
   workflow_dispatch:
+
 permissions:
   contents: read
+
 jobs:
-  debug:
+  build:
+    name: Build Debug + Release (unsigned) APK
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
-        with: { distribution: temurin, java-version: '17' }
-      - name: Android SDK platform 36 / build-tools
-        run: |
-          SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager | head -1)"
-          yes | "$SDKMANAGER" --licenses > /dev/null || true
-          "$SDKMANAGER" --install "platforms;android-36" "build-tools;36.0.0"
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+      - uses: android-actions/setup-android@v3
+      - name: Install SDK platform 36
+        run: sdkmanager "platforms;android-36" "build-tools;36.0.0"
+      # Repo has no gradle wrapper; use a pinned Gradle distribution instead.
       - uses: gradle/actions/setup-gradle@v4
-        with: { gradle-version: '8.11.1' }
-      - name: Assemble debug APK
+        with:
+          gradle-version: '8.11.1'
+      - name: Build Debug APK
         working-directory: native-android
-        run: gradle :app:assembleDebug --no-daemon --stacktrace 2>&1 | tee build-debug.log
-      - name: Rename APK
-        run: cp native-android/app/build/outputs/apk/debug/app-debug.apk RAVNEX-Clip-debug.apk
-      - uses: actions/upload-artifact@v4
-        with: { name: RAVNEX-Clip-debug.apk, path: RAVNEX-Clip-debug.apk, retention-days: 30, if-no-files-found: error }
-      - name: Show build log on failure
-        if: failure()
-        run: tail -200 native-android/build-debug.log || true
-  release-unsigned:
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
-        with: { distribution: temurin, java-version: '17' }
-      - name: Android SDK platform 36 / build-tools
-        run: |
-          SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager | head -1)"
-          yes | "$SDKMANAGER" --licenses > /dev/null || true
-          "$SDKMANAGER" --install "platforms;android-36" "build-tools;36.0.0"
-      - uses: gradle/actions/setup-gradle@v4
-        with: { gradle-version: '8.11.1' }
-      - name: Assemble unsigned release APK
+        run: gradle :app:assembleDebug --no-daemon --stacktrace
+      - name: Build Release APK (unsigned)
         working-directory: native-android
-        run: gradle :app:assembleRelease --no-daemon --stacktrace 2>&1 | tee build-release.log
+        run: gradle :app:assembleRelease --no-daemon --stacktrace
       - uses: actions/upload-artifact@v4
-        with: { name: RAVNEX-Clip-release-unsigned.apk, path: native-android/app/build/outputs/apk/release/*.apk, retention-days: 30, if-no-files-found: error }
-      - name: Show build log on failure
-        if: failure()
-        run: tail -200 native-android/build-release.log || true
+        with:
+          name: RAVNEX-Clip-debug
+          path: native-android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 30
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RAVNEX-Clip-release-unsigned
+          path: native-android/app/build/outputs/apk/release/*.apk
+          if-no-files-found: error
+          retention-days: 30
