@@ -75,6 +75,18 @@ object SocialShareHub {
             supportsOptionalDirectUpload = false
         ),
         PlatformPublishSpec(
+            platform = TargetPlatform.INSTAGRAM_FEED,
+            directApiStatusTr = "Tek Dokunuş Paylaşım Paketi (4:5 veya 1:1 Akış Biçimi)",
+            officialRequirementsTr = "Instagram akış videoları (4:5 1080×1350 veya 1:1 1080×1080) resmi uygulama üzerinden doğrudan paylaşılır; Graph API doğrudan yayını İşletme hesabı ve sunucu URL şartı arar.",
+            supportsOptionalDirectUpload = false
+        ),
+        PlatformPublishSpec(
+            platform = TargetPlatform.YOUTUBE_LANDSCAPE,
+            directApiStatusTr = "Resmi Data API v3 (OAuth youtube.upload) + Tek Dokunuş Paylaşım Paketi",
+            officialRequirementsTr = "Standart yatay 16:9 YouTube videoları için 1920×1080 ve üzeri önerilir. Google OAuth belirteci eklenirse onaylı doğrudan yükleme, aksi halde Tek Dokunuş Paylaşım Paketi çalışır.",
+            supportsOptionalDirectUpload = true
+        ),
+        PlatformPublishSpec(
             platform = TargetPlatform.FACEBOOK_REELS,
             directApiStatusTr = "Tek Dokunuş Paylaşım Paketi (Meta Graph API Sayfa İzni Gerektirir)",
             officialRequirementsTr = "Facebook Reels API kişisel profiller yerine yönetilen Sayfalar + Meta App Review gerektirir. Paylaşım Paketi videoyu ve SEO metnini doğrudan Facebook uygulamasına hazırlar.",
@@ -106,8 +118,10 @@ object SocialShareHub {
         } else {
             val tag = when (platform) {
                 TargetPlatform.YOUTUBE_SHORTS -> "#Shorts"
+                TargetPlatform.YOUTUBE_LANDSCAPE -> "#YouTube"
                 TargetPlatform.TIKTOK -> "#TikTok"
                 TargetPlatform.INSTAGRAM_REELS -> "#Reels"
+                TargetPlatform.INSTAGRAM_FEED -> "#Instagram"
                 TargetPlatform.FACEBOOK_REELS -> "#FacebookReels"
                 TargetPlatform.X_VIDEO -> "#Video"
             }

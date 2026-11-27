@@ -2,7 +2,7 @@ name: RAVNEX CLIP Android Emulator Launch Test
 on:
   workflow_dispatch:
   push:
-    branches: [develop, main, feature/ravnex-clip-v2, feature/ravnex-clip-v3]
+    branches: [develop, main, feature/ravnex-clip-v2, feature/ravnex-clip-v3, feature/ravnex-clip-v4]
     paths:
       - 'native-android/**'
       - '.github/workflows/android-emulator-smoke.yml'
@@ -34,7 +34,7 @@ jobs:
       - name: Build Debug APK
         working-directory: native-android
         run: gradle :app:assembleDebug --no-daemon
-      - name: Launch RAVNEX Clip V3 in Android emulator and capture screenshot
+      - name: Launch RAVNEX Clip V4 in Android emulator and capture screenshot
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 30
@@ -56,7 +56,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: RAVNEX-CLIP-V3-Emulator-Screenshot
+          name: RAVNEX-CLIP-V4-Emulator-Screenshot
           path: |
             /tmp/ravnex-clip-emulator.png
             /tmp/ravnex-logcat.txt

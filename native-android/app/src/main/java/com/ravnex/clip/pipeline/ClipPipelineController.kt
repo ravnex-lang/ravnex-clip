@@ -2,6 +2,7 @@ package com.ravnex.clip.pipeline
 
 import android.content.Context
 import android.net.Uri
+import android.os.StatFs
 import android.util.Log
 import com.ravnex.clip.ai.AIOrchestrator
 import com.ravnex.clip.ai.AiHighlightProposal
@@ -20,7 +21,9 @@ import com.ravnex.clip.model.LanguageOption
 import com.ravnex.clip.model.RenderEngineMode
 import com.ravnex.clip.model.SeoPackage
 import com.ravnex.clip.model.SubtitleCue
+import com.ravnex.clip.model.TargetPlatform
 import com.ravnex.clip.model.TranslationDisplayMode
+import com.ravnex.clip.model.VideoAspectRatio
 import com.ravnex.clip.model.VideoContentType
 import com.ravnex.clip.model.VideoMetadata
 import com.ravnex.clip.seo.SeoGenerator
@@ -34,6 +37,7 @@ import com.ravnex.clip.video.ClipRenderRequest
 import com.ravnex.clip.video.CoverFrameExtractor
 import com.ravnex.clip.video.DeviceCapabilities
 import com.ravnex.clip.video.MediaInspector
+import com.ravnex.clip.video.SupportLevel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -76,15 +80,13 @@ data class PipelineState(
 )
 
 /**
- * V3 Application-scoped pipeline orchestrator:
- *  - Atomic sequence-guarded concurrency isolation so cancelled/stale jobs never overwrite newer jobs
- *  - Isolated job IDs & directories (`files/ravnex_jobs/<jobId>/`) preventing subtitle/cache collisions
- *  - Preserves ALL previous clip jobs across re-generations & excludes previously picked segments (<=15% overlap)
- *  - Strict source-fingerprint invalidation + burned-in subtitle risk detection + short-source protection
- *  - Resilient 6-min 4s-overlapped chunked ASR with explicit user choice on failure (Retry ASR vs Continue Without Subtitles)
- *  - Full-video windowed highlight selection (zero 24,000-char cutoff) + shared PCM RMS envelope for Smart Crop V3
- *  - Smart Crop V3 (ML Kit trackingId + audio-visual active speaker + 3+ group fallback + face-safe margins + metrics)
- *  - GPU 9:16 CFR MP4 render (BT.709 + A/V sync drift measurement) + Face-safe Cover JPG + Grounded Batch SEO
+ * V4 Multi-Format Application-Scoped Pipeline Orchestrator:
+ *  - Atomic sequence-guarded concurrency isolation + low-storage preflight check
+ *  - Single shared ASR + full-video highlight analysis pass feeding 1..N selected aspect ratios
+ *    (9:16, 16:9, 1:1, 4:5, 4:3, 3:4, 21:9, Original, Custom) with distinct non-colliding files
+ *  - Per-format Smart Crop V4 + Fixed-Size paginated Turkish subtitle burn-in + format-matched covers
+ *  - Explicit ASR failure choice dialog (Retry ASR / Import SRT-VTT / Continue Without Subtitles)
+ *  - Preserves ALL previous clip jobs in history & supports safe checkpoint resume!
  */
 object ClipPipelineController {
 
@@ -135,9 +137,22 @@ object ClipPipelineController {
 
     fun updateConfig(transform: (ExportConfig) -> ExportConfig) {
         _state.update { s ->
-            val next = transform(s.config)
+            val rawNext = transform(s.config)
+            val next = if (rawNext.outputAspectRatios.isEmpty()) {
+                rawNext.copy(outputAspectRatios = listOf(VideoAspectRatio.VERTICAL_9_16))
+            } else rawNext
             val warns = s.source?.let { src ->
-                DeviceCapabilities.qualityWarnings(src.displayWidth, src.displayHeight, src.fps, next.resolution, next.fps)
+                DeviceCapabilities.qualityWarningsForFormat(
+                    sourceWidth = src.displayWidth,
+                    sourceHeight = src.displayHeight,
+                    sourceFps = src.fps,
+                    aspectRatios = next.outputAspectRatios,
+                    targetRes = next.resolution,
+                    targetFps = next.fps,
+                    codec = next.videoCodec,
+                    customW = next.customWidth,
+                    customH = next.customHeight
+                )
             }.orEmpty()
             val shortWarn = buildShortSourceWarning(s.source, next)
             s.copy(config = next, warnings = warns, shortSourceWarning = shortWarn)
@@ -154,6 +169,48 @@ object ClipPipelineController {
 
     fun dismissPendingAsrFailure() {
         _state.update { it.copy(pendingAsrFailureReason = null) }
+    }
+
+    /** Imports an external .srt or .vtt subtitle file directly for the active source video (also usable from ASR failure dialog!). */
+    fun importSubtitlesForCurrentSource(
+        context: Context,
+        rawText: String,
+        sourceLabel: String = "İçe Aktarılan SRT/VTT",
+        autoStartGeneration: Boolean = false,
+        onFinished: (List<ClipCandidate>) -> Unit = {}
+    ): Int {
+        val src = _state.value.source ?: return 0
+        val parsed = if (rawText.trimStart().startsWith("WEBVTT", ignoreCase = true)) {
+            SubtitleParser.parseVtt(rawText)
+        } else {
+            val srt = SubtitleParser.parseSrt(rawText)
+            if (srt.isNotEmpty()) srt else SubtitleParser.parseVtt(rawText)
+        }
+        if (parsed.isEmpty()) {
+            postToast("Geçerli SRT/VTT zaman damgası bulunamadı.")
+            return 0
+        }
+        _state.update {
+            it.copy(
+                globalSubtitles = parsed,
+                globalSubtitlesFingerprint = src.fingerprint,
+                hasRealWordTimestamps = false,
+                transcriptionInfo = "$sourceLabel (${parsed.size} satır · Satır zamanlı)",
+                asrErrorDetail = null,
+                pendingAsrFailureReason = null
+            )
+        }
+        if (autoStartGeneration) {
+            generateClips(
+                context = context,
+                customProposals = lastPendingCustomProposals,
+                customSourceLabel = lastPendingCustomLabel,
+                overrideSubtitles = parsed,
+                allowContinueWithoutAsr = true,
+                onFinished = onFinished
+            )
+        }
+        return parsed.size
     }
 
     fun retryAsrAndGenerate(context: Context, onFinished: (List<ClipCandidate>) -> Unit = {}) {
@@ -203,8 +260,16 @@ object ClipPipelineController {
             try {
                 val meta = MediaInspector.stageAndInspect(appCtx, uri)
                 val cfg = _state.value.config
-                val warns = DeviceCapabilities.qualityWarnings(
-                    meta.displayWidth, meta.displayHeight, meta.fps, cfg.resolution, cfg.fps
+                val warns = DeviceCapabilities.qualityWarningsForFormat(
+                    sourceWidth = meta.displayWidth,
+                    sourceHeight = meta.displayHeight,
+                    sourceFps = meta.fps,
+                    aspectRatios = cfg.outputAspectRatios,
+                    targetRes = cfg.resolution,
+                    targetFps = cfg.fps,
+                    codec = cfg.videoCodec,
+                    customW = cfg.customWidth,
+                    customH = cfg.customHeight
                 )
                 val shortWarn = buildShortSourceWarning(meta, cfg)
                 val hasBurnedSubRisk = runCatching {
@@ -310,10 +375,30 @@ object ClipPipelineController {
                 onUsageEvent = { ev -> recordUsageEvent(ev) }
             )
             val cropEngine = SmartCropEngine()
-            val runWarnings = DeviceCapabilities.qualityWarnings(
-                src.displayWidth, src.displayHeight, src.fps, cfg.resolution, cfg.fps
+            val activeRatios = cfg.outputAspectRatios.distinct().ifEmpty { listOf(VideoAspectRatio.VERTICAL_9_16) }
+            val runWarnings = DeviceCapabilities.qualityWarningsForFormat(
+                sourceWidth = src.displayWidth,
+                sourceHeight = src.displayHeight,
+                sourceFps = src.fps,
+                aspectRatios = activeRatios,
+                targetRes = cfg.resolution,
+                targetFps = cfg.fps,
+                codec = cfg.videoCodec,
+                customW = cfg.customWidth,
+                customH = cfg.customHeight
             ).toMutableList()
             current.burnedSubtitleRiskWarning?.let { runWarnings += it }
+
+            // Low-storage preflight safety check (protects phone storage before multi-format export)
+            val freeMb = availableStorageMb(appCtx.filesDir)
+            if (freeMb in 0L..29L) {
+                val msg = "Cihazda yeterli boş depolama alanı yok (${freeMb} MB kaldı). En az 100 MB yer açıp tekrar deneyin."
+                updateIfCurrent(jobSeq) { it.copy(isBusy = false, errorMessage = msg, phaseMessage = "Depolama alanı yetersiz.") }
+                withContext(Dispatchers.Main) { onFinished(emptyList()) }
+                return@launch
+            } else if (freeMb in 30L..180L) {
+                runWarnings += "Düşük boş depolama uyarısı: Yalnızca ${freeMb} MB boş alan kaldı; çoklu format üretiminde alan dolabilir."
+            }
 
             if (cfg.renderEngine != RenderEngineMode.RAVNEX_LOCAL) {
                 if (!keyStore.hasExternalUploadConsent()) {
@@ -339,7 +424,7 @@ object ClipPipelineController {
             }
 
             try {
-                // Step 1: Source-fingerprinted Resilient Chunked ASR (6-min 4s-overlapped chunks + checkpoints + retries)
+                // Step 1: Source-fingerprinted Resilient Chunked ASR (shared across ALL output aspect ratios!)
                 var globalCues = when {
                     overrideSubtitles != null -> SubtitleParser.enforceNonOverlapping(overrideSubtitles)
                     current.globalSubtitlesFingerprint == src.fingerprint && current.globalSubtitles.isNotEmpty() ->
@@ -376,7 +461,6 @@ object ClipPipelineController {
                                 runWarnings += "Başarısız ses parçaları: ${asrRes.failedChunkRangesTr.joinToString(", ")}"
                             }
 
-                            // Optional V3 Turkish punctuation/diacritics polish (strictly preserves timestamps!)
                             if (cfg.polishTurkishSubtitlesWithAi && (cfg.speechLanguage == "auto" || cfg.speechLanguage == "tr")) {
                                 updatePhase(appCtx, jobSeq, "Türkçe altyazı imla ve noktalama kontrolü yapılıyor…", 0.195f)
                                 val (polished, polishRes) = orchestrator.polishTurkishSubtitles(globalCues)
@@ -396,7 +480,6 @@ object ClipPipelineController {
                                 )
                             }
                         } else {
-                            // V3 Strict Honesty: NEVER treat failed/empty ASR as silent success — ask user explicitly!
                             asrErr = asrRes.errorDetail ?: "Otomatik konuşma tanıma başarısız oldu veya konuşma algılanamadı."
                             ClipProcessingService.stop(appCtx, null)
                             updateIfCurrent(jobSeq) {
@@ -406,7 +489,7 @@ object ClipPipelineController {
                                     asrErrorDetail = asrErr,
                                     pendingAsrFailureReason = asrErr,
                                     transcriptionInfo = "Altyazı başarısız — onay bekleniyor",
-                                    phaseMessage = "Altyazı oluşturulamadı. Tekrar deneyebilir veya altyazısız devam edebilirsiniz."
+                                    phaseMessage = "Altyazı oluşturulamadı. Tekrar deneyebilir, SRT içe aktarabilir veya altyazısız devam edebilirsiniz."
                                 )
                             }
                             return@launch
@@ -425,7 +508,7 @@ object ClipPipelineController {
                     }
                 }
 
-                // Step 2: Optional Auto-Translation (Safe Free AI -> Offline ML Kit fallback)
+                // Step 2: Optional Auto-Translation (shared across ALL output aspect ratios!)
                 var effectiveSubStyle = cfg.subtitleStyle
                 if (globalCues.isNotEmpty() && cfg.translateTo != LanguageOption.NONE) {
                     updatePhase(appCtx, jobSeq, "Altyazılar ${cfg.translateTo.labelTr} diline çevriliyor…", 0.21f)
@@ -438,7 +521,7 @@ object ClipPipelineController {
                     updateIfCurrent(jobSeq) { it.copy(globalSubtitles = globalCues, globalSubtitlesFingerprint = src.fingerprint) }
                 }
 
-                // Step 3: Content-Type Inference + Full-Video Highlight Selection (shared PCM envelope!)
+                // Step 3: Content-Type Inference + Full-Video Highlight Selection (runs ONCE, shared across formats!)
                 val effectiveContentType = inferContentType(cfg.contentType, src, globalCues)
                 val excludedRanges = if (cfg.excludePreviousClips && customProposals.isNullOrEmpty()) {
                     JobHistoryStore.excludedRangesForSource(appCtx, src.fingerprint)
@@ -448,9 +531,16 @@ object ClipPipelineController {
                     runWarnings += "Önceki üretimlerden ${excludedRanges.size} klip aralığı hariç tutularak yeni bölümler aranıyor."
                 }
 
+                val effectiveMinSec = if (cfg.autoIdealDuration) {
+                    if (cfg.targetPlatform == TargetPlatform.YOUTUBE_LANDSCAPE) 20 else 15
+                } else cfg.minDurationSec
+                val effectiveMaxSec = if (cfg.autoIdealDuration) {
+                    if (cfg.targetPlatform == TargetPlatform.YOUTUBE_LANDSCAPE) 90 else 58
+                } else cfg.maxDurationSec
+
                 updatePhase(appCtx, jobSeq, "Tüm video analiz edilerek anlamlı klipler seçiliyor (${effectiveContentType.labelTr})…", 0.26f)
                 var sharedAudio: AudioAnalysisResult? = null
-                val candidates: List<ClipCandidate> = if (!customProposals.isNullOrEmpty()) {
+                val baseHighlights: List<ClipCandidate> = if (!customProposals.isNullOrEmpty()) {
                     customProposals.mapIndexed { idx, p ->
                         ClipCandidate(
                             jobId = jobId,
@@ -480,8 +570,8 @@ object ClipPipelineController {
                         sourceFingerprint = src.fingerprint,
                         sourceDisplayName = src.displayName,
                         durationMs = src.durationMs,
-                        minSec = cfg.minDurationSec,
-                        maxSec = cfg.maxDurationSec,
+                        minSec = effectiveMinSec,
+                        maxSec = effectiveMaxSec,
                         requestedCount = cfg.clipCount,
                         globalCues = globalCues,
                         excludedRanges = excludedRanges,
@@ -497,9 +587,9 @@ object ClipPipelineController {
                     outcome.clips
                 }
 
-                if (candidates.isEmpty()) {
-                    val reason = if (src.durationMs < cfg.minDurationSec * 1000L) {
-                        "Kaynak video (${"%.1f".format(src.durationMs / 1000.0)} sn), seçili minimum klip süresinden (${cfg.minDurationSec} sn) kısa. Min süreyi düşürün veya kısa kaynak onayını kullanın."
+                if (baseHighlights.isEmpty()) {
+                    val reason = if (src.durationMs < effectiveMinSec * 1000L) {
+                        "Kaynak video (${"%.1f".format(src.durationMs / 1000.0)} sn), seçili minimum klip süresinden (${effectiveMinSec} sn) kısa. Min süreyi düşürün veya kısa kaynak onayını kullanın."
                     } else {
                         "Hariç tutulan aralıklar ve süre kısıtları nedeniyle yeni çakışmayan klip bölümü kalmadı. 'Önceki klipleri hariç tut' seçeneğini kapatabilirsiniz."
                     }
@@ -517,20 +607,49 @@ object ClipPipelineController {
                     return@launch
                 }
 
-                if (candidates.size < cfg.clipCount) {
-                    runWarnings += "Kaynak süre/hariç tutma koşulları nedeniyle istenen ${cfg.clipCount} yerine ${candidates.size} benzersiz klip seçilebildi (zorla tekrar doldurulmadı)."
+                if (baseHighlights.size < cfg.clipCount) {
+                    runWarnings += "Kaynak süre/hariç tutma koşulları nedeniyle istenen ${cfg.clipCount} yerine ${baseHighlights.size} benzersiz klip seçilebildi (zorla tekrar doldurulmadı)."
                 }
 
-                updateIfCurrent(jobSeq) { it.copy(clips = candidates, warnings = runWarnings.distinct()) }
+                // Expand highlights across ALL selected output aspect ratios (shared ASR & highlights, distinct per-format outputs!)
+                val expandedCandidates = mutableListOf<ClipCandidate>()
+                for (highlight in baseHighlights) {
+                    for (ratio in activeRatios) {
+                        val (rawW, rawH) = cfg.resolution.resolveDimensions(
+                            aspect = ratio,
+                            srcDisplayW = src.displayWidth,
+                            srcDisplayH = src.displayHeight,
+                            customW = cfg.customWidth,
+                            customH = cfg.customHeight
+                        )
+                        // If 21:9 or Custom exceeds hardware encoder limits, use aspect-preserving safe resolution & warn honestly!
+                        val cap = DeviceCapabilities.checkSupportForDimensions(rawW, rawH, cfg.fps.fps, cfg.videoCodec)
+                        val (finalW, finalH) = if (cap.support == SupportLevel.UNSUPPORTED && cap.suggestedSafeDimensions != null) {
+                            val (sw, sh) = cap.suggestedSafeDimensions
+                            runWarnings += "${ratio.shortLabel}: ${rawW}×${rawH} kodlayıcı sınırını aştığı için aynı oranı koruyan güvenli ${sw}×${sh} kullanıldı."
+                            sw to sh
+                        } else {
+                            rawW to rawH
+                        }
+                        expandedCandidates += highlight.copy(
+                            id = UUID.randomUUID().toString(),
+                            aspectRatio = ratio,
+                            outputWidth = finalW,
+                            outputHeight = finalH
+                        )
+                    }
+                }
 
-                // Step 4: Render each clip with Smart Crop V3 (audio-visual) + GPU CFR Render + Checkpointing + Face-Safe Cover + Batch SEO
+                updateIfCurrent(jobSeq) { it.copy(clips = expandedCandidates, warnings = runWarnings.distinct()) }
+
+                // Step 4: Render each (clip × format) output with format-specific Smart Crop V4, Fixed-Size Subtitles & Cover!
                 val finalClips = executeClipRenderLoop(
                     appCtx = appCtx,
                     jobSeq = jobSeq,
                     jobId = jobId,
                     src = src,
                     cfg = cfg.copy(contentType = effectiveContentType),
-                    initialClips = candidates,
+                    initialClips = expandedCandidates,
                     clipsDir = clipsDir,
                     coversDir = coversDir,
                     cropEngine = cropEngine,
@@ -558,8 +677,9 @@ object ClipPipelineController {
 
                 val updatedHistory = JobHistoryStore.loadHistory(appCtx)
                 val prevCount = JobHistoryStore.excludedRangesForSource(appCtx, src.fingerprint).size
+                val ratioTag = activeRatios.joinToString("+") { it.shortLabel }
                 val summary = if (okCount > 0) {
-                    "$okCount/${finalClips.size} klip hazır (${cfg.resolution.label} · ${cfg.fps.fps} FPS · ${cfg.targetPlatform.shortLabel}) ✓"
+                    "$okCount/${finalClips.size} çıktı hazır ($ratioTag · ${cfg.resolution.label} · ${cfg.fps.fps} FPS) ✓"
                 } else {
                     "Klipler oluşturulamadı — ayrıntılar için klip kartlarını kontrol edin."
                 }
@@ -755,9 +875,15 @@ object ClipPipelineController {
             val clipSpan = 0.60f / totalClips
 
             try {
+                val clipTargetAspect = clip.outputWidth.toFloat() / clip.outputHeight.toFloat().coerceAtLeast(1f)
                 updatedClips[i] = clip.copy(status = ClipStatus.TRACKING, progress = 0.05f, errorMessage = null)
                 updateIfCurrent(jobSeq) { it.copy(clips = updatedClips.toList()) }
-                updatePhase(appCtx, jobSeq, "Klip ${i + 1}/$totalClips: Akıllı kadraj ve aktif konuşmacı analizi…", baseProgress)
+                updatePhase(
+                    appCtx,
+                    jobSeq,
+                    "Çıktı ${i + 1}/$totalClips (${clip.aspectRatio.shortLabel}): Akıllı kadraj analizi…",
+                    baseProgress
+                )
 
                 val plan = cropEngine.analyzeCropPlan(
                     sourcePath = src.localFilePath,
@@ -769,7 +895,9 @@ object ClipPipelineController {
                     manualZoom = clip.manualZoom,
                     contentType = cfg.contentType,
                     audioRmsEnvelope = sharedAudio?.rmsEnvelope,
-                    audioWindowMs = sharedAudio?.windowMs ?: 250
+                    audioWindowMs = sharedAudio?.windowMs ?: 250,
+                    targetAspect = clipTargetAspect,
+                    cropSettings = cfg.cropSettings
                 ) { p ->
                     val cp = 0.05f + p * 0.20f
                     updatedClips[i] = updatedClips[i].copy(progress = cp)
@@ -787,11 +915,11 @@ object ClipPipelineController {
                 updatePhase(
                     appCtx,
                     jobSeq,
-                    "Klip ${i + 1}/$totalClips: ${cfg.resolution.label} ${cfg.fps.fps} FPS (${plan.resolvedMode.labelTr}) kodlanıyor…",
+                    "Çıktı ${i + 1}/$totalClips: ${clip.aspectRatio.shortLabel} (${clip.outputWidth}×${clip.outputHeight} · ${cfg.fps.fps} FPS · ${plan.resolvedMode.labelTr}) kodlanıyor…",
                     baseProgress + clipSpan * 0.25f
                 )
 
-                val outFile = File(clipsDir, "ravnex_${jobId}_clip${clip.index}.mp4")
+                val outFile = File(clipsDir, "ravnex_${jobId}_clip${clip.index}_${clip.aspectRatio.fileTag}.mp4")
                 val engine = ClipRenderEngine()
                 activeRenderEngine = engine
 
@@ -802,10 +930,17 @@ object ClipPipelineController {
                         startMs = clip.startMs,
                         endMs = clip.endMs,
                         resolution = cfg.resolution,
+                        aspectRatio = clip.aspectRatio,
+                        outputWidth = clip.outputWidth,
+                        outputHeight = clip.outputHeight,
                         targetFps = cfg.fps.fps,
                         qualityProfile = cfg.qualityProfile,
+                        manualBitrateKbps = cfg.manualBitrateKbps,
+                        videoCodec = cfg.videoCodec,
+                        audioProcessMode = cfg.audioProcessMode,
                         sourceBitrateBps = src.bitrateBps,
                         cropMode = plan.resolvedMode,
+                        faceSafeMargin = cfg.cropSettings.faceSafeMargin,
                         cropTrack = plan.track,
                         subtitles = SubtitleParser.enforceNonOverlapping(clip.subtitles),
                         subtitleStyle = clip.subtitleStyle,
@@ -818,7 +953,7 @@ object ClipPipelineController {
                     updateIfCurrent(jobSeq) { it.copy(clips = updatedClips.toList(), overallProgress = overall) }
                     ClipProcessingService.update(
                         appCtx,
-                        "Klip ${i + 1}/$totalClips işleniyor (%${(overall * 100).toInt()})",
+                        "Çıktı ${i + 1}/$totalClips (${clip.aspectRatio.shortLabel}) işleniyor (%${(overall * 100).toInt()})",
                         (overall * 100).toInt()
                     )
                 }
@@ -843,8 +978,8 @@ object ClipPipelineController {
                 persistCp(false)
                 throw e
             } catch (e: Exception) {
-                // Per-clip fault isolation: 1 clip error never blocks the remaining clips!
-                Log.e(TAG, "Clip ${i + 1} failed (isolated)", e)
+                // Per-clip fault isolation: 1 clip/format error never blocks the remaining outputs!
+                Log.e(TAG, "Output ${i + 1} (${clip.aspectRatio.shortLabel}) failed (isolated)", e)
                 updatedClips[i] = updatedClips[i].copy(
                     status = ClipStatus.FAILED,
                     progress = 0f,
@@ -855,7 +990,7 @@ object ClipPipelineController {
             persistCp(false)
         }
 
-        // Step 5: Automatic Batch SEO & Face-Safe Best Cover Frame Extraction (1 compact AI call for all clips!)
+        // Step 5: Automatic Batch SEO & Format-Matched Face-Safe Cover Extraction (1 compact AI call!)
         val readyClips = updatedClips.filter { it.status == ClipStatus.READY && it.outputFile != null }
         if (cfg.generateSeoAndCover && readyClips.isNotEmpty()) {
             updatePhase(appCtx, jobSeq, "SEO yayın paketi ve yüz-güvenli kapak kareleri hazırlanıyor…", 0.93f)
@@ -867,7 +1002,7 @@ object ClipPipelineController {
                 val c = updatedClips[i]
                 if (c.status != ClipStatus.READY || c.outputFile == null) continue
                 val seo = seoMap[c.id] ?: SeoGenerator.buildLocalFallback(c, cfg.targetPlatform)
-                val coverFile = File(coversDir, "cover_${jobId}_clip${c.index}.jpg")
+                val coverFile = File(coversDir, "cover_${jobId}_clip${c.index}_${c.aspectRatio.fileTag}.jpg")
                 val generatedCover = CoverFrameExtractor.generateBestCover(
                     mp4File = c.outputFile,
                     durationMs = c.exportInfo?.durationMs ?: c.durationMs,
@@ -883,7 +1018,7 @@ object ClipPipelineController {
         return updatedClips.toList()
     }
 
-    /** Re-renders a single edited clip (after trim, manual crop, subtitle edit, or translation) preserving history. */
+    /** Re-renders a single edited clip preserving its format/aspect ratio, trim, crop, and V4 subtitle style. */
     fun reExportClip(context: Context, edited: ClipCandidate, onDone: (Boolean) -> Unit = {}) {
         val current = _state.value
         val src = current.source
@@ -901,15 +1036,16 @@ object ClipPipelineController {
 
         activeJob = scope.launch {
             val cropEngine = SmartCropEngine()
-            ClipProcessingService.start(appCtx, "Klip ${edited.index} yeniden oluşturuluyor…")
+            ClipProcessingService.start(appCtx, "Klip ${edited.index} (${edited.aspectRatio.shortLabel}) yeniden oluşturuluyor…")
             updateIfCurrent(jobSeq) { s ->
                 s.copy(
                     isBusy = true,
-                    phaseMessage = "Klip ${edited.index} yeniden işleniyor…",
+                    phaseMessage = "Klip ${edited.index} (${edited.aspectRatio.shortLabel}) yeniden işleniyor…",
                     clips = s.clips.map { if (it.id == edited.id) edited.copy(status = ClipStatus.TRACKING, progress = 0.05f, errorMessage = null) else it }
                 )
             }
             try {
+                val editTargetAspect = edited.outputWidth.toFloat() / edited.outputHeight.toFloat().coerceAtLeast(1f)
                 val plan = cropEngine.analyzeCropPlan(
                     sourcePath = src.localFilePath,
                     startMs = edited.startMs,
@@ -918,11 +1054,13 @@ object ClipPipelineController {
                     manualFocusX = edited.manualFocusX,
                     manualFocusY = edited.manualFocusY,
                     manualZoom = edited.manualZoom,
-                    contentType = cfg.contentType
+                    contentType = cfg.contentType,
+                    targetAspect = editTargetAspect,
+                    cropSettings = cfg.cropSettings
                 )
                 val jobId = edited.jobId.ifBlank { "edit_${System.currentTimeMillis()}" }
                 val outDir = File(JobHistoryStore.jobDir(appCtx, jobId), "clips").apply { mkdirs() }
-                val outFile = File(outDir, "ravnex_edit_${System.currentTimeMillis()}_clip${edited.index}.mp4")
+                val outFile = File(outDir, "ravnex_edit_${System.currentTimeMillis()}_clip${edited.index}_${edited.aspectRatio.fileTag}.mp4")
                 val engine = ClipRenderEngine()
                 activeRenderEngine = engine
 
@@ -933,10 +1071,17 @@ object ClipPipelineController {
                         startMs = edited.startMs,
                         endMs = edited.endMs,
                         resolution = cfg.resolution,
+                        aspectRatio = edited.aspectRatio,
+                        outputWidth = edited.outputWidth,
+                        outputHeight = edited.outputHeight,
                         targetFps = cfg.fps.fps,
                         qualityProfile = cfg.qualityProfile,
+                        manualBitrateKbps = cfg.manualBitrateKbps,
+                        videoCodec = cfg.videoCodec,
+                        audioProcessMode = cfg.audioProcessMode,
                         sourceBitrateBps = src.bitrateBps,
                         cropMode = plan.resolvedMode,
+                        faceSafeMargin = cfg.cropSettings.faceSafeMargin,
                         cropTrack = plan.track,
                         subtitles = SubtitleParser.enforceNonOverlapping(edited.subtitles),
                         subtitleStyle = edited.subtitleStyle,
@@ -1174,6 +1319,13 @@ object ClipPipelineController {
     private fun formatSec(ms: Long): String {
         val total = (ms / 1000L).coerceAtLeast(0L)
         return "%d:%02d".format(total / 60L, total % 60L)
+    }
+
+    private fun availableStorageMb(dir: File): Long = try {
+        val stat = StatFs(dir.absolutePath)
+        stat.availableBytes / (1024L * 1024L)
+    } catch (_: Throwable) {
+        -1L
     }
 
     private fun updatePhase(context: Context, jobSeq: Long, message: String, progress: Float) {

@@ -114,7 +114,7 @@ object GallerySaver {
         for (clip in clips) {
             val f = clip.outputFile ?: continue
             if (!f.exists()) continue
-            saveVideoToGallery(context, f, "ravnex_clip_${clip.index}_${stamp}.mp4")
+            saveVideoToGallery(context, f, "ravnex_clip_${clip.index}_${clip.aspectRatio.fileTag}_${stamp}.mp4")
             saved++
         }
         return saved
@@ -124,10 +124,14 @@ object GallerySaver {
         val outDir = File(context.cacheDir, "exports").apply { mkdirs() }
         val zipFile = File(outDir, "ravnex_clips_${System.currentTimeMillis()}.zip")
         ZipOutputStream(FileOutputStream(zipFile)).use { zos ->
+            val usedNames = mutableSetOf<String>()
             for (clip in clips) {
                 val f = clip.outputFile ?: continue
                 if (!f.exists()) continue
-                val baseName = "ravnex_clip_${clip.index}"
+                var baseName = "ravnex_clip_${clip.index}_${clip.aspectRatio.fileTag}"
+                if (!usedNames.add(baseName)) {
+                    baseName = "${baseName}_${clip.id.take(6)}"
+                }
                 zos.putNextEntry(ZipEntry("$baseName.mp4"))
                 FileInputStream(f).use { it.copyTo(zos, 1 shl 16) }
                 zos.closeEntry()
@@ -137,6 +141,11 @@ object GallerySaver {
                     zos.putNextEntry(ZipEntry("$baseName.srt"))
                     zos.write(srt.toByteArray(Charsets.UTF_8))
                     zos.closeEntry()
+
+                    val vtt = SubtitleParser.toVtt(clip.subtitles)
+                    zos.putNextEntry(ZipEntry("$baseName.vtt"))
+                    zos.write(vtt.toByteArray(Charsets.UTF_8))
+                    zos.closeEntry()
                 }
                 clip.coverImageFile?.takeIf { it.exists() }?.let { cov ->
                     zos.putNextEntry(ZipEntry("${baseName}_cover.jpg"))
@@ -145,6 +154,7 @@ object GallerySaver {
                 }
                 clip.seo?.let { seo ->
                     val txt = buildString {
+                        appendLine("Format: ${clip.aspectRatio.labelTr} (${clip.outputWidth}×${clip.outputHeight})")
                         appendLine("Platform: ${seo.platform.labelTr}")
                         appendLine("Ana Başlık: ${seo.primaryTitle}")
                         appendLine("Alternatifler: ${seo.alternativeTitles.joinToString(" | ")}")
@@ -166,9 +176,16 @@ object GallerySaver {
 
     fun writeClipSrt(context: Context, clip: ClipCandidate): File {
         val outDir = File(context.cacheDir, "exports").apply { mkdirs() }
-        val srtFile = File(outDir, "ravnex_clip_${clip.index}.srt")
+        val srtFile = File(outDir, "ravnex_clip_${clip.index}_${clip.aspectRatio.fileTag}.srt")
         srtFile.writeText(SubtitleParser.toSrt(clip.subtitles), Charsets.UTF_8)
         return srtFile
+    }
+
+    fun writeClipVtt(context: Context, clip: ClipCandidate): File {
+        val outDir = File(context.cacheDir, "exports").apply { mkdirs() }
+        val vttFile = File(outDir, "ravnex_clip_${clip.index}_${clip.aspectRatio.fileTag}.vtt")
+        vttFile.writeText(SubtitleParser.toVtt(clip.subtitles), Charsets.UTF_8)
+        return vttFile
     }
 
     fun contentUriFor(context: Context, file: File): Uri =

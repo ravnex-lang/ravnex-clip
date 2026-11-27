@@ -157,8 +157,10 @@ object SeoGenerator {
 
         val platformTag = when (platform) {
             TargetPlatform.YOUTUBE_SHORTS -> "#Shorts"
+            TargetPlatform.YOUTUBE_LANDSCAPE -> "#YouTube"
             TargetPlatform.TIKTOK -> "#TikTok"
             TargetPlatform.INSTAGRAM_REELS -> "#Reels"
+            TargetPlatform.INSTAGRAM_FEED -> "#Instagram"
             TargetPlatform.FACEBOOK_REELS -> "#FacebookReels"
             TargetPlatform.X_VIDEO -> "#Video"
         }
@@ -180,6 +182,7 @@ object SeoGenerator {
             append(hashtags.joinToString(" "))
         }
 
+        val formatDesc = if (clip.aspectRatio.ratioW > clip.aspectRatio.ratioH) "yatay video" else "kısa video"
         return SeoPackage(
             platform = platform,
             primaryTitle = baseTitle,
@@ -191,10 +194,10 @@ object SeoGenerator {
             description = description,
             keywords = tokens.ifEmpty { listOf("kısa video", platform.shortLabel.lowercase(Locale("tr", "TR"))) },
             hashtags = hashtags,
-            youtubeTags = (tokens + listOf("shorts", "dikey video")).distinct(),
+            youtubeTags = (tokens + listOf(platform.shortLabel.lowercase(Locale("tr", "TR")), formatDesc)).distinct(),
             coverHeadline = coverWords.ifBlank { clip.title.take(24).uppercase(Locale("tr", "TR")) },
             summary = summary,
-            targetAudience = "${platform.labelTr} dikey video izleyicileri",
+            targetAudience = "${platform.labelTr} $formatDesc izleyicileri",
             hookSuggestion = if (firstSentence != null) "İlk 2 saniyede ekranda '$coverWords' vurgusu ile doğrudan konuşmaya girin."
             else "İlk 2 saniyede güçlü bir başlık metni ve net kadrajla izleyiciyi yakalayın.",
             estimatedRetentionLabel = retentionTier,

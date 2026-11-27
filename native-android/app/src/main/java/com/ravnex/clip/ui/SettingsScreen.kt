@@ -14,7 +14,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -22,15 +24,17 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ravnex.clip.BuildConfig
 import com.ravnex.clip.ai.ApiKeyStore
 import com.ravnex.clip.model.ResolutionPreset
+import com.ravnex.clip.model.VideoAspectRatio
 import com.ravnex.clip.pipeline.ClipPipelineController
 import com.ravnex.clip.storage.BackupRestoreManager
 import com.ravnex.clip.storage.GallerySaver
@@ -43,13 +47,31 @@ import kotlinx.coroutines.withContext
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
-    onImportBackupJson: () -> Unit = {}
+    onImportBackupJson: () -> Unit = {},
+    onImportEncryptedKeyVault: () -> Unit = {},
+    onOpenAccounts: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val matrix = remember { DeviceCapabilities.fullMatrix() }
     val hwSummary = remember { DeviceCapabilities.summaryText() }
+    val hevc1080Supported = remember { DeviceCapabilities.supportsHardwareHevc(1080, 1920, 30) }
+    val ultrawideCheck = remember { DeviceCapabilities.checkSupportForDimensions(2520, 1080, 30) }
     var backupBusy by remember { mutableStateOf(false) }
+    var showHelpDialog by remember { mutableStateOf(false) }
+    var vaultOptIn by remember { mutableStateOf(false) }
+    var vaultPass1 by remember { mutableStateOf("") }
+    var vaultPass2 by remember { mutableStateOf("") }
+
+    if (showHelpDialog) {
+        HelpCenterDialog(
+            onDismiss = { showHelpDialog = false },
+            onOpenAccounts = {
+                showHelpDialog = false
+                onOpenAccounts()
+            }
+        )
+    }
 
     Column(
         modifier = Modifier
@@ -58,21 +80,71 @@ fun SettingsScreen(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        Text("Ayarlar ve Donanım Tanılama", color = RavnexColors.TextPrimary, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                "Ayarlar ve Tanılama",
+                color = RavnexColors.TextPrimary,
+                fontSize = 21.sp,
+                fontWeight = FontWeight.Bold
+            )
+            OutlinedButton(onClick = { showHelpDialog = true }) {
+                Text("? Yardım Rehberi", fontSize = 11.sp, color = RavnexColors.Accent)
+            }
+        }
 
         SectionCard(
-            title = "Cihaz Kodlayıcı Raporu",
-            subtitle = "Bu telefondaki gerçek Android MediaCodec H.264 yetenekleri canlı sorgulandı."
+            title = "Uygulama İçi Yardım Merkezi & Başlangıç Rehberi",
+            subtitle = "API anahtarı alma, ASR/LLM farkı, 401/402/404/429 çözümleri, çoklu format ve altyazı rehberi."
+        ) {
+            Button(
+                onClick = { showHelpDialog = true },
+                modifier = Modifier.fillMaxWidth(),
+                colors = ButtonDefaults.buttonColors(containerColor = RavnexColors.Purple)
+            ) {
+                Text("Yardım Merkezi ve Başlangıç Rehberini Aç", fontWeight = FontWeight.Bold)
+            }
+        }
+
+        SectionCard(
+            title = "Cihaz Kodlayıcı Raporu (H.264 + H.265* + Çoklu Oran)",
+            subtitle = "Bu cihazdaki gerçek Android MediaCodec yetenekleri canlı sorgulandı."
         ) {
             Text(hwSummary, color = RavnexColors.TextSecondary, fontSize = 12.sp)
+            Spacer(Modifier.height(6.dp))
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                StatusPill(
+                    if (hevc1080Supported) "Donanım H.265 ✓" else "H.265 Yok (H.264 aktif)",
+                    if (hevc1080Supported) RavnexColors.Success else RavnexColors.TextSecondary
+                )
+                StatusPill(
+                    "21:9 (2520×1080): ${ultrawideCheck.support.labelTr}",
+                    when (ultrawideCheck.support) {
+                        SupportLevel.SUPPORTED_HW -> RavnexColors.Success
+                        SupportLevel.SUPPORTED_SW -> RavnexColors.Warning
+                        SupportLevel.UNSUPPORTED -> RavnexColors.Error
+                    }
+                )
+            }
+            ultrawideCheck.suggestedSafeDimensions?.let { (sw, sh) ->
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "Not: 21:9 için bu cihazda güvenli oran-korumalı boyut: ${sw}×${sh} (oran bozulmaz).",
+                    color = RavnexColors.Warning,
+                    fontSize = 11.sp
+                )
+            }
             Spacer(Modifier.height(10.dp))
 
             ResolutionPreset.entries.forEach { res ->
                 Text(
-                    "${res.label} (${res.width}×${res.height})${if (res.optional) " · Opsiyonel" else " · Zorunlu"}",
+                    "${res.label} (9:16 ${res.width}×${res.height} · 16:9 ${res.resolveDimensions(VideoAspectRatio.LANDSCAPE_16_9).first}×${res.resolveDimensions(VideoAspectRatio.LANDSCAPE_16_9).second})${if (res.optional) " · Opsiyonel" else " · Zorunlu"}",
                     color = RavnexColors.TextPrimary,
                     fontWeight = FontWeight.SemiBold,
-                    fontSize = 13.sp
+                    fontSize = 12.sp
                 )
                 Spacer(Modifier.height(4.dp))
                 matrix.filter { it.resolution == res }.forEach { entry ->
@@ -82,14 +154,14 @@ fun SettingsScreen(
                         SupportLevel.UNSUPPORTED -> RavnexColors.Error
                     }
                     Row(
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 1.dp),
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Text("${entry.fps.fps} FPS", color = RavnexColors.TextSecondary, fontSize = 12.sp)
+                        Text("${entry.fps.fps} FPS", color = RavnexColors.TextSecondary, fontSize = 11.sp)
                         Text(
                             "${entry.support.labelTr}${entry.encoderName?.let { " · $it" } ?: ""}",
                             color = color,
-                            fontSize = 12.sp
+                            fontSize = 11.sp
                         )
                     }
                 }
@@ -99,10 +171,10 @@ fun SettingsScreen(
 
         SectionCard(
             title = "Güvenli Yedekleme & Geri Yükleme",
-            subtitle = "Klip geçmişi, SEO/meta verileri ve özel altyazı stillerini sürüm geçişlerinde güvenle taşıyın."
+            subtitle = "Standart JSON yedeği klip geçmişi, SEO ve özel altyazı stillerini taşır; API anahtarlarını DAHİL ETMEZ."
         ) {
             Text(
-                "Güvenlik gereği API anahtarları ve OAuth jetonları yedek dosyasına KESİNLİKLE dahil edilmez (Android Keystore donanıma bağlıdır). Temiz kurulum sonrası API anahtarları bir defa yeniden girilir; medya dosyalarınız için önce klipleri Galeriye kaydedin.",
+                "Varsayılan JSON yedeği gizli anahtar içermez (güvenle paylaşılabilir/saklanabilir). Temiz kurulum öncesinde kliplerinizi Galeriye kaydedip bu yedeği alın.",
                 color = RavnexColors.TextSecondary,
                 fontSize = 12.sp
             )
@@ -118,7 +190,7 @@ fun SettingsScreen(
                             }
                             backupBusy = false
                             if (summary != null) {
-                                GallerySaver.shareFile(context, summary.file, "application/json", "RAVNEX Clip Yedeğini Kaydet/Paylaş")
+                                GallerySaver.shareFile(context, summary.file, "application/json", "RAVNEX Clip V4 Yedeğini Kaydet/Paylaş")
                                 ClipPipelineController.postToast("Yedek hazırlandı (${summary.jobCount} iş, ${summary.customStyleCount} stil · ${formatFileSize(summary.file.length())}) — API anahtarı içermez ✓")
                             } else {
                                 ClipPipelineController.postToast("Yedek dosyası oluşturulamadı.")
@@ -138,25 +210,94 @@ fun SettingsScreen(
                     Text("Geri Yükle", fontSize = 12.sp, color = RavnexColors.TextPrimary)
                 }
             }
+
+            Spacer(Modifier.height(12.dp))
+            Text("İsteğe Bağlı: Parolalı Şifreli API Anahtar Kasası (.ravnexvault)", color = RavnexColors.Purple, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+            Text(
+                "Yalnızca açık onayınız ve belirlediğiniz güçlü parola (en az 10 karakter) ile PBKDF2-SHA256 + AES-256-GCM şifrelenir. Düz metin anahtar asla dışa aktarılmaz.",
+                color = RavnexColors.TextSecondary,
+                fontSize = 11.sp
+            )
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                Checkbox(checked = vaultOptIn, onCheckedChange = { vaultOptIn = it })
+                Text(
+                    "API anahtarlarımı kendi güçlü parolamla şifreleyerek dışa aktarmayı onaylıyorum.",
+                    color = RavnexColors.TextPrimary,
+                    fontSize = 11.sp
+                )
+            }
+            if (vaultOptIn) {
+                OutlinedTextField(
+                    value = vaultPass1,
+                    onValueChange = { vaultPass1 = it },
+                    label = { Text("Kasa Parolası (en az 10 karakter)") },
+                    visualTransformation = PasswordVisualTransformation(),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(6.dp))
+                OutlinedTextField(
+                    value = vaultPass2,
+                    onValueChange = { vaultPass2 = it },
+                    label = { Text("Kasa Parolasını Doğrula") },
+                    visualTransformation = PasswordVisualTransformation(),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(8.dp))
+                Button(
+                    enabled = !backupBusy && vaultPass1.length >= 10 && vaultPass1 == vaultPass2,
+                    onClick = {
+                        backupBusy = true
+                        val pwd = vaultPass1
+                        scope.launch {
+                            val result = withContext(Dispatchers.IO) {
+                                runCatching { BackupRestoreManager.exportEncryptedApiKeyVaultFile(context, pwd) }
+                            }
+                            backupBusy = false
+                            result.onSuccess { vault ->
+                                vaultPass1 = ""
+                                vaultPass2 = ""
+                                GallerySaver.shareFile(context, vault.file, "application/octet-stream", "Şifreli API Kasasını Kaydet (.ravnexvault)")
+                                ClipPipelineController.postToast("${vault.providerCount} API anahtarı AES-256-GCM ile şifrelenip kasa dosyasına yazıldı ✓")
+                            }.onFailure { e ->
+                                ClipPipelineController.postToast("Kasa oluşturulamadı: ${e.message}")
+                            }
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = ButtonDefaults.buttonColors(containerColor = RavnexColors.Purple)
+                ) {
+                    Text("Şifreli API Kasasını Dışa Aktar (.ravnexvault)", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+            Spacer(Modifier.height(6.dp))
+            OutlinedButton(
+                enabled = !backupBusy,
+                onClick = onImportEncryptedKeyVault,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("Şifreli API Kasasından Geri Yükle (.ravnexvault)", fontSize = 12.sp, color = RavnexColors.TextPrimary)
+            }
         }
 
         SectionCard(
-            title = "İmza Durumu, Sürüm ve Geri Dönüş (V1 / V2 / V3)",
-            subtitle = "Şeffaf sertifika ve veri koruma durumu"
+            title = "İmza Durumu, Sürüm ve Geri Dönüş (V1 / V2 / V3 / V4)",
+            subtitle = "Şeffaf sertifika, TEST/RELEASE ayrımı ve veri koruma durumu"
         ) {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 StatusPill(
-                    text = if (BuildConfig.IS_PERMANENT_RELEASE_SIGNED) "Kalıcı Dağıtım İmzası ✓" else "Geçici Test İmzası ⚠",
+                    text = if (BuildConfig.IS_PERMANENT_RELEASE_SIGNED) "Kalıcı Dağıtım İmzası (RELEASE) ✓" else "Geçici TEST İmzası ⚠",
                     color = if (BuildConfig.IS_PERMANENT_RELEASE_SIGNED) RavnexColors.Success else RavnexColors.Warning
                 )
                 StatusPill("v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})", RavnexColors.Purple)
             }
             Spacer(Modifier.height(8.dp))
             Text(
-                "• Paket Kimliği: ${context.packageName} (V1/V2 ile birebir korunmuştur)\n" +
+                "• Paket Kimliği: ${context.packageName} (V1/V2/V3 ile birebir korunmuştur)\n" +
                     "• Şifreli Anahtar Deposu: ${ApiKeyStore.FILE_NAME}\n" +
-                    "• Kararlı Yedekler: V1 (stable/v1-2e9e4da) ve V2 (stable/v2 · v2.0.0-baseline-26628bd) depoda dokunulmadan saklanır.\n" +
-                    "• Önemli İmza Gerçeği: V2 geçici bir CI sertifikasıyla imzalandığı için özel anahtarı geri getirilemez; bu nedenle V2'den kalıcı imzalı V3'e ilk geçişte bir defalık temiz kurulum gerekir. GitHub Secrets'a kalıcı RAVNEX_KEYSTORE_* eklendikten sonraki tüm V3+ güncellemeleri veri kayıpsız doğrudan üstüne kurulur.",
+                    "• Korunan Dallar: V1 (stable/v1-2e9e4da), V2 (stable/v2 · v2.0.0-baseline-26628bd), V3 (stable/v3 · v3.0.0-baseline-66f4924).\n" +
+                    "• İmza Gerçeği: Geçici TEST imzalı sürümler arasında kurulum öncesi yedek alınmalı; GitHub Secrets'a kalıcı RAVNEX_KEYSTORE_* eklendiğinde sonraki tüm RELEASE güncellemeleri veri kayıpsız doğrudan üstüne kurulur.",
                 color = RavnexColors.TextSecondary,
                 fontSize = 12.sp
             )
@@ -167,9 +308,9 @@ fun SettingsScreen(
             subtitle = "Şeffaf teknik değerlendirme"
         ) {
             Text(
-                "Anahtarsız tamamen çevrimdışı Türkçe ASR (örn. Sherpa-ONNX Whisper/Zipformer) için Android APK içine 75–240 MB model + özel yerel AAR kütüphanesi gömülmesi gerekir. " +
-                    "Uygulama boyutunu ve RAM kullanımını şişirmemek için V3 sürümünde otomatik Türkçe ASR ücretsiz Groq Whisper / Gemini Audio / kendi yerel sunucunuz üzerinden çalışır; " +
-                    "ASR başarısız olduğunda sessizce atlanmaz, tekrar deneme veya altyazısız devam seçeneği sunulur. Çevrimdışı senaryolarda SRT içe aktarımı ve tam manuel altyazı editörü eksiksiz desteklenir.",
+                "Anahtarsız tamamen çevrimdışı Türkçe ASR (örn. Sherpa-ONNX Whisper) için APK'ya 75–240 MB model gömülmesi gerekir. " +
+                    "Uygulamayı hafif tutmak için otomatik Türkçe ASR ücretsiz Groq Whisper / Gemini Audio / kendi yerel sunucunuz üzerinden çalışır; " +
+                    "ASR başarısız olduğunda sessizce atlanmaz — tekrar deneme, doğrudan SRT/VTT yapıştırma veya altyazısız devam seçeneği sunulur.",
                 color = RavnexColors.TextSecondary,
                 fontSize = 12.sp
             )
@@ -190,13 +331,13 @@ fun SettingsScreen(
             }
         }
 
-        SectionCard(title = "RAVNEX Clip V3 Hakkında") {
+        SectionCard(title = "RAVNEX Clip V4 Hakkında") {
             Text("Sürüm: ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})", color = RavnexColors.TextPrimary, fontSize = 13.sp)
             Spacer(Modifier.height(4.dp))
             Text(
-                "• Reklamsız, filigransız, zorunlu ücretli API veya abonelik yoktur.\n" +
-                    "• Varsayılan Ücretsiz Mod harcama koruması ücretli API çağrılarını açık izniniz olmadan engeller.\n" +
-                    "• Video kesme, 9:16 ses-görsel akıllı kadraj V3, BT.709 CFR FPS kodlama, dengeli 2 satır altyazı yakma ve yüz-güvenli kapak üretimi cihazınızda gerçekleşir.",
+                "• Çoklu format yerel video stüdyosu: 9:16, 16:9, 1:1, 4:5, 4:3, 3:4, 21:9, Orijinal ve Özel boyut.\n" +
+                    "• Sabit boyutlu 26 profesyonel Türkçe altyazı stili + SRT/WebVTT desteği.\n" +
+                    "• Reklamsız, filigransız, aboneliksiz; Ücretsiz Mod varsayılan açıktır.",
                 color = RavnexColors.TextSecondary,
                 fontSize = 12.sp
             )

@@ -94,7 +94,7 @@ object CoverFrameExtractor {
         var rawBmp: Bitmap? = null
         return try {
             retriever.setDataSource(mp4File.absolutePath)
-            rawBmp = extractFrame(retriever, timestampMs.coerceAtLeast(0L) * 1000L, 1080) ?: return null
+            rawBmp = extractFullCoverFrame(retriever, timestampMs.coerceAtLeast(0L) * 1000L) ?: return null
             val mutable = rawBmp.copy(Bitmap.Config.ARGB_8888, true)
             val canvas = Canvas(mutable)
 
@@ -138,6 +138,20 @@ object CoverFrameExtractor {
             emptyList()
         } finally {
             runCatching { detector.close() }
+        }
+    }
+
+    private fun extractFullCoverFrame(retriever: MediaMetadataRetriever, timeUs: Long): Bitmap? {
+        return try {
+            // Preserve true output dimensions (e.g. 1080x1920, 1920x1080, 1080x1080, 2520x1080) up to 2560px long edge
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                retriever.getScaledFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 2560, 2560)
+                    ?: retriever.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+            } else {
+                retriever.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+            }
+        } catch (_: Throwable) {
+            null
         }
     }
 
@@ -198,7 +212,7 @@ object CoverFrameExtractor {
     private fun drawCoverHeadline(canvas: Canvas, headline: String, startYFraction: Float) {
         val w = canvas.width.toFloat()
         val h = canvas.height.toFloat()
-        val scale = w / 1080f
+        val scale = (minOf(w, h) / 1080f).coerceIn(0.35f, 2.2f)
         val trLocale = Locale.forLanguageTag("tr-TR")
 
         val isTopBand = startYFraction < 0.45f
@@ -225,7 +239,7 @@ object CoverFrameExtractor {
         val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
             typeface = Typeface.create("sans-serif-black", Typeface.BOLD)
             color = Color.rgb(255, 232, 48)
-            textSize = 70f * scale
+            textSize = 68f * scale
             textAlign = Paint.Align.LEFT
             setShadowLayer(12f * scale, 0f, 5f * scale, Color.argb(220, 0, 0, 0))
         }
@@ -236,11 +250,11 @@ object CoverFrameExtractor {
             strokeJoin = Paint.Join.ROUND
             clearShadowLayer()
         }
-        val safeW = w * 0.84f
-        var textSize = 70f * scale
+        val safeW = w * (if (w > h * 1.4f) 0.78f else 0.84f)
+        var textSize = 68f * scale
         val upper = headline.uppercase(trLocale)
         var lines = SubtitleLayoutMath.wrapByPixelWidth(upper, safeW, 2) { fillPaint.measureText(it) }
-        while (textSize > 32f * scale && lines.any { fillPaint.measureText(it) > safeW }) {
+        while (textSize > 30f * scale && lines.any { fillPaint.measureText(it) > safeW }) {
             textSize *= 0.92f
             fillPaint.textSize = textSize
             strokePaint.textSize = textSize

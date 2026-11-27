@@ -317,10 +317,21 @@ object SubtitleParser {
     }
 
     fun toSrt(cues: List<SubtitleCue>, useTranslated: Boolean = false): String = buildString {
-        cues.sortedBy { it.startMs }.forEachIndexed { idx, cue ->
+        enforceNonOverlapping(cues).forEachIndexed { idx, cue ->
             val content = if (useTranslated && !cue.translatedText.isNullOrBlank()) cue.translatedText else cue.text
             append(idx + 1).append('\n')
             append(formatSrtTime(cue.startMs)).append(" --> ").append(formatSrtTime(cue.endMs)).append('\n')
+            append(content.trim()).append("\n\n")
+        }
+    }
+
+    /** Exports valid UTF-8 WebVTT with strictly monotonic, clip-relative zero-based timestamps. */
+    fun toVtt(cues: List<SubtitleCue>, useTranslated: Boolean = false): String = buildString {
+        append("WEBVTT\n\n")
+        enforceNonOverlapping(cues).forEachIndexed { idx, cue ->
+            val content = if (useTranslated && !cue.translatedText.isNullOrBlank()) cue.translatedText else cue.text
+            append(idx + 1).append('\n')
+            append(formatVttTime(cue.startMs)).append(" --> ").append(formatVttTime(cue.endMs)).append('\n')
             append(content.trim()).append("\n\n")
         }
     }
@@ -346,6 +357,33 @@ object SubtitleParser {
         return enforceNonOverlapping(out)
     }
 
+    /** Parses standard WebVTT (both HH:MM:SS.mmm and MM:SS.mmm cue lines) cleanly with overlap check. */
+    fun parseVtt(vtt: String): List<SubtitleCue> {
+        val cleaned = vtt.replace("\r\n", "\n").removePrefix("\uFEFF").trim()
+        val blocks = cleaned.split(Regex("\n\\s*\n"))
+        val fullRegex = Regex("(?:(\\d{2}):)?(\\d{2}):(\\d{2})[.](\\d{3})\\s*-->\\s*(?:(\\d{2}):)?(\\d{2}):(\\d{2})[.](\\d{3})")
+        val out = mutableListOf<SubtitleCue>()
+        for (block in blocks) {
+            val lines = block.lines().map { it.trim() }.filter { it.isNotEmpty() }
+            if (lines.isEmpty() || lines.first().startsWith("WEBVTT", ignoreCase = true) || lines.first().startsWith("NOTE")) {
+                continue
+            }
+            val matchIdx = lines.indexOfFirst { fullRegex.containsMatchIn(it) }
+            if (matchIdx < 0) continue
+            val m = fullRegex.find(lines[matchIdx]) ?: continue
+            val g = m.groupValues
+            val start = toMs(g[1].ifBlank { "00" }, g[2], g[3], g[4])
+            val end = toMs(g[5].ifBlank { "00" }, g[6], g[7], g[8]).coerceAtLeast(start + 200L)
+            val text = lines.drop(matchIdx + 1).joinToString(" ")
+                .replace(Regex("<[^>]+>"), "")
+                .trim()
+            if (text.isNotEmpty()) {
+                out += SubtitleCue(startMs = start, endMs = end, text = text, hasRealWordTimestamps = false)
+            }
+        }
+        return enforceNonOverlapping(out)
+    }
+
     private fun tokenJaccard(a: String, b: String): Float {
         val ta = a.replace(Regex("[^a-zçğıöşü0-9\\s]"), " ").split(Regex("\\s+")).filter { it.isNotEmpty() }.toSet()
         val tb = b.replace(Regex("[^a-zçğıöşü0-9\\s]"), " ").split(Regex("\\s+")).filter { it.isNotEmpty() }.toSet()
@@ -365,6 +403,15 @@ object SubtitleParser {
         val seconds = (safe % 60_000L) / 1_000L
         val millis = safe % 1_000L
         return String.format(Locale.US, "%02d:%02d:%02d,%03d", hours, minutes, seconds, millis)
+    }
+
+    fun formatVttTime(ms: Long): String {
+        val safe = ms.coerceAtLeast(0L)
+        val hours = safe / 3_600_000L
+        val minutes = (safe % 3_600_000L) / 60_000L
+        val seconds = (safe % 60_000L) / 1_000L
+        val millis = safe % 1_000L
+        return String.format(Locale.US, "%02d:%02d:%02d.%03d", hours, minutes, seconds, millis)
     }
 
     fun extractJsonArray(raw: String): String? {

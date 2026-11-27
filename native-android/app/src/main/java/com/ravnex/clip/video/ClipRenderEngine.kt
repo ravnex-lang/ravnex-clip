@@ -22,16 +22,19 @@ import android.os.HandlerThread
 import android.util.Log
 import android.view.Surface
 import com.ravnex.clip.crop.CropTrackMath
+import com.ravnex.clip.model.AudioProcessMode
 import com.ravnex.clip.model.CropKeyframe
 import com.ravnex.clip.model.CropMode
 import com.ravnex.clip.model.EnhancementConfig
 import com.ravnex.clip.model.ExportedVideoInfo
-import com.ravnex.clip.model.NormalizedCropRect
+import com.ravnex.clip.model.OutputDimensionMath
 import com.ravnex.clip.model.QualityProfile
 import com.ravnex.clip.model.ResolutionPreset
 import com.ravnex.clip.model.SubtitleAnimation
 import com.ravnex.clip.model.SubtitleCue
 import com.ravnex.clip.model.SubtitleStyle
+import com.ravnex.clip.model.VideoAspectRatio
+import com.ravnex.clip.model.VideoCodecPreference
 import com.ravnex.clip.subtitle.SubtitleRenderer
 import java.io.File
 import java.nio.ByteBuffer
@@ -46,10 +49,17 @@ data class ClipRenderRequest(
     val startMs: Long,
     val endMs: Long,
     val resolution: ResolutionPreset = ResolutionPreset.FHD_1080P,
+    val aspectRatio: VideoAspectRatio = VideoAspectRatio.VERTICAL_9_16,
+    val outputWidth: Int? = null,
+    val outputHeight: Int? = null,
     val targetFps: Int = 30,
     val qualityProfile: QualityProfile = QualityProfile.HIGH,
+    val manualBitrateKbps: Int? = null,
+    val videoCodec: VideoCodecPreference = VideoCodecPreference.H264_COMPATIBLE,
+    val audioProcessMode: AudioProcessMode = AudioProcessMode.SPEECH_NORMALIZE_LIMITER,
     val sourceBitrateBps: Long = 0L,
     val cropMode: CropMode = CropMode.SMART_AUTO,
+    val faceSafeMargin: Float = 0.36f,
     val cropTrack: List<CropKeyframe> = emptyList(),
     val subtitles: List<SubtitleCue> = emptyList(),
     val subtitleStyle: SubtitleStyle = SubtitleStyle(),
@@ -64,18 +74,11 @@ data class ClipRenderResult(
 )
 
 /**
- * Production OpenGL ES 2.0 + EGL + MediaCodec + MediaMuxer 9:16 video transcoder.
- *
- * Root-cause fixes implemented:
- *  1. Eliminates Media3 "Video frame processing error" via a self-contained EGL14 GPU pipeline with
- *     HW -> HW-no-profile -> SW AVC encoder fallback and deterministic per-clip resource teardown.
- *  2. Exact CFR FPS control (24/30/45/60/90/120 FPS) via EGLExt.eglPresentationTimeANDROID
- *     using monotonic exact frame pacing (never feeds wallclock timestamps to decoder).
- *  3. Professional image quality: single-pass 1080x1920/2K/4K H.264 High/Main profile with adaptive
- *     quality profiles (SOURCE_PRESERVE/BALANCED/HIGH/MAXIMUM) + optional GPU enhancement.
- *  4. True per-frame dynamic 9:16 crop + SPLIT_SCREEN + GAMING_FACECAM + FIT + BLUR_BG on GPU.
- *  5. Crisp per-line independently centered Turkish subtitles alpha-blended in the same GPU pass.
- *  6. Bulletproof audio: AAC passthrough OR automatic transcode to AAC-LC with soft peak limiter & sync.
+ * Production V4 Multi-Format OpenGL ES 2.0 + EGL + MediaCodec + MediaMuxer Video Studio Engine.
+ * Supports 9:16, 16:9, 1:1, 4:5, 4:3, 3:4, 21:9, Original & Custom even dimensions,
+ * exact CFR FPS (24/30/45/60 + optional 90/120), BT.709 SDR, H.264 + optional HW H.265,
+ * aspect-aware dynamic crop / SPLIT_SCREEN / GAMING_FACECAM / FIT / BLUR_BG,
+ * Fixed-Size natural-paginated Turkish subtitle burn-in, and selectable audio processing.
  */
 class ClipRenderEngine {
 
@@ -97,22 +100,38 @@ class ClipRenderEngine {
         if (req.endMs <= req.startMs + 300L) {
             return ClipRenderResult(false, null, errorMessage = "Geçersiz klip aralığı (${req.startMs}–${req.endMs} ms).")
         }
-        val outW = req.resolution.width - (req.resolution.width % 2)
-        val outH = req.resolution.height - (req.resolution.height % 2)
+        val rawW = req.outputWidth ?: req.resolution.width
+        val rawH = req.outputHeight ?: req.resolution.height
+        val outW = OutputDimensionMath.toEven(rawW, 240, 4096)
+        val outH = OutputDimensionMath.toEven(rawH, 240, 4096)
         val fps = req.targetFps.coerceIn(15, 120)
-        val bitrate = req.resolution.recommendedBitrate(fps, req.qualityProfile, req.sourceBitrateBps)
+        val bitrate = OutputDimensionMath.recommendedBitrateBps(
+            width = outW,
+            height = outH,
+            fps = fps,
+            quality = req.qualityProfile,
+            sourceBitrateBps = req.sourceBitrateBps,
+            manualBitrateKbps = req.manualBitrateKbps
+        )
 
-        // Try capable encoders in priority order (HW first, then SW fallback) so a single codec quirk never crashes export.
-        val candidates = DeviceCapabilities.findEncodersFor(outW, outH, fps)
         val attempts = mutableListOf<EncoderAttempt>()
-        for (c in candidates) {
-            if (c.supportsHighProfile) attempts += EncoderAttempt(c.name, c.isHardware, MediaCodecInfo.CodecProfileLevel.AVCProfileHigh)
-            if (c.supportsMainProfile) attempts += EncoderAttempt(c.name, c.isHardware, MediaCodecInfo.CodecProfileLevel.AVCProfileMain)
-            attempts += EncoderAttempt(c.name, c.isHardware, null)
+        // Optional HW H.265/HEVC ONLY if user explicitly picked it and device advertises real HW HEVC!
+        if (req.videoCodec == VideoCodecPreference.H265_HEVC_OPTIONAL) {
+            val hevcHw = DeviceCapabilities.findEncodersFor(outW, outH, fps, MediaFormat.MIMETYPE_VIDEO_HEVC).filter { it.isHardware }
+            for (c in hevcHw) {
+                if (c.supportsMainProfile) attempts += EncoderAttempt(c.name, true, MediaCodecInfo.CodecProfileLevel.HEVCProfileMain, MediaFormat.MIMETYPE_VIDEO_HEVC)
+                attempts += EncoderAttempt(c.name, true, null, MediaFormat.MIMETYPE_VIDEO_HEVC)
+            }
+        }
+        // Mandatory H.264/AVC pipeline (HW first, then SW fallback)
+        val avcCandidates = DeviceCapabilities.findEncodersFor(outW, outH, fps, MediaFormat.MIMETYPE_VIDEO_AVC)
+        for (c in avcCandidates) {
+            if (c.supportsHighProfile) attempts += EncoderAttempt(c.name, c.isHardware, MediaCodecInfo.CodecProfileLevel.AVCProfileHigh, MediaFormat.MIMETYPE_VIDEO_AVC)
+            if (c.supportsMainProfile) attempts += EncoderAttempt(c.name, c.isHardware, MediaCodecInfo.CodecProfileLevel.AVCProfileMain, MediaFormat.MIMETYPE_VIDEO_AVC)
+            attempts += EncoderAttempt(c.name, c.isHardware, null, MediaFormat.MIMETYPE_VIDEO_AVC)
         }
         if (attempts.isEmpty()) {
-            // Last resort: let Android choose default AVC encoder (will fail honestly if truly unsupported).
-            attempts += EncoderAttempt(null, false, null)
+            attempts += EncoderAttempt(null, false, null, MediaFormat.MIMETYPE_VIDEO_AVC)
         }
 
         val errors = mutableListOf<String>()
@@ -125,18 +144,27 @@ class ClipRenderEngine {
                 val elapsed = (System.currentTimeMillis() - startedMs).coerceAtLeast(1L)
                 return res.copy(info = res.info?.copy(renderDurationMs = elapsed))
             }
-            errors += "${attempt.codecName ?: "default"}(profile=${attempt.profile ?: "auto"}): ${res.errorMessage}"
+            errors += "${attempt.codecName ?: attempt.mimeType}(profile=${attempt.profile ?: "auto"}): ${res.errorMessage}"
             Log.w(TAG, "Attempt failed -> ${errors.last()}")
         }
+        val capCheck = DeviceCapabilities.checkSupportForDimensions(outW, outH, fps, req.videoCodec)
+        val suggestion = capCheck.suggestedSafeDimensions?.let { (sw, sh) ->
+            " Oranı koruyan güvenli boyut önerisi: ${sw}×${sh}."
+        }.orEmpty()
         return ClipRenderResult(
             success = false,
             outputFile = null,
-            errorMessage = "Video kodlama başarısız (${outW}×${outH} @ ${fps} FPS). " +
+            errorMessage = "Video kodlama başarısız (${outW}×${outH} @ ${fps} FPS).$suggestion " +
                 (errors.lastOrNull() ?: "Cihaz kodlayıcısı bu formatı desteklemiyor.")
         )
     }
 
-    private data class EncoderAttempt(val codecName: String?, val isHardware: Boolean, val profile: Int?)
+    private data class EncoderAttempt(
+        val codecName: String?,
+        val isHardware: Boolean,
+        val profile: Int?,
+        val mimeType: String = MediaFormat.MIMETYPE_VIDEO_AVC
+    )
 
     private fun renderWithAttempt(
         req: ClipRenderRequest,
@@ -150,6 +178,7 @@ class ClipRenderEngine {
         val startUs = req.startMs * 1000L
         val endUs = req.endMs * 1000L
         val clipDurUs = endUs - startUs
+        val outAspect = outW.toFloat() / outH.toFloat().coerceAtLeast(1f)
 
         val extractor = MediaExtractor()
         var decoder: MediaCodec? = null
@@ -181,23 +210,41 @@ class ClipRenderEngine {
             val srcDisplayW = if (normRot == 90 || normRot == 270) codedH else codedW
             val srcDisplayH = if (normRot == 90 || normRot == 270) codedW else codedH
 
-            // Prepare audio track format BEFORE starting muxer (transcode non-AAC to temp M4A cleanly).
+            // Prepare audio track respecting user's AudioProcessMode (Original / Normalize+Limiter / Clarity+Denoise)
             var audioSourcePath: String? = null
             var audioSourceTrack = -1
             var audioStartUs = startUs
             var audioEndUs = endUs
             var muxAudioFormat: MediaFormat? = null
+            var resolvedAudioMode = "Sessiz"
 
             if (aTrack >= 0) {
                 val rawAudioFmt = extractor.getTrackFormat(aTrack)
                 val aMime = rawAudioFmt.getString(MediaFormat.KEY_MIME).orEmpty()
-                if (aMime.equals(MediaFormat.MIMETYPE_AUDIO_AAC, ignoreCase = true) && rawAudioFmt.containsKey("csd-0")) {
+                val canPassthroughAac = aMime.equals(MediaFormat.MIMETYPE_AUDIO_AAC, ignoreCase = true) && rawAudioFmt.containsKey("csd-0")
+                val wantsDsp = req.audioProcessMode != AudioProcessMode.ORIGINAL_PASSTHROUGH
+
+                if (!wantsDsp && canPassthroughAac) {
                     audioSourcePath = req.sourcePath
                     audioSourceTrack = aTrack
                     muxAudioFormat = rawAudioFmt
+                    resolvedAudioMode = "Orijinal AAC"
                 } else {
                     val tmpAac = File(req.outputFile.parentFile, ".tmp_aac_${System.nanoTime()}.m4a")
-                    if (AudioExtractor.transcodeSegmentToAacM4a(req.sourcePath, aTrack, startUs, endUs, tmpAac, 192_000, forceMono = false)) {
+                    val useClarity = req.audioProcessMode == AudioProcessMode.SPEECH_CLARITY_DENOISE
+                    val useLimiter = req.audioProcessMode != AudioProcessMode.ORIGINAL_PASSTHROUGH
+                    val okTranscode = AudioExtractor.transcodeSegmentToAacM4a(
+                        sourcePath = req.sourcePath,
+                        audioTrack = aTrack,
+                        startUs = startUs,
+                        endUs = endUs,
+                        outFile = tmpAac,
+                        bitrateBps = 192_000,
+                        forceMono = false,
+                        applySoftLimiter = useLimiter,
+                        clarityDenoise = useClarity
+                    )
+                    if (okTranscode) {
                         tempTranscodedAudio = tmpAac
                         val probeEx = MediaExtractor()
                         try {
@@ -208,48 +255,60 @@ class ClipRenderEngine {
                                 audioStartUs = 0L
                                 audioEndUs = clipDurUs + 100_000L
                                 muxAudioFormat = probeEx.getTrackFormat(0)
+                                resolvedAudioMode = req.audioProcessMode.labelTr
                             }
                         } finally {
                             runCatching { probeEx.release() }
                         }
+                    } else if (canPassthroughAac) {
+                        // Safe fallback to AAC passthrough if DSP transcode failed on an exotic audio codec
+                        tmpAac.delete()
+                        audioSourcePath = req.sourcePath
+                        audioSourceTrack = aTrack
+                        muxAudioFormat = rawAudioFmt
+                        resolvedAudioMode = "Orijinal AAC (yedek)"
                     }
                 }
             }
 
-            // Configure H.264 encoder with Surface input + V3 QualityProfile & BT.709 SDR color fidelity
-            val encFormat = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, outW, outH).apply {
+            // Configure H.264 / optional HW H.265 encoder with Surface input + BT.709 SDR color metadata
+            val isHevc = attempt.mimeType.equals(MediaFormat.MIMETYPE_VIDEO_HEVC, ignoreCase = true)
+            val encFormat = MediaFormat.createVideoFormat(attempt.mimeType, outW, outH).apply {
                 setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
                 setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
                 setInteger(MediaFormat.KEY_FRAME_RATE, fps)
                 setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, req.qualityProfile.iFrameIntervalSec)
-                // Explicit BT.709 SDR limited range avoids washed-out gamma shifts across HyperOS/YouTube/Reels
                 setInteger(MediaFormat.KEY_COLOR_STANDARD, MediaFormat.COLOR_STANDARD_BT709)
                 setInteger(MediaFormat.KEY_COLOR_TRANSFER, MediaFormat.COLOR_TRANSFER_SDR_VIDEO)
                 setInteger(MediaFormat.KEY_COLOR_RANGE, MediaFormat.COLOR_RANGE_LIMITED)
                 if (attempt.profile != null) {
                     setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR)
                     setInteger(MediaFormat.KEY_PROFILE, attempt.profile)
-                    val level = when {
-                        outW >= 2160 || fps >= 90 -> MediaCodecInfo.CodecProfileLevel.AVCLevel52
-                        outW >= 1440 || fps >= 60 -> MediaCodecInfo.CodecProfileLevel.AVCLevel5
-                        else -> MediaCodecInfo.CodecProfileLevel.AVCLevel42
+                    val maxEdge = maxOf(outW, outH)
+                    if (!isHevc) {
+                        val level = when {
+                            maxEdge >= 2520 || fps >= 90 -> MediaCodecInfo.CodecProfileLevel.AVCLevel52
+                            maxEdge >= 1920 || fps >= 60 -> MediaCodecInfo.CodecProfileLevel.AVCLevel5
+                            else -> MediaCodecInfo.CodecProfileLevel.AVCLevel42
+                        }
+                        setInteger(MediaFormat.KEY_LEVEL, level)
                     }
-                    setInteger(MediaFormat.KEY_LEVEL, level)
                 }
             }
 
             encoder = if (attempt.codecName != null) {
                 MediaCodec.createByCodecName(attempt.codecName)
             } else {
-                MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+                MediaCodec.createEncoderByType(attempt.mimeType)
             }
-            val actualEncoderName = runCatching { encoder.name }.getOrElse { attempt.codecName ?: "avc" }
+            val actualEncoderName = runCatching { encoder.name }.getOrElse { attempt.codecName ?: attempt.mimeType }
             encoder.configure(encFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
             val encoderInputSurface = encoder.createInputSurface()
             encoder.start()
 
             // Initialize EGL14 context + GLES20 shaders bound to encoder's Surface on THIS worker thread.
-            eglHelper = EglRenderSession(encoderInputSurface, outW, outH, req.subtitleStyle)
+            eglHelper = EglRenderSession(encoderInputSurface, outW, outH, req.subtitleStyle, req.faceSafeMargin)
+            val preparedCues = eglHelper.prepareCues(req.subtitles)
             val oesTexId = eglHelper.oesTextureId
 
             frameThread = HandlerThread("RavnexSurfaceFrame").apply { start() }
@@ -349,7 +408,7 @@ class ClipRenderEngine {
                     srcDisplayH = srcDisplayH,
                     cropMode = req.cropMode,
                     kf = kf,
-                    cues = req.subtitles,
+                    cues = preparedCues,
                     clipTimeMs = tMs,
                     enhancement = req.enhancement
                 )
@@ -445,8 +504,13 @@ class ClipRenderEngine {
             muxer.release()
             muxer = null
 
-            val verified = MediaInspector.verifyExportedMp4(req.outputFile, actualEncoderName)
-                ?: return ClipRenderResult(false, null, errorMessage = "MP4 dosyası oluşturuldu ancak doğrulanamadı.")
+            val verified = MediaInspector.verifyExportedMp4(
+                file = req.outputFile,
+                encoderUsed = actualEncoderName,
+                expectedAspect = outAspect,
+                aspectRatioLabel = req.aspectRatio.shortLabel,
+                audioModeUsed = resolvedAudioMode
+            ) ?: return ClipRenderResult(false, null, errorMessage = "MP4 dosyası oluşturuldu ancak doğrulanamadı.")
 
             onProgress(1f)
             return ClipRenderResult(true, req.outputFile, verified)
@@ -542,7 +606,8 @@ class ClipRenderEngine {
         surface: Surface,
         private val outW: Int,
         private val outH: Int,
-        subtitleStyle: SubtitleStyle
+        subtitleStyle: SubtitleStyle,
+        private val faceSafeMargin: Float = 0.36f
     ) {
         private var eglDisplay: EGLDisplay = EGL14.EGL_NO_DISPLAY
         private var eglContext: EGLContext = EGL14.EGL_NO_CONTEXT
@@ -643,6 +708,9 @@ class ClipRenderEngine {
             overlayUvBuf = makeFloatBuf(floatArrayOf(0f, 1f, 1f, 1f, 0f, 0f, 1f, 0f))
         }
 
+        fun prepareCues(cues: List<SubtitleCue>): List<SubtitleCue> =
+            subtitleRenderer.prepareCuesForCanvas(cues, outW, outH)
+
         fun drawFrame(
             stMatrix: FloatArray,
             sourceRotationDegrees: Int,
@@ -659,7 +727,7 @@ class ClipRenderEngine {
             GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
             GLES20.glDisable(GLES20.GL_BLEND)
 
-            // Guard against decoders that didn't bake container rotation into stMatrix.
+            val outAspect = outW.toFloat() / outH.toFloat().coerceAtLeast(1f)
             val effectiveMatrix = buildEffectiveTexMatrix(stMatrix, sourceRotationDegrees)
 
             GLES20.glUseProgram(videoProgram)
@@ -682,8 +750,10 @@ class ClipRenderEngine {
                     )
                 }
                 CropMode.BLUR_BG -> {
-                    // Pass 1: Zoomed blurred 9:16 background filling the frame
-                    val bgCrop = CropTrackMath.toNormalizedCropRect(srcDisplayW, srcDisplayH, 0.5f, 0.5f, 1.0f)
+                    // Pass 1: Zoomed blurred background filling ANY target aspect cleanly (never stretched!)
+                    val bgCrop = CropTrackMath.toNormalizedCropRect(
+                        srcDisplayW, srcDisplayH, 0.5f, 0.5f, 1.0f, targetAspect = outAspect
+                    )
                     drawVideoQuad(
                         left = bgCrop.left,
                         bottom = 1f - bgCrop.top - bgCrop.height,
@@ -692,7 +762,7 @@ class ClipRenderEngine {
                         quadBounds = floatArrayOf(-1f, -1f, 1f, 1f),
                         blur = 1.0f, sharp = 0f, contrast = 0.88f, sat = 0.95f
                     )
-                    // Pass 2: Crisp uncropped foreground centered on top
+                    // Pass 2: Crisp uncropped foreground centered on top preserving true source ratio
                     val fgBounds = fitBounds(srcDisplayW, srcDisplayH, outW, outH)
                     drawVideoQuad(
                         left = 0f, bottom = 0f, width = 1f, height = 1f,
@@ -701,84 +771,132 @@ class ClipRenderEngine {
                     )
                 }
                 CropMode.SPLIT_SCREEN -> {
-                    // Dual-speaker vertical split: top half = Speaker A, bottom half = Speaker B, crisp center seam.
-                    val halfAspect = outW.toFloat() / (outH * 0.498f)
-                    val topCrop = CropTrackMath.toNormalizedCropRect(
-                        srcDisplayW, srcDisplayH,
-                        focusX = kf.centerX,
-                        focusY = kf.centerY,
-                        zoom = kf.zoom.coerceIn(1.0f, 1.45f),
-                        targetAspect = halfAspect
-                    )
-                    drawVideoQuad(
-                        left = topCrop.left,
-                        bottom = 1f - topCrop.top - topCrop.height,
-                        width = topCrop.width,
-                        height = topCrop.height,
-                        quadBounds = floatArrayOf(-1f, 0.004f, 1f, 1f),
-                        blur = 0f, sharp = sharp, contrast = contrast, sat = sat
-                    )
-                    val botCrop = CropTrackMath.toNormalizedCropRect(
-                        srcDisplayW, srcDisplayH,
-                        focusX = kf.secondaryX,
-                        focusY = kf.secondaryY,
-                        zoom = kf.secondaryZoom.coerceIn(1.0f, 1.45f),
-                        targetAspect = halfAspect
-                    )
-                    drawVideoQuad(
-                        left = botCrop.left,
-                        bottom = 1f - botCrop.top - botCrop.height,
-                        width = botCrop.width,
-                        height = botCrop.height,
-                        quadBounds = floatArrayOf(-1f, -1f, 1f, -0.004f),
-                        blur = 0f, sharp = sharp, contrast = contrast, sat = sat
-                    )
+                    if (outAspect < 1.0f) {
+                        // Portrait (9:16, 4:5, 3:4): Top = Speaker A, Bottom = Speaker B, crisp horizontal seam
+                        val halfAspect = outW.toFloat() / (outH * 0.498f)
+                        val topCrop = CropTrackMath.toNormalizedCropRect(
+                            srcDisplayW, srcDisplayH,
+                            focusX = kf.centerX, focusY = kf.centerY,
+                            zoom = kf.zoom.coerceIn(1.0f, 1.45f),
+                            targetAspect = halfAspect, faceSafeMargin = faceSafeMargin
+                        )
+                        drawVideoQuad(
+                            left = topCrop.left, bottom = 1f - topCrop.top - topCrop.height,
+                            width = topCrop.width, height = topCrop.height,
+                            quadBounds = floatArrayOf(-1f, 0.004f, 1f, 1f),
+                            blur = 0f, sharp = sharp, contrast = contrast, sat = sat
+                        )
+                        val botCrop = CropTrackMath.toNormalizedCropRect(
+                            srcDisplayW, srcDisplayH,
+                            focusX = kf.secondaryX, focusY = kf.secondaryY,
+                            zoom = kf.secondaryZoom.coerceIn(1.0f, 1.45f),
+                            targetAspect = halfAspect, faceSafeMargin = faceSafeMargin
+                        )
+                        drawVideoQuad(
+                            left = botCrop.left, bottom = 1f - botCrop.top - botCrop.height,
+                            width = botCrop.width, height = botCrop.height,
+                            quadBounds = floatArrayOf(-1f, -1f, 1f, -0.004f),
+                            blur = 0f, sharp = sharp, contrast = contrast, sat = sat
+                        )
+                    } else {
+                        // Square / Landscape / Ultrawide (1:1, 4:3, 16:9, 21:9): Side-by-side Left A | Right B
+                        val halfAspect = (outW * 0.498f) / outH.toFloat()
+                        val leftCrop = CropTrackMath.toNormalizedCropRect(
+                            srcDisplayW, srcDisplayH,
+                            focusX = kf.centerX, focusY = kf.centerY,
+                            zoom = kf.zoom.coerceIn(1.0f, 1.40f),
+                            targetAspect = halfAspect, faceSafeMargin = faceSafeMargin
+                        )
+                        drawVideoQuad(
+                            left = leftCrop.left, bottom = 1f - leftCrop.top - leftCrop.height,
+                            width = leftCrop.width, height = leftCrop.height,
+                            quadBounds = floatArrayOf(-1f, -1f, -0.004f, 1f),
+                            blur = 0f, sharp = sharp, contrast = contrast, sat = sat
+                        )
+                        val rightCrop = CropTrackMath.toNormalizedCropRect(
+                            srcDisplayW, srcDisplayH,
+                            focusX = kf.secondaryX, focusY = kf.secondaryY,
+                            zoom = kf.secondaryZoom.coerceIn(1.0f, 1.40f),
+                            targetAspect = halfAspect, faceSafeMargin = faceSafeMargin
+                        )
+                        drawVideoQuad(
+                            left = rightCrop.left, bottom = 1f - rightCrop.top - rightCrop.height,
+                            width = rightCrop.width, height = rightCrop.height,
+                            quadBounds = floatArrayOf(0.004f, -1f, 1f, 1f),
+                            blur = 0f, sharp = sharp, contrast = contrast, sat = sat
+                        )
+                    }
                 }
                 CropMode.GAMING_FACECAM -> {
-                    // Top 31%: corner facecam close-up; Bottom 69%: main gameplay / presentation feed.
-                    val camAspect = outW.toFloat() / (outH * 0.31f)
-                    val camCrop = CropTrackMath.toNormalizedCropRect(
-                        srcDisplayW, srcDisplayH,
-                        focusX = kf.secondaryX,
-                        focusY = kf.secondaryY,
-                        zoom = kf.secondaryZoom.coerceIn(1.1f, 2.2f),
-                        targetAspect = camAspect
-                    )
-                    drawVideoQuad(
-                        left = camCrop.left,
-                        bottom = 1f - camCrop.top - camCrop.height,
-                        width = camCrop.width,
-                        height = camCrop.height,
-                        quadBounds = floatArrayOf(-1f, 0.38f, 1f, 1f),
-                        blur = 0f, sharp = sharp, contrast = contrast, sat = sat
-                    )
-                    val gameAspect = outW.toFloat() / (outH * 0.686f)
-                    val gameCrop = CropTrackMath.toNormalizedCropRect(
-                        srcDisplayW, srcDisplayH,
-                        focusX = kf.centerX,
-                        focusY = kf.centerY,
-                        zoom = 1.0f,
-                        targetAspect = gameAspect
-                    )
-                    drawVideoQuad(
-                        left = gameCrop.left,
-                        bottom = 1f - gameCrop.top - gameCrop.height,
-                        width = gameCrop.width,
-                        height = gameCrop.height,
-                        quadBounds = floatArrayOf(-1f, -1f, 1f, 0.372f),
-                        blur = 0f, sharp = sharp, contrast = contrast, sat = sat
-                    )
+                    if (outAspect < 0.95f) {
+                        // Portrait: Top 31% corner facecam close-up; Bottom 68.6% HUD-safe gameplay
+                        val camAspect = outW.toFloat() / (outH * 0.31f)
+                        val camCrop = CropTrackMath.toNormalizedCropRect(
+                            srcDisplayW, srcDisplayH,
+                            focusX = kf.secondaryX, focusY = kf.secondaryY,
+                            zoom = kf.secondaryZoom.coerceIn(1.1f, 2.2f),
+                            targetAspect = camAspect
+                        )
+                        drawVideoQuad(
+                            left = camCrop.left, bottom = 1f - camCrop.top - camCrop.height,
+                            width = camCrop.width, height = camCrop.height,
+                            quadBounds = floatArrayOf(-1f, 0.38f, 1f, 1f),
+                            blur = 0f, sharp = sharp, contrast = contrast, sat = sat
+                        )
+                        val gameAspect = outW.toFloat() / (outH * 0.686f)
+                        val gameCrop = CropTrackMath.toNormalizedCropRect(
+                            srcDisplayW, srcDisplayH,
+                            focusX = kf.centerX, focusY = kf.centerY,
+                            zoom = 1.0f, targetAspect = gameAspect
+                        )
+                        drawVideoQuad(
+                            left = gameCrop.left, bottom = 1f - gameCrop.top - gameCrop.height,
+                            width = gameCrop.width, height = gameCrop.height,
+                            quadBounds = floatArrayOf(-1f, -1f, 1f, 0.372f),
+                            blur = 0f, sharp = sharp, contrast = contrast, sat = sat
+                        )
+                    } else {
+                        // Square / Landscape / Ultrawide: Full HUD-safe gameplay + crisp top-right PiP facecam
+                        val gameCrop = CropTrackMath.toNormalizedCropRect(
+                            srcDisplayW, srcDisplayH,
+                            focusX = kf.centerX, focusY = kf.centerY,
+                            zoom = 1.0f, targetAspect = outAspect
+                        )
+                        drawVideoQuad(
+                            left = gameCrop.left, bottom = 1f - gameCrop.top - gameCrop.height,
+                            width = gameCrop.width, height = gameCrop.height,
+                            quadBounds = floatArrayOf(-1f, -1f, 1f, 1f),
+                            blur = 0f, sharp = sharp, contrast = contrast, sat = sat
+                        )
+                        val pipWFrac = 0.27f
+                        val pipHFrac = 0.30f
+                        val camAspect = (outW * pipWFrac) / (outH * pipHFrac)
+                        val camCrop = CropTrackMath.toNormalizedCropRect(
+                            srcDisplayW, srcDisplayH,
+                            focusX = kf.secondaryX, focusY = kf.secondaryY,
+                            zoom = kf.secondaryZoom.coerceIn(1.1f, 2.0f),
+                            targetAspect = camAspect
+                        )
+                        drawVideoQuad(
+                            left = camCrop.left, bottom = 1f - camCrop.top - camCrop.height,
+                            width = camCrop.width, height = camCrop.height,
+                            quadBounds = floatArrayOf(0.42f, 0.34f, 0.96f, 0.94f),
+                            blur = 0f, sharp = sharp, contrast = contrast, sat = sat
+                        )
+                    }
                 }
                 else -> {
-                    // Single-pane dynamic 9:16 crop enforcing face-safe headroom, uncut margins & subtitle clearance
+                    // Single-pane dynamic crop matching exact target outAspect + uncut V4 face margins!
                     val cropRect = CropTrackMath.toNormalizedCropRect(
                         srcDisplayW = srcDisplayW,
                         srcDisplayH = srcDisplayH,
                         focusX = kf.centerX,
                         focusY = kf.centerY,
                         zoom = kf.zoom,
+                        targetAspect = outAspect,
                         faceW = kf.primaryFaceW,
-                        faceH = kf.primaryFaceH
+                        faceH = kf.primaryFaceH,
+                        faceSafeMargin = faceSafeMargin
                     )
                     drawVideoQuad(
                         left = cropRect.left,

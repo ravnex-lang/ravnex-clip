@@ -170,7 +170,8 @@ object AudioExtractor {
         outFile: File,
         bitrateBps: Int = 128_000,
         forceMono: Boolean = true,
-        applySoftLimiter: Boolean = true
+        applySoftLimiter: Boolean = true,
+        clarityDenoise: Boolean = false
     ): Boolean {
         val extractor = MediaExtractor()
         var decoder: MediaCodec? = null
@@ -240,8 +241,8 @@ object AudioExtractor {
                             val pcm = ByteArray(decInfo.size)
                             decBuf.get(pcm)
                             val monoOrStereo = if (forceMono && inChannels > 1) downmixToMono(pcm, inChannels) else pcm
-                            if (applySoftLimiter) {
-                                applySoftPeakLimiterInPlace(monoOrStereo)
+                            if (applySoftLimiter || clarityDenoise) {
+                                applySoftPeakLimiterInPlace(monoOrStereo, clarityDenoise = clarityDenoise)
                             }
 
                             var pos = 0
@@ -349,18 +350,18 @@ object AudioExtractor {
     }
 
     /**
-     * V3 Speech-Safe Audio Cleaner & Soft-Knee Limiter:
+     * V4 Speech-Safe Audio Cleaner, Gentle Denoise & Soft-Knee Limiter:
      *  1. Removes DC offset bias cleanly.
-     *  2. Applies gentle noise-gated speech leveling (only lifts genuinely quiet speech above noise floor
-     *     up to +4.5 dB max so background hiss is NEVER boosted!).
-     *  3. Smoothly limits hot peaks above 0.82 full scale via tanh knee toward 0.96 to eliminate harsh pops.
+     *  2. When [clarityDenoise] is true, applies a light 1-pole high-pass rumble filter (~85 Hz)
+     *     and soft downward expander on quiet room-hiss segments (< 0.018 RMS) without robotic distortion.
+     *  3. Applies gentle noise-gated speech leveling (up to +4.3 dB max).
+     *  4. Smoothly limits hot peaks above 0.82 full scale via tanh knee toward 0.96.
      */
-    private fun applySoftPeakLimiterInPlace(pcm: ByteArray) {
+    private fun applySoftPeakLimiterInPlace(pcm: ByteArray, clarityDenoise: Boolean = false) {
         val buf = ByteBuffer.wrap(pcm).order(ByteOrder.LITTLE_ENDIAN)
         val count = pcm.size / 2
         if (count < 4) return
 
-        // Measure chunk DC mean and RMS energy
         var sum = 0.0
         var sumSq = 0.0
         for (i in 0 until count) {
@@ -371,17 +372,29 @@ object AudioExtractor {
         val dc = sum / count
         val rms = sqrt((sumSq / count - dc * dc).coerceAtLeast(0.0))
 
-        // Noise-gated gentle makeup gain: only lift active speech (rms > 0.025) that is quieter than target (0.16), capped at 1.65x (+4.3 dB)
-        val gain = if (rms in 0.025..0.15) {
-            (0.16 / rms).coerceIn(1.0, 1.65)
-        } else 1.0
+        // Noise-gated gentle makeup gain OR subtle noise-floor attenuation in clarity mode
+        val gain = when {
+            clarityDenoise && rms < 0.018 -> 0.58 // Gentle -4.7 dB room-tone hush during silence
+            rms in 0.025..0.15 -> (0.16 / rms).coerceIn(1.0, 1.65)
+            else -> 1.0
+        }
 
         val knee = 0.82
         val ceiling = 0.96
         val head = ceiling - knee
+        var hpPrevIn = 0.0
+        var hpPrevOut = 0.0
+        val hpAlpha = 0.985 // Gentle ~100 Hz high-pass removing low rumble/handling thumps
+
         for (i in 0 until count) {
-            val s = buf.getShort(i * 2) / 32768.0
-            val centered = (s - dc) * gain
+            val s = (buf.getShort(i * 2) / 32768.0) - dc
+            val filtered = if (clarityDenoise) {
+                val y = hpAlpha * (hpPrevOut + s - hpPrevIn)
+                hpPrevIn = s
+                hpPrevOut = y
+                y
+            } else s
+            val centered = filtered * gain
             val absN = kotlin.math.abs(centered)
             val finalNorm = if (absN > knee) {
                 val excess = (absN - knee) / head

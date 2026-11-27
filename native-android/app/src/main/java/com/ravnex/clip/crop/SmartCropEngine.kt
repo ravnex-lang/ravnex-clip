@@ -12,6 +12,7 @@ import com.ravnex.clip.model.CropKeyframe
 import com.ravnex.clip.model.CropMode
 import com.ravnex.clip.model.CropQualityMetrics
 import com.ravnex.clip.model.NormalizedCropRect
+import com.ravnex.clip.model.SmartCropSettings
 import com.ravnex.clip.model.VideoContentType
 import kotlinx.coroutines.tasks.await
 import kotlin.math.abs
@@ -172,17 +173,34 @@ object CropTrackMath {
     }
 
     /**
-     * V3 Scene-Aware Auto Director:
-     *  - Prioritizes keeping ALL important people uncut when confidence is low or 3+ people share the frame.
-     *  - Distinguishes 2-speaker podcast/interview (SPLIT_SCREEN), 3+ group/entertainment banter (BLUR_BG wide),
-     *    gaming + corner webcam (GAMING_FACECAM), single/clear active speaker (FACE_TRACK), and face-free action (OBJECT_TRACK).
+     * V4 Multi-Format Scene-Aware Auto Director:
+     *  - Matching orientation/aspect (e.g., 16:9 -> 16:9 or 9:16 -> 9:16): NEVER over-crops! Returns FIT.
+     *  - Portrait source -> Landscape/Ultrawide output: returns BLUR_BG so heads/bodies are never chopped.
+     *  - Landscape source -> Portrait/Square: preserves V3 audio-visual active speaker, 2-speaker SPLIT_SCREEN,
+     *    3+ group BLUR_BG, gaming GAMING_FACECAM, and face-free OBJECT_TRACK!
      */
     fun resolveAutoLayout(
         frameFaces: List<List<DetectedFaceSample>>,
         motionFrameRatio: Float,
         contentType: VideoContentType = VideoContentType.AUTO,
-        lowConfidenceMultiRatio: Float = 0f
+        lowConfidenceMultiRatio: Float = 0f,
+        srcDisplayW: Int = 1920,
+        srcDisplayH: Int = 1080,
+        targetAspect: Float = TARGET_ASPECT
     ): Pair<CropMode, String> {
+        val srcAspect = if (srcDisplayW > 0 && srcDisplayH > 0) srcDisplayW.toFloat() / srcDisplayH.toFloat() else (16f / 9f)
+        val aspectDelta = abs(srcAspect - targetAspect) / maxOf(srcAspect, targetAspect).coerceAtLeast(0.1f)
+
+        // 0. Source and target aspect already match closely (e.g., 16:9 -> 16:9, 9:16 -> 9:16, Original) -> Zero unnecessary crop!
+        if (aspectDelta <= 0.14f) {
+            return CropMode.FIT to "Kaynak oranıyla uyumlu (${srcDisplayW}×${srcDisplayH}) -> Gereksiz kırpma yok"
+        }
+
+        // 0b. Portrait source into Landscape / Ultrawide target -> BLUR_BG avoids brutal vertical slicing!
+        if (srcAspect < 0.85f && targetAspect > 1.15f) {
+            return CropMode.BLUR_BG to "Dikey kaynak yatay orana aktarılıyor -> Kişi kesmeden bulanık arka plan"
+        }
+
         if (frameFaces.isEmpty()) return CropMode.OBJECT_TRACK to "Hareket / ana odak takibi"
         val total = frameFaces.size.toFloat()
 
@@ -227,32 +245,37 @@ object CropTrackMath {
         val faceRatio = anyFaceFrames / total
         val closeDuoRatio = closeDuoUncropSafeFrames / total
 
+        // Wide landscape outputs (4:3, 16:9, 21:9) from landscape sources: never split unnecessarily unless portrait/square!
+        val isWideOutput = targetAspect >= 1.25f
+
         return when {
-            // 1. Gaming + corner webcam (highest priority when user chose GAMING or clear corner webcam detected)
+            // 1. Gaming + corner webcam (on portrait/square split cam+HUD; on wide landscape keep full HUD uncut!)
             facecamRatio >= 0.32f && (motionFrameRatio >= 0.20f || contentType == VideoContentType.GAMING) ->
-                CropMode.GAMING_FACECAM to "Köşe yüz kamerası + geniş oyun/ekran -> Oyun + Yüz Kamerası"
+                if (isWideOutput) CropMode.FIT to "Geniş oranda oyun + HUD tam görünürlük"
+                else CropMode.GAMING_FACECAM to "Köşe yüz kamerası + geniş oyun/ekran -> Oyun + Yüz Kamerası"
 
             // 2. 3+ people group entertainment/panel -> NEVER slice faces; use clean BLUR_BG full-frame!
             groupRatio >= 0.26f ->
                 CropMode.BLUR_BG to "Çok kişili grup sahnesi ($groupThreePlusFrames kare) -> Tüm Kişiler Güvenli Geniş Kadraj"
 
-            // 3. 2 well-separated speakers (podcast/interview/duo entertainment) -> SPLIT_SCREEN keeps both uncut!
-            dualRatio >= 0.30f && (contentType == VideoContentType.PODCAST_INTERVIEW ||
+            // 3. 2 well-separated speakers on vertical/square outputs -> SPLIT_SCREEN keeps both uncut!
+            !isWideOutput && dualRatio >= 0.30f && (contentType == VideoContentType.PODCAST_INTERVIEW ||
                 contentType == VideoContentType.ENTERTAINMENT_MULTI ||
                 lowConfidenceMultiRatio >= 0.30f || dualRatio >= 0.36f) ->
                 CropMode.SPLIT_SCREEN to "Çift konuşmacı algılandı -> Bölünmüş Ekran (iki yüz de kadrajda)"
 
             // 4. Close multi-person reaction shot where active speaker confidence is low -> safe wide BLUR_BG!
-            (closeDuoRatio >= 0.32f && lowConfidenceMultiRatio >= 0.45f) ->
+            !isWideOutput && (closeDuoRatio >= 0.32f && lowConfidenceMultiRatio >= 0.45f) ->
                 CropMode.BLUR_BG to "Yakın çok kişili reaksiyon sahnesi -> Yüz kesmeden geniş kadraj"
 
             // 5. Clear single/alternating speaker
             faceRatio >= 0.20f ->
                 CropMode.FACE_TRACK to "Ses-görüntü eşleşmeli aktif konuşmacı takibi"
 
-            // 6. Face-free video
+            // 6. Face-free video (e.g. tutorial / screen recording / landscape scene)
             else ->
-                CropMode.OBJECT_TRACK to "Ana nesne ve hareket takibi"
+                if (isWideOutput) CropMode.FIT to "Yüzsüz geniş sahne -> Tam ekran oran korumalı yerleşim"
+                else CropMode.OBJECT_TRACK to "Ana nesne ve hareket takibi"
         }
     }
 
@@ -260,14 +283,21 @@ object CropTrackMath {
         samples: List<RawFrameFocus>,
         defaultX: Float = 0.5f,
         defaultY: Float = 0.44f,
-        deadband: Float = 0.028f,
-        smoothAlpha: Float = 0.32f,
-        maxPanPerSec: Float = 0.58f,
+        deadband: Float = 0.030f,
+        smoothAlpha: Float = 0.30f,
+        maxPanPerSec: Float = 0.54f,
         speakerJumpThreshold: Float = 0.30f,
-        zoom: Float = 1.0f
+        zoom: Float = 1.0f,
+        cropSettings: SmartCropSettings = SmartCropSettings()
     ): List<CropKeyframe> {
+        val speed = cropSettings.trackingSpeed.coerceIn(0.45f, 1.6f)
+        val effDeadband = (deadband / speed).coerceIn(0.015f, 0.065f)
+        val effAlpha = (smoothAlpha * speed).coerceIn(0.14f, 0.55f)
+        val effMaxPan = (maxPanPerSec * speed).coerceIn(0.24f, 0.95f)
+        val effZoom = zoom.coerceIn(1.0f, cropSettings.maxAutoZoom.coerceIn(1.0f, 2.5f))
+
         if (samples.isEmpty()) {
-            return listOf(CropKeyframe(0L, defaultX.coerceIn(0f, 1f), defaultY.coerceIn(0f, 1f), zoom, false))
+            return listOf(CropKeyframe(0L, defaultX.coerceIn(0f, 1f), defaultY.coerceIn(0f, 1f), effZoom, false))
         }
         val out = ArrayList<CropKeyframe>(samples.size)
         var curX = samples.first().detectedX ?: defaultX
@@ -297,22 +327,22 @@ object CropTrackMath {
                 curFaceW = s.faceW
                 curFaceH = s.faceH
             } else {
-                val maxStep = (maxPanPerSec * dtSec).coerceAtLeast(0.018f)
+                val maxStep = (effMaxPan * dtSec).coerceAtLeast(0.016f)
                 val dx = targetX - curX
                 val dy = targetY - curY
-                if (abs(dx) > deadband) {
-                    curX = (curX + (dx * smoothAlpha).coerceIn(-maxStep, maxStep)).coerceIn(0f, 1f)
+                if (abs(dx) > effDeadband) {
+                    curX = (curX + (dx * effAlpha).coerceIn(-maxStep, maxStep)).coerceIn(0f, 1f)
                 }
-                if (abs(dy) > deadband * 1.45f) {
-                    curY = (curY + (dy * smoothAlpha * 0.70f).coerceIn(-maxStep * 0.65f, maxStep * 0.65f)).coerceIn(0f, 1f)
+                if (abs(dy) > effDeadband * 1.45f) {
+                    curY = (curY + (dy * effAlpha * 0.68f).coerceIn(-maxStep * 0.62f, maxStep * 0.62f)).coerceIn(0f, 1f)
                 }
                 val sdx = targetSecX - curSecX
                 val sdy = targetSecY - curSecY
-                if (abs(sdx) > deadband) {
-                    curSecX = (curSecX + (sdx * smoothAlpha).coerceIn(-maxStep, maxStep)).coerceIn(0f, 1f)
+                if (abs(sdx) > effDeadband) {
+                    curSecX = (curSecX + (sdx * effAlpha).coerceIn(-maxStep, maxStep)).coerceIn(0f, 1f)
                 }
-                if (abs(sdy) > deadband * 1.45f) {
-                    curSecY = (curSecY + (sdy * smoothAlpha * 0.70f).coerceIn(-maxStep * 0.65f, maxStep * 0.65f)).coerceIn(0f, 1f)
+                if (abs(sdy) > effDeadband * 1.45f) {
+                    curSecY = (curSecY + (sdy * effAlpha * 0.68f).coerceIn(-maxStep * 0.62f, maxStep * 0.62f)).coerceIn(0f, 1f)
                 }
                 if (s.faceW > 0f) curFaceW = curFaceW * 0.6f + s.faceW * 0.4f
                 if (s.faceH > 0f) curFaceH = curFaceH * 0.6f + s.faceH * 0.4f
@@ -322,7 +352,7 @@ object CropTrackMath {
                 timeMs = s.timeMs,
                 centerX = curX,
                 centerY = curY,
-                zoom = zoom.coerceIn(1.0f, 2.5f),
+                zoom = effZoom,
                 isSceneCut = hardCut && idx > 0,
                 secondaryX = curSecX,
                 secondaryY = curSecY,
@@ -368,9 +398,10 @@ object CropTrackMath {
     }
 
     /**
-     * Converts focus center + zoom + optional detected face extents into a strict targetAspect
-     * NormalizedCropRect enforcing generous headroom, uncut left/right face margins, and bottom
-     * subtitle safe-zone clearance!
+     * V4 Uncut Face-Safe Crop Geometry:
+     * Converts focus center + zoom + optional detected face box extents into a strict [targetAspect]
+     * NormalizedCropRect enforcing generous head/upper-body clearance, left/right edge-slicing prevention,
+     * and subtitle safe-zone headroom!
      */
     fun toNormalizedCropRect(
         srcDisplayW: Int,
@@ -380,13 +411,15 @@ object CropTrackMath {
         zoom: Float = 1.0f,
         targetAspect: Float = TARGET_ASPECT,
         faceW: Float = 0f,
-        faceH: Float = 0f
+        faceH: Float = 0f,
+        faceSafeMargin: Float = 0.36f
     ): NormalizedCropRect {
         if (srcDisplayW <= 0 || srcDisplayH <= 0) {
             return NormalizedCropRect(0f, 0f, 1f, 1f)
         }
         val srcAspect = srcDisplayW.toFloat() / srcDisplayH.toFloat()
         var safeZoom = zoom.coerceIn(1.0f, 2.5f)
+        val marginFactor = faceSafeMargin.coerceIn(0.20f, 0.55f)
 
         val baseW: Float
         val baseH: Float
@@ -398,14 +431,14 @@ object CropTrackMath {
             baseH = (srcAspect / targetAspect).coerceIn(0.05f, 1.0f)
         }
 
-        // Prevent excessive zoom from slicing the tracked face horizontally or vertically!
+        // V4 stricter uncut face/head-and-shoulder zoom cap (fixes edge slicing reported in V3!)
         if (faceW > 0.02f) {
-            val neededW = (faceW * 1.55f).coerceAtMost(baseW)
+            val neededW = (faceW * (1.0f + marginFactor * 2.4f)).coerceAtMost(baseW)
             val maxSafeZoomW = (baseW / neededW).coerceIn(1.0f, 2.5f)
             if (safeZoom > maxSafeZoomW) safeZoom = maxSafeZoomW
         }
         if (faceH > 0.02f) {
-            val neededH = (faceH * 1.75f).coerceAtMost(baseH)
+            val neededH = (faceH * (1.0f + marginFactor * 2.9f)).coerceAtMost(baseH)
             val maxSafeZoomH = (baseH / neededH).coerceIn(1.0f, 2.5f)
             if (safeZoom > maxSafeZoomH) safeZoom = maxSafeZoomH
         }
@@ -413,16 +446,39 @@ object CropTrackMath {
         val cropW = (baseW / safeZoom).coerceIn(0.08f, 1.0f)
         val cropH = (baseH / safeZoom).coerceIn(0.08f, 1.0f)
 
-        val left = (focusX - cropW / 2f).coerceIn(0f, (1f - cropW).coerceAtLeast(0f))
-        // Place face in upper-middle rule-of-thirds (~38% from top) so crown has headroom AND chin stays above bottom subtitles!
-        val anchorFrac = if (faceH > 0.02f) 0.38f else 0.42f
-        val top = (focusY - cropH * anchorFrac).coerceIn(0f, (1f - cropH).coerceAtLeast(0f))
+        var left = (focusX - cropW / 2f).coerceIn(0f, (1f - cropW).coerceAtLeast(0f))
+        // Place face comfortably in upper-middle third (~38% vertical on portrait, ~42% on landscape)
+        val anchorFrac = when {
+            faceH > 0.02f && targetAspect < 1.0f -> 0.37f
+            faceH > 0.02f -> 0.41f
+            else -> 0.44f
+        }
+        var top = (focusY - cropH * anchorFrac).coerceIn(0f, (1f - cropH).coerceAtLeast(0f))
+
+        // Explicit edge-safety nudge: keep full face + side margin strictly inside [left, left + cropW] & [top, top + cropH]
+        if (faceW > 0.02f) {
+            val padX = faceW * (0.5f + marginFactor * 0.75f)
+            val reqLeft = (focusX - padX).coerceAtLeast(0f)
+            val reqRight = (focusX + padX).coerceAtMost(1f)
+            if (reqLeft < left) left = reqLeft
+            if (reqRight > left + cropW) left = (reqRight - cropW).coerceAtLeast(0f)
+            left = left.coerceIn(0f, (1f - cropW).coerceAtLeast(0f))
+        }
+        if (faceH > 0.02f) {
+            val padTop = faceH * (0.55f + marginFactor * 0.65f)
+            val padBot = faceH * (0.55f + marginFactor * 0.45f)
+            val reqTop = (focusY - padTop).coerceAtLeast(0f)
+            val reqBot = (focusY + padBot).coerceAtMost(1f)
+            if (reqTop < top) top = reqTop
+            if (reqBot > top + cropH) top = (reqBot - cropH).coerceAtLeast(0f)
+            top = top.coerceIn(0f, (1f - cropH).coerceAtLeast(0f))
+        }
         return NormalizedCropRect(left, top, cropW, cropH)
     }
 
     /**
-     * Computes objective V3 framing quality metrics across a clip so V2 vs V3 performance
-     * can be verified numerically (face-in-frame %, speaker switches, excessive jumps).
+     * Computes objective V4 framing quality metrics across a clip for ANY [targetAspect]
+     * (face-in-frame %, speaker switches, excessive jumps).
      */
     fun evaluateCropQuality(
         resolvedMode: CropMode,
@@ -432,7 +488,8 @@ object CropTrackMath {
         srcDisplayH: Int,
         speakerSwitches: Int,
         lowConfidenceFallbacks: Int,
-        analysisTimeMs: Long
+        analysisTimeMs: Long,
+        targetAspect: Float = TARGET_ASPECT
     ): CropQualityMetrics {
         var faceFrames = 0
         var keptUncut = 0
@@ -445,7 +502,11 @@ object CropTrackMath {
             }
             val kf = evaluateAt(track, tMs)
             if (resolvedMode == CropMode.SPLIT_SCREEN) {
-                val halfAspect = 1080f / (1920f * 0.498f)
+                val halfAspect = if (targetAspect < 1.0f) {
+                    targetAspect / 0.498f
+                } else {
+                    targetAspect * 0.498f
+                }
                 val topR = toNormalizedCropRect(srcDisplayW, srcDisplayH, kf.centerX, kf.centerY, kf.zoom, halfAspect)
                 val botR = toNormalizedCropRect(srcDisplayW, srcDisplayH, kf.secondaryX, kf.secondaryY, kf.secondaryZoom, halfAspect)
                 val topTwo = faces.sortedByDescending { it.normW * it.normH }.take(2)
@@ -454,6 +515,7 @@ object CropTrackMath {
             } else {
                 val rect = toNormalizedCropRect(
                     srcDisplayW, srcDisplayH, kf.centerX, kf.centerY, kf.zoom,
+                    targetAspect = targetAspect,
                     faceW = kf.primaryFaceW, faceH = kf.primaryFaceH
                 )
                 val best = faces.minByOrNull { abs(it.normX - kf.centerX) }
@@ -481,8 +543,8 @@ object CropTrackMath {
     }
 
     private fun isFaceInsideRect(f: DetectedFaceSample, r: NormalizedCropRect): Boolean {
-        val marginX = f.normW * 0.35f
-        val marginY = f.normH * 0.35f
+        val marginX = f.normW * 0.42f
+        val marginY = f.normH * 0.42f
         return (f.normX - marginX >= r.left - 0.02f) &&
             (f.normX + marginX <= r.left + r.width + 0.02f) &&
             (f.normY - marginY >= r.top - 0.02f) &&
@@ -548,6 +610,8 @@ class SmartCropEngine {
         contentType: VideoContentType = VideoContentType.AUTO,
         audioRmsEnvelope: FloatArray? = null,
         audioWindowMs: Int = 250,
+        targetAspect: Float = CropTrackMath.TARGET_ASPECT,
+        cropSettings: SmartCropSettings = SmartCropSettings(),
         onProgress: (Float) -> Unit = {}
     ): CropPlanResult {
         val startedMs = System.currentTimeMillis()
@@ -561,7 +625,7 @@ class SmartCropEngine {
                 metrics = CropQualityMetrics(analysisTimeMs = System.currentTimeMillis() - startedMs)
             )
         }
-        if (mode == CropMode.MANUAL) {
+        if (mode == CropMode.MANUAL || cropSettings.lockManualFraming) {
             onProgress(1f)
             return CropPlanResult(
                 resolvedMode = CropMode.MANUAL,
@@ -573,7 +637,7 @@ class SmartCropEngine {
                         manualZoom.coerceIn(1f, 2.5f)
                     )
                 ),
-                sceneSummaryTr = "Manuel odak (${(manualFocusX * 100).toInt()}%, ${(manualFocusY * 100).toInt()}%, ${String.format("%.1fx", manualZoom)})",
+                sceneSummaryTr = "Manuel kilitli odak (${(manualFocusX * 100).toInt()}%, ${(manualFocusY * 100).toInt()}%, ${String.format("%.1fx", manualZoom)})",
                 metrics = CropQualityMetrics(analysisTimeMs = System.currentTimeMillis() - startedMs)
             )
         }
@@ -602,6 +666,31 @@ class SmartCropEngine {
             val rot = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
             srcDisplayW = if (rot == 90 || rot == 270) rh else rw
             srcDisplayH = if (rot == 90 || rot == 270) rw else rh
+
+            // Fast-path: when SMART_AUTO sees source and target aspect already match (e.g. 16:9 -> 16:9 or Original),
+            // avoid pointless face scanning & over-cropping!
+            if (mode == CropMode.SMART_AUTO) {
+                val srcAspect = srcDisplayW.toFloat() / srcDisplayH.toFloat().coerceAtLeast(1f)
+                val delta = abs(srcAspect - targetAspect) / maxOf(srcAspect, targetAspect).coerceAtLeast(0.1f)
+                if (delta <= 0.14f) {
+                    onProgress(1f)
+                    return CropPlanResult(
+                        resolvedMode = CropMode.FIT,
+                        track = listOf(CropKeyframe(0L, 0.5f, 0.5f, 1.0f)),
+                        sceneSummaryTr = "Kaynak oranıyla uyumlu (${srcDisplayW}×${srcDisplayH}) -> Gereksiz kırpma yok",
+                        metrics = CropQualityMetrics(analysisTimeMs = System.currentTimeMillis() - startedMs)
+                    )
+                }
+                if (srcAspect < 0.85f && targetAspect > 1.15f) {
+                    onProgress(1f)
+                    return CropPlanResult(
+                        resolvedMode = CropMode.BLUR_BG,
+                        track = listOf(CropKeyframe(0L, 0.5f, 0.5f, 1.0f)),
+                        sceneSummaryTr = "Dikey kaynak yatay orana aktarılıyor -> Yüz kesmeden bulanık arka plan",
+                        metrics = CropQualityMetrics(analysisTimeMs = System.currentTimeMillis() - startedMs)
+                    )
+                }
+            }
 
             for (i in 0 until totalSamples) {
                 val relMs = if (i == totalSamples - 1) durMs else (i * stepMs).coerceAtMost(durMs)
@@ -640,19 +729,18 @@ class SmartCropEngine {
                 onProgress((i + 1f) / totalSamples * 0.9f)
             }
         } catch (e: Exception) {
-            Log.w(TAG, "SmartCrop tracking fell back to center: ${e.message}")
+            Log.w(TAG, "SmartCrop tracking fell back to safe wide/blur: ${e.message}")
             onProgress(1f)
             return CropPlanResult(
-                resolvedMode = if (mode == CropMode.SMART_AUTO) CropMode.FACE_TRACK else mode,
+                resolvedMode = if (mode == CropMode.SMART_AUTO) CropMode.BLUR_BG else mode,
                 track = listOf(CropKeyframe(0L, 0.5f, 0.44f, 1.0f)),
-                sceneSummaryTr = "Varsayılan orta kadraj (kare tarama başarısız)",
+                sceneSummaryTr = "Yerel güvenli yedek kadraj (kare tarama başarısız — AI değil)",
                 metrics = CropQualityMetrics(analysisTimeMs = System.currentTimeMillis() - startedMs)
             )
         } finally {
             runCatching { retriever.release() }
         }
 
-        // First probe active-speaker confidence ratio on multi-face frames so SMART_AUTO knows when single-crop is unsafe!
         val lowConfMultiRatio = estimateLowConfidenceMultiRatio(observations)
         val motionRatio = motionFrames.toFloat() / observations.size.coerceAtLeast(1)
         val (resolvedMode, summary) = if (mode == CropMode.SMART_AUTO) {
@@ -660,7 +748,10 @@ class SmartCropEngine {
                 frameFaces = observations.map { it.faces },
                 motionFrameRatio = motionRatio,
                 contentType = contentType,
-                lowConfidenceMultiRatio = lowConfMultiRatio
+                lowConfidenceMultiRatio = lowConfMultiRatio,
+                srcDisplayW = srcDisplayW,
+                srcDisplayH = srcDisplayH,
+                targetAspect = targetAspect
             )
         } else {
             mode to mode.labelTr
@@ -668,14 +759,15 @@ class SmartCropEngine {
 
         val (samples, switches, lowConfCount) = buildRawSamplesForMode(observations, resolvedMode)
         val defaultZoom = when (resolvedMode) {
-            CropMode.SPLIT_SCREEN -> 1.06f
+            CropMode.SPLIT_SCREEN -> 1.05f
             else -> 1.0f
         }
         val track = CropTrackMath.smoothTrack(
             samples = samples,
             defaultX = if (resolvedMode == CropMode.SPLIT_SCREEN) 0.28f else 0.5f,
             defaultY = 0.42f,
-            zoom = defaultZoom
+            zoom = defaultZoom,
+            cropSettings = cropSettings
         )
 
         val metrics = CropTrackMath.evaluateCropQuality(
@@ -686,7 +778,8 @@ class SmartCropEngine {
             srcDisplayH = srcDisplayH,
             speakerSwitches = switches,
             lowConfidenceFallbacks = lowConfCount,
-            analysisTimeMs = System.currentTimeMillis() - startedMs
+            analysisTimeMs = System.currentTimeMillis() - startedMs,
+            targetAspect = targetAspect
         )
         onProgress(1f)
         return CropPlanResult(resolvedMode, track, summary, metrics)

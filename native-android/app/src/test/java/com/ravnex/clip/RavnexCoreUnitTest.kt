@@ -929,4 +929,349 @@ class RavnexCoreUnitTest {
         assertEquals(25, rc.cropMetrics!!.totalFaceFrames)
         assertTrue(rc.subtitles[0].hasRealWordTimestamps)
     }
+
+    // 23. V4 Multi-Format OutputDimensionMath: All 8 Mandatory Ratios + Custom across 360p..4K
+    @Test
+    fun v4OutputDimensionMathResolvesAllMandatoryAspectRatiosAndResolutionsToEvenPixels() {
+        val res1080 = com.ravnex.clip.model.ResolutionPreset.FHD_1080P
+        assertEquals(1080 to 1920, res1080.resolveDimensions(com.ravnex.clip.model.VideoAspectRatio.VERTICAL_9_16))
+        assertEquals(1920 to 1080, res1080.resolveDimensions(com.ravnex.clip.model.VideoAspectRatio.LANDSCAPE_16_9))
+        assertEquals(1080 to 1080, res1080.resolveDimensions(com.ravnex.clip.model.VideoAspectRatio.SQUARE_1_1))
+        assertEquals(1080 to 1350, res1080.resolveDimensions(com.ravnex.clip.model.VideoAspectRatio.PORTRAIT_4_5))
+        assertEquals(1440 to 1080, res1080.resolveDimensions(com.ravnex.clip.model.VideoAspectRatio.CLASSIC_4_3))
+        assertEquals(1080 to 1440, res1080.resolveDimensions(com.ravnex.clip.model.VideoAspectRatio.PORTRAIT_3_4))
+        assertEquals(2520 to 1080, res1080.resolveDimensions(com.ravnex.clip.model.VideoAspectRatio.ULTRAWIDE_21_9))
+
+        // ORIGINAL preserves portrait vs landscape orientation cleanly
+        assertEquals(1080 to 1920, res1080.resolveDimensions(com.ravnex.clip.model.VideoAspectRatio.ORIGINAL, srcDisplayW = 720, srcDisplayH = 1280))
+        assertEquals(1920 to 1080, res1080.resolveDimensions(com.ravnex.clip.model.VideoAspectRatio.ORIGINAL, srcDisplayW = 1280, srcDisplayH = 720))
+
+        // CUSTOM clamps & guarantees strictly even pixel widths/heights
+        val (cw, ch) = res1080.resolveDimensions(com.ravnex.clip.model.VideoAspectRatio.CUSTOM, customW = 1111, customH = 999)
+        assertEquals(0, cw % 2)
+        assertEquals(0, ch % 2)
+        assertEquals(1110, cw)
+        assertEquals(998, ch)
+
+        // Every mandatory ratio across 360p/480p/720p/1080p/2K/4K yields even positive dimensions
+        for (res in com.ravnex.clip.model.ResolutionPreset.entries) {
+            for (ar in com.ravnex.clip.model.VideoAspectRatio.mandatoryPresets) {
+                val (w, h) = res.resolveDimensions(ar, srcDisplayW = 1920, srcDisplayH = 1080)
+                assertTrue("$res $ar width $w must be even >= 240", w >= 240 && w % 2 == 0)
+                assertTrue("$res $ar height $h must be even >= 240", h >= 240 && h % 2 == 0)
+            }
+        }
+    }
+
+    // 24. V4 Safe Aspect-Preserving Scale-Down (NEVER distorts 21:9 into 16:9 when encoder caps width!)
+    @Test
+    fun v4ScaleDownPreservingAspectKeepsExact21By9RatioAndComputesHonestBitrateAndMb() {
+        val (safeW, safeH) = com.ravnex.clip.model.OutputDimensionMath.scaleDownPreservingAspect(
+            width = 2520, height = 1080, maxLongEdge = 1920, maxShortEdge = 1080
+        )
+        assertTrue("Scaled width $safeW must fit <= 1920 and be even", safeW <= 1920 && safeW % 2 == 0)
+        assertTrue("Scaled height $safeH must fit <= 1080 and be even", safeH <= 1080 && safeH % 2 == 0)
+        val expectedAspect = 2520.0 / 1080.0
+        val actualAspect = safeW.toDouble() / safeH.toDouble()
+        assertEquals("21:9 aspect ratio must stay strictly preserved after encoder cap", expectedAspect, actualAspect, 0.015)
+
+        val bps30 = com.ravnex.clip.model.OutputDimensionMath.recommendedBitrateBps(1080, 1920, 30)
+        val bps60 = com.ravnex.clip.model.OutputDimensionMath.recommendedBitrateBps(1080, 1920, 60)
+        assertTrue("60fps bitrate ($bps60) must exceed 30fps ($bps30)", bps60 > bps30)
+        val mb = com.ravnex.clip.model.OutputDimensionMath.estimateFileSizeMb(12_000_000, 30f)
+        assertTrue("30s @ 12Mbps should estimate ~43-47 MB (got $mb)", mb in 42f..48f)
+    }
+
+    // 25. V4 Fixed-Size Subtitle Consistency: Zero Size Jumping Between Short & Long Sentences!
+    @Test
+    fun v4FixedSizeSubtitlesPaginateLongSentencesAndKeepIdenticalFontSizeWithZeroJump() {
+        val measureAtSize: (String, Float) -> Float = { text, fontPx -> text.length * fontPx * 0.56f }
+        val baseFont = 58f
+        val safeWidth = 1080f * 0.84f // 907.2px
+
+        val shortCue = SubtitleCue(startMs = 0L, endMs = 1500L, text = "Harika!", hasRealWordTimestamps = true)
+        val longWords = listOf(
+            "RAVNEX", "Clip", "V4", "uzun", "Türkçe", "cümleleri", "yazıyı", "küçültmeden",
+            "doğal", "konuşma", "gruplarına", "bölerek", "sabit", "boyutta", "ekrana", "yansıtır."
+        ).mapIndexed { i, w -> SubtitleWord(w, 2000L + i * 240L, 2000L + (i + 1) * 240L) }
+        val longCue = SubtitleCue(
+            startMs = 2000L,
+            endMs = 2000L + longWords.size * 240L,
+            text = longWords.joinToString(" ") { it.text },
+            words = longWords,
+            hasRealWordTimestamps = true
+        )
+
+        val paginated = SubtitleLayoutMath.paginateCuesByPixelWidth(
+            cues = listOf(shortCue, longCue),
+            safeWidth = safeWidth,
+            maxLines = 2
+        ) { measureAtSize(it, baseFont) }
+
+        assertTrue("Long sentence must paginate cleanly into >= 2 sub-cues", paginated.size >= 3)
+        assertTrue("Paginated cues MUST preserve real Whisper word timestamp flag", paginated.all { it.hasRealWordTimestamps })
+
+        val shortFont = SubtitleLayoutMath.resolveCueFontSizePx(
+            paginated[0].text, baseFont, safeWidth, 2, com.ravnex.clip.model.SubtitleSizingMode.FIXED, measureAtSize
+        )
+        for (i in 1 until paginated.size) {
+            val subFont = SubtitleLayoutMath.resolveCueFontSizePx(
+                paginated[i].text, baseFont, safeWidth, 2, com.ravnex.clip.model.SubtitleSizingMode.FIXED, measureAtSize
+            )
+            assertEquals("FIXED mode font size must stay strictly identical across short & long cues!", shortFont, subFont, 0.001f)
+            assertEquals(baseFont, subFont, 0.001f)
+        }
+
+        // Single giant unbreakable token (> safeWidth) MUST safely shrink to prevent clipping overflow
+        val giantWord = "ÇekoslovakyalılaştıramadıklarımızdanmısınızAcabaGerçektenUzunKelime"
+        val shrunk = SubtitleLayoutMath.resolveCueFontSizePx(
+            giantWord, baseFont, safeWidth, 2, com.ravnex.clip.model.SubtitleSizingMode.FIXED, measureAtSize
+        )
+        assertTrue("Single giant unbreakable word must shrink safely ($shrunk < $baseFont)", shrunk < baseFont)
+        assertTrue("Shrunk giant word must fit safeWidth", measureAtSize(giantWord, shrunk) <= safeWidth + 2f)
+    }
+
+    // 26. V4 Bounded Dynamic Mode + Short-Edge Multi-Format Scaling & Safe Areas
+    @Test
+    fun v4DynamicSizingIsTightlyBoundedAndShortEdgeScaleMatchesAll1080pRatios() {
+        val measureAtSize: (String, Float) -> Float = { text, fontPx -> text.length * fontPx * 0.56f }
+        val base = 58f
+        val safeW = 900f
+        val shortDyn = SubtitleLayoutMath.resolveCueFontSizePx(
+            "Evet!", base, safeW, 2, com.ravnex.clip.model.SubtitleSizingMode.DYNAMIC, measureAtSize
+        )
+        val longDyn = SubtitleLayoutMath.resolveCueFontSizePx(
+            "Orta uzunlukta dengeli bir Türkçe altyazı cümlesi", base, safeW, 2,
+            com.ravnex.clip.model.SubtitleSizingMode.DYNAMIC, measureAtSize
+        )
+        assertTrue("Dynamic upper bound <= 1.06x (got $shortDyn)", shortDyn <= base * 1.065f)
+        assertTrue("Dynamic lower bound >= 0.90x (got $longDyn)", longDyn >= base * 0.895f)
+
+        // Short-edge scale MUST be 1.0f across 9:16, 16:9, 1:1, 4:5, 21:9 at 1080p!
+        assertEquals(1.0f, SubtitleLayoutMath.shortEdgeScale(1080f, 1920f), 0.001f)
+        assertEquals(1.0f, SubtitleLayoutMath.shortEdgeScale(1920f, 1080f), 0.001f)
+        assertEquals(1.0f, SubtitleLayoutMath.shortEdgeScale(1080f, 1080f), 0.001f)
+        assertEquals(1.0f, SubtitleLayoutMath.shortEdgeScale(2520f, 1080f), 0.001f)
+        assertEquals(0.6667f, SubtitleLayoutMath.shortEdgeScale(720f, 1280f), 0.005f)
+
+        val safePortrait = com.ravnex.clip.subtitle.FormatSafeArea.forCanvas(1080f, 1920f)
+        val safeLandscape = com.ravnex.clip.subtitle.FormatSafeArea.forCanvas(1920f, 1080f)
+        val safeUltra = com.ravnex.clip.subtitle.FormatSafeArea.forCanvas(2520f, 1080f)
+        assertTrue("Ultrawide safe fraction must be narrower than landscape", safeUltra.horizontalSafeFraction < safeLandscape.horizontalSafeFraction)
+        assertTrue("Portrait bottom anchor must sit higher than landscape to clear Shorts UI", safePortrait.bottomAnchorFraction < safeLandscape.bottomAnchorFraction)
+    }
+
+    // 27. V4 26 Studio Subtitle Presets Preservation & Visual Distinctness
+    @Test
+    fun v4ProvidesAtLeast25DistinctSubtitlePresetsPreservingAll14V3Presets() {
+        val presets = SubtitlePreset.entries
+        assertTrue("V4 must provide >= 25 presets (got ${presets.size})", presets.size >= 25)
+        assertEquals(presets.size, presets.map { it.id }.toSet().size)
+        assertEquals(presets.size, presets.map { it.labelTr }.toSet().size)
+
+        // All 14 V3 preset enum names MUST remain preserved
+        val v3Names = setOf(
+            "MODERN_BOLD", "HORMOZI_YELLOW", "NEON_PURPLE", "YELLOW_POP", "BOXED_CLEAN",
+            "MINIMAL_SHADOW", "CRIMSON_HOOK", "CYAN_FLOW", "GREEN_VIRAL", "CINEMA_SERIF",
+            "YELLOW_BOX_BLACK", "GAMING_ARCADE", "NEWS_LOWER", "DUAL_BILINGUAL_PRO"
+        )
+        assertTrue("All 14 V3 presets must be preserved", presets.map { it.name }.toSet().containsAll(v3Names))
+
+        // Verify each preset produces a genuinely distinct styling signature
+        val signatures = presets.map { p ->
+            val s = SubtitleStyle().withPreset(p)
+            listOf(s.fontFamily, s.textColor, s.highlightColor, s.backgroundColor, s.backgroundAlpha, s.strokeWidthPx, s.animation, s.highlightBoxActiveWord, s.translationMode)
+        }.toSet()
+        assertEquals("Every preset must be visually distinct (no dummy duplicates)", presets.size, signatures.size)
+        assertTrue(SubtitleStyle().withPreset(SubtitlePreset.WORD_PILL_ACCENT).highlightBoxActiveWord)
+    }
+
+    // 28. V4 WebVTT (.vtt) & SRT UTF-8 Turkish Roundtrip + Monotonic Zero-Based Timestamps
+    @Test
+    fun v4WebVttAndSrtExportImportPreserveTurkishUtf8AndEliminateOverlaps() {
+        val rawCues = listOf(
+            SubtitleCue(startMs = 0L, endMs = 2600L, text = "Günaydın Türkiye! Şehirde ışıl ışıl bir sabah."),
+            SubtitleCue(startMs = 2100L, endMs = 5200L, text = "Çakışan ikinci cümle düzgünce hizalanmalı.")
+        )
+        val vtt = SubtitleParser.toVtt(rawCues)
+        assertTrue("WebVTT must start with WEBVTT header", vtt.startsWith("WEBVTT"))
+        assertTrue("WebVTT must use dot millisecond separator", vtt.contains("00:00:00.000 -->"))
+        assertTrue("WebVTT must preserve Turkish UTF-8 characters", vtt.contains("Günaydın Türkiye!"))
+
+        val parsedVtt = SubtitleParser.parseVtt(vtt)
+        assertEquals(2, parsedVtt.size)
+        assertEquals("Günaydın Türkiye! Şehirde ışıl ışıl bir sabah.", parsedVtt[0].text)
+        assertTrue("Parsed VTT cues must be strictly non-overlapping", parsedVtt[0].endMs <= parsedVtt[1].startMs)
+
+        // Also parse short MM:SS.mmm VTT timestamps + strip HTML cue tags
+        val shortVtt = "WEBVTT\n\n00:01.250 --> 00:03.500\n<b>Önemli</b> <i>Türkçe</i> not\n"
+        val parsedShort = SubtitleParser.parseVtt(shortVtt)
+        assertEquals(1, parsedShort.size)
+        assertEquals(1250L, parsedShort[0].startMs)
+        assertEquals("Önemli Türkçe not", parsedShort[0].text)
+    }
+
+    // 29. V4 Smart Crop Multi-Format Auto-Layout & Stricter Edge-Safety Uncut Face Margin
+    @Test
+    fun v4SmartCropAvoidsOvercroppingMatchingLandscapeProtectsPortraitToLandscapeAndUnclipsEdgeFace() {
+        val oneFace = listOf(DetectedFaceSample(0.50f, 0.44f, 0.16f, 0.28f, trackingId = 1))
+
+        // 16:9 source -> 16:9 target must choose FIT (no pointless crop!)
+        val (sameMode, _) = CropTrackMath.resolveAutoLayout(
+            frameFaces = List(5) { oneFace },
+            motionFrameRatio = 0.2f,
+            srcDisplayW = 1920,
+            srcDisplayH = 1080,
+            targetAspect = 16f / 9f
+        )
+        assertEquals(CropMode.FIT, sameMode)
+
+        // 9:16 portrait source -> 16:9 landscape target must choose BLUR_BG (never decapitate subject!)
+        val (portToLand, _) = CropTrackMath.resolveAutoLayout(
+            frameFaces = List(5) { oneFace },
+            motionFrameRatio = 0.2f,
+            srcDisplayW = 1080,
+            srcDisplayH = 1920,
+            targetAspect = 16f / 9f
+        )
+        assertEquals(CropMode.BLUR_BG, portToLand)
+
+        // Subject standing near the right edge (x=0.88, faceW=0.14): crop box must fully contain face without slicing ear!
+        val edgeRect = CropTrackMath.toNormalizedCropRect(
+            srcDisplayW = 1920,
+            srcDisplayH = 1080,
+            focusX = 0.88f,
+            focusY = 0.44f,
+            zoom = 1.35f,
+            targetAspect = 9f / 16f,
+            faceW = 0.14f,
+            faceH = 0.26f,
+            faceSafeMargin = 0.36f
+        )
+        val faceLeft = 0.88f - 0.07f
+        val faceRight = 0.88f + 0.07f
+        assertTrue("Left edge of face ($faceLeft) must stay inside crop left (${edgeRect.left})", edgeRect.left <= faceLeft)
+        assertTrue("Right edge of face ($faceRight) must stay inside crop right (${edgeRect.left + edgeRect.width})", edgeRect.left + edgeRect.width >= faceRight)
+    }
+
+    // 30. V4 Opt-In Passphrase-Encrypted API Key Vault (PBKDF2-SHA256 + AES-256-GCM, ZERO Plaintext!)
+    @Test
+    fun v4EncryptedApiKeyVaultProtectsSecretsRejectsWeakOrWrongPassphraseAndRoundtripsCleanly() {
+        val secrets = mapOf(
+            "groq" to "gsk_super_secret_test_value_12345",
+            "gemini" to "AIzaSyTestSecretKey9876543210",
+            "nvidia" to "nvapi-secret-value-abcdef"
+        )
+        val strongPass = "RavnexVault2026!Strong"
+
+        // Short passphrase (<10 chars) MUST be rejected
+        var shortRejected = false
+        try {
+            BackupRestoreManager.encryptApiKeysVault(secrets, "short123")
+        } catch (_: IllegalArgumentException) {
+            shortRejected = true
+        }
+        assertTrue("Passphrase shorter than 10 chars must be rejected", shortRejected)
+
+        val encryptedJson = BackupRestoreManager.encryptApiKeysVault(secrets, strongPass)
+        assertFalse("Encrypted vault must NEVER contain plaintext Groq key", encryptedJson.contains("gsk_super_secret"))
+        assertFalse("Encrypted vault must NEVER contain plaintext Gemini key", encryptedJson.contains("AIzaSyTestSecret"))
+        assertFalse("Encrypted vault must NEVER contain plaintext NVIDIA key", encryptedJson.contains("nvapi-secret"))
+        assertTrue(encryptedJson.contains("RAVNEX_ENCRYPTED_KEY_VAULT"))
+        assertTrue(encryptedJson.contains("AES-256-GCM"))
+
+        // Wrong passphrase MUST fail decryption cleanly
+        var wrongRejected = false
+        try {
+            BackupRestoreManager.decryptApiKeysVault(encryptedJson, "WrongPassword12345!")
+        } catch (_: IllegalArgumentException) {
+            wrongRejected = true
+        }
+        assertTrue("Wrong passphrase must fail AES-GCM auth tag verification", wrongRejected)
+
+        // Correct passphrase restores exact keys
+        val decrypted = BackupRestoreManager.decryptApiKeysVault(encryptedJson, strongPass)
+        assertEquals(secrets, decrypted)
+    }
+
+    // 31. V3 -> V4 Backwards-Compatible Migration (Legacy V3 JobHistory & SubtitleStyle JSON)
+    @Test
+    fun v4MigratesLegacyV3JobHistoryAndSubtitleStyleJsonWithoutDataLoss() {
+        val legacyV3JobJson = JSONObject(
+            """
+            {
+              "jobId": "legacy_v3_job",
+              "createdAtMs": 1795700000000,
+              "sourceFingerprint": "fp_v3",
+              "sourceDisplayName": "v3_video.mp4",
+              "sourceDurationMs": 60000,
+              "sourceResolution": "1920x1080",
+              "sourceFps": 30.0,
+              "platform": "YOUTUBE_SHORTS",
+              "completed": true,
+              "clips": [
+                {
+                  "id": "legacy_clip_1",
+                  "index": 1,
+                  "title": "Legacy V3 Clip",
+                  "startMs": 0,
+                  "endMs": 15000,
+                  "score": 87.0,
+                  "reason": "V3 test",
+                  "selectionSource": "AI: Gemini",
+                  "cropMode": "SMART_AUTO",
+                  "resolvedCropMode": "FACE_TRACK",
+                  "status": "READY"
+                }
+              ]
+            }
+            """.trimIndent()
+        )
+        val migrated = JobHistoryStore.jobRecordFromJson(legacyV3JobJson)
+        assertEquals("legacy_v3_job", migrated.jobId)
+        assertEquals(com.ravnex.clip.model.VideoAspectRatio.VERTICAL_9_16, migrated.clips[0].aspectRatio)
+        assertEquals(1080, migrated.clips[0].outputWidth)
+        assertEquals(1920, migrated.clips[0].outputHeight)
+        assertEquals(com.ravnex.clip.model.SubtitleSizingMode.FIXED, migrated.clips[0].subtitleStyle.sizingMode)
+
+        // V4 multi-format fields roundtrip cleanly too
+        val v4Clip = migrated.clips[0].copy(
+            aspectRatio = com.ravnex.clip.model.VideoAspectRatio.ULTRAWIDE_21_9,
+            outputWidth = 2520,
+            outputHeight = 1080,
+            subtitleStyle = SubtitleStyle().withPreset(SubtitlePreset.WORD_PILL_ACCENT).copy(
+                sizingMode = com.ravnex.clip.model.SubtitleSizingMode.DYNAMIC,
+                speakerColorCoding = true
+            )
+        )
+        val roundtrip = JobHistoryStore.jobRecordFromJson(JobHistoryStore.jobRecordToJson(migrated.copy(clips = listOf(v4Clip))))
+        assertEquals(com.ravnex.clip.model.VideoAspectRatio.ULTRAWIDE_21_9, roundtrip.clips[0].aspectRatio)
+        assertEquals(2520, roundtrip.clips[0].outputWidth)
+        assertEquals(1080, roundtrip.clips[0].outputHeight)
+        assertEquals(com.ravnex.clip.model.SubtitleSizingMode.DYNAMIC, roundtrip.clips[0].subtitleStyle.sizingMode)
+        assertTrue(roundtrip.clips[0].subtitleStyle.highlightBoxActiveWord)
+        assertTrue(roundtrip.clips[0].subtitleStyle.speakerColorCoding)
+    }
+
+    // 32. V4 Multi-Format Platform Presets & Honest SEO Generation
+    @Test
+    fun v4TargetPlatformsMapCorrectAspectsAndGenerateHonestFormatAwareSeo() {
+        assertEquals(com.ravnex.clip.model.VideoAspectRatio.PORTRAIT_4_5, TargetPlatform.INSTAGRAM_FEED.recommendedAspect)
+        assertEquals(com.ravnex.clip.model.VideoAspectRatio.LANDSCAPE_16_9, TargetPlatform.YOUTUBE_LANDSCAPE.recommendedAspect)
+        val landscapeClip = ClipCandidate(
+            index = 1,
+            title = "Yatay Eğitim Klibi",
+            startMs = 0L,
+            endMs = 45_000L,
+            score = 84f,
+            reason = "Net anlatım",
+            selectionSource = "Yerel",
+            aspectRatio = com.ravnex.clip.model.VideoAspectRatio.LANDSCAPE_16_9,
+            outputWidth = 1920,
+            outputHeight = 1080
+        )
+        val seo = SeoGenerator.buildLocalFallback(landscapeClip, TargetPlatform.YOUTUBE_LANDSCAPE)
+        assertTrue("Landscape YouTube SEO should include #YouTube tag", seo.hashtags.any { it.equals("#YouTube", ignoreCase = true) })
+        assertTrue("SEO retention label must stay transparently marked as estimate", seo.estimatedRetentionLabel.contains("tahmini", ignoreCase = true))
+    }
 }

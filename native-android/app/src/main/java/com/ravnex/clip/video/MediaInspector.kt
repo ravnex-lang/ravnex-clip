@@ -106,8 +106,14 @@ object MediaInspector {
         )
     }
 
-    /** Verifies a finished MP4 file on disk and extracts real encoded stream metrics. */
-    fun verifyExportedMp4(file: File, encoderUsed: String): ExportedVideoInfo? {
+    /** Verifies a finished MP4 file on disk and extracts real encoded stream metrics for ANY aspect ratio. */
+    fun verifyExportedMp4(
+        file: File,
+        encoderUsed: String,
+        expectedAspect: Float? = null,
+        aspectRatioLabel: String? = null,
+        audioModeUsed: String = ""
+    ): ExportedVideoInfo? {
         if (!file.exists() || file.length() < 16_384L) return null
         val extractor = MediaExtractor()
         var width = 0
@@ -180,13 +186,16 @@ object MediaInspector {
         val bitrateKbps = if (durationMs > 0) ((file.length() * 8L) / durationMs).toInt() else 0
         val avDriftMs = if (hasAudio && audioDurMs > 0L && videoDurMs > 0L) kotlin.math.abs(videoDurMs - audioDurMs) else 0L
         val (frameOk, frameNote) = runFrameHealthCheck(file, durationMs)
-        val aspectOk = kotlin.math.abs((width.toFloat() / height.toFloat()) - (9f / 16f)) <= 0.03f
+        val actualAspect = width.toFloat() / height.toFloat().coerceAtLeast(1f)
+        val targetAspect = expectedAspect ?: actualAspect
+        val aspectOk = kotlin.math.abs(actualAspect - targetAspect) / maxOf(actualAspect, targetAspect).coerceAtLeast(0.1f) <= 0.04f
         val syncOk = avDriftMs <= 650L
         val combinedOk = frameOk && aspectOk && syncOk
+        val resolvedLabel = aspectRatioLabel ?: "${width}×${height}"
         val combinedNote = buildString {
             append(frameNote)
             if (hasAudio) append(" · A/V sapma=${avDriftMs}ms")
-            if (!aspectOk) append(" · UYARI: 9:16 en-boy sapması")
+            if (!aspectOk) append(" · UYARI: $resolvedLabel en-boy sapması")
             if (!syncOk) append(" · UYARI: Ses/görüntü süre sapması yüksek")
         }
         return ExportedVideoInfo(
@@ -201,7 +210,9 @@ object MediaInspector {
             encoderUsed = encoderUsed,
             healthCheckPassed = combinedOk,
             healthNote = combinedNote,
-            avSyncDriftMs = avDriftMs
+            avSyncDriftMs = avDriftMs,
+            aspectRatioLabel = resolvedLabel,
+            audioModeUsed = audioModeUsed
         )
     }
 

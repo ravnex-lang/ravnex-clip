@@ -2,12 +2,21 @@ package com.ravnex.clip.storage
 
 import android.content.Context
 import android.net.Uri
+import android.util.Base64
+import com.ravnex.clip.ai.ApiKeyStore
+import com.ravnex.clip.ai.Provider
 import com.ravnex.clip.model.JobRecord
 import com.ravnex.clip.subtitle.SavedSubtitlePreset
 import com.ravnex.clip.subtitle.SubtitleStyleStore
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.security.SecureRandom
+import javax.crypto.Cipher
+import javax.crypto.SecretKeyFactory
+import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.PBEKeySpec
+import javax.crypto.spec.SecretKeySpec
 
 data class BackupExportSummary(
     val file: File,
@@ -21,16 +30,27 @@ data class BackupRestoreSummary(
     val noteTr: String
 )
 
+data class EncryptedKeyVaultSummary(
+    val file: File,
+    val providerCount: Int
+)
+
 /**
- * Safe Migration Backup & Restore Manager (V3 Section 3):
- *  - Exports & imports user Job History, Clip Metadata, SEO packages, Subtitles, and Custom Subtitle Presets.
- *  - STRICTLY EXCLUDES API keys and OAuth tokens (NEVER exports plaintext secrets!).
- *  - Clearly discloses that Android KeyStore-bound encrypted API keys cannot migrate across
- *    differently-signed APK reinstalls and must be re-entered once after fresh-signature install.
+ * V4 Safe Migration Backup & Restore Manager (Section 3):
+ *  1. Default Backup (`buildBackupJson` / `exportBackupFile`):
+ *     Exports & imports Job History, Multi-Format Clip Metadata, SEO packages, Subtitles, and Custom Subtitle Presets.
+ *     STRICTLY EXCLUDES API keys and OAuth tokens (`containsApiKeys = false`, ZERO plaintext secrets!).
+ *  2. Optional Opt-In Encrypted API Key Vault (`encryptApiKeysVault` / `decryptApiKeysVault`):
+ *     ONLY triggered with explicit user consent + strong user-chosen passphrase (>= 10 chars).
+ *     Encrypts strictly with PBKDF2WithHmacSHA256 (120,000 iterations) + random 16B salt + random 12B IV + AES-256-GCM.
+ *     NEVER exports plaintext API keys!
  */
 object BackupRestoreManager {
 
-    private const val BACKUP_SCHEMA_VERSION = 3
+    private const val BACKUP_SCHEMA_VERSION = 4
+    private const val VAULT_SCHEMA_VERSION = 4
+    private const val PBKDF2_ITERATIONS = 120_000
+    private const val MIN_PASSPHRASE_LENGTH = 10
 
     fun buildBackupJson(
         jobs: List<JobRecord>,
@@ -52,7 +72,7 @@ object BackupRestoreManager {
             .put("schemaVersion", BACKUP_SCHEMA_VERSION)
             .put("exportedAtMs", System.currentTimeMillis())
             .put("containsApiKeys", false)
-            .put("securityNotice", "API anahtarlari guvenlik geregi yedek dosyasina DAHIL EDILMEZ.")
+            .put("securityNotice", "API anahtarlari standart yedek dosyasina DAHIL EDILMEZ. Sifreli anahtar kasasi yalnizca acik kullanici onayi ve guclu parola ile ayri olusturulur.")
             .put("jobs", jobsArr)
             .put("customSubtitlePresets", presetsArr)
         return root.toString(2)
@@ -62,7 +82,7 @@ object BackupRestoreManager {
         val jobs = JobHistoryStore.loadHistory(context)
         val presets = SubtitleStyleStore(context).listCustomPresets()
         val outDir = File(context.cacheDir, "exports").apply { mkdirs() }
-        val file = File(outDir, "ravnex_clip_backup_v3_${System.currentTimeMillis()}.json")
+        val file = File(outDir, "ravnex_clip_backup_v4_${System.currentTimeMillis()}.json")
         file.writeText(buildBackupJson(jobs, presets), Charsets.UTF_8)
         return BackupExportSummary(file, jobs.size, presets.size)
     }
@@ -97,7 +117,133 @@ object BackupRestoreManager {
         return BackupRestoreSummary(
             restoredJobs = jobs.size,
             restoredStyles = presets.size,
-            noteTr = "${jobs.size} iş geçmişi ve ${presets.size} özel altyazı stili geri yüklendi ✓ (API anahtarları güvenlik nedeniyle yedeklenmez; gerekirse Hesaplar'dan tekrar girin)."
+            noteTr = "${jobs.size} iş geçmişi ve ${presets.size} özel altyazı stili geri yüklendi ✓ (API anahtarları standart yedekte bulunmaz; gerekirse Hesaplar'dan girin veya şifreli kasanızı açın)."
         )
+    }
+
+    // --- Optional Opt-In User-Passphrase-Encrypted API Key Vault (PBKDF2 + AES-256-GCM, NEVER plaintext!) ---
+
+    fun encryptApiKeysVault(
+        entries: Map<String, String>,
+        passphrase: String
+    ): String {
+        require(passphrase.length >= MIN_PASSPHRASE_LENGTH) {
+            "Güvenli anahtar yedekleme parolası en az $MIN_PASSPHRASE_LENGTH karakter olmalıdır."
+        }
+        require(entries.isNotEmpty()) { "Yedeklenecek kayıtlı API anahtarı bulunamadı." }
+
+        val plainPayload = JSONObject().apply {
+            entries.forEach { (k, v) -> if (v.isNotBlank()) put(k, v) }
+        }.toString().toByteArray(Charsets.UTF_8)
+
+        val rng = SecureRandom()
+        val salt = ByteArray(16).also { rng.nextBytes(it) }
+        val iv = ByteArray(12).also { rng.nextBytes(it) }
+        val key = deriveAes256Key(passphrase, salt)
+
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, key, GCMParameterSpec(128, iv))
+        val cipherBytes = cipher.doFinal(plainPayload)
+
+        return JSONObject()
+            .put("type", "RAVNEX_ENCRYPTED_KEY_VAULT")
+            .put("schemaVersion", VAULT_SCHEMA_VERSION)
+            .put("kdf", "PBKDF2WithHmacSHA256")
+            .put("iterations", PBKDF2_ITERATIONS)
+            .put("cipher", "AES-256-GCM")
+            .put("exportedAtMs", System.currentTimeMillis())
+            .put("saltB64", encodeB64(salt))
+            .put("ivB64", encodeB64(iv))
+            .put("ciphertextB64", encodeB64(cipherBytes))
+            .toString(2)
+    }
+
+    fun decryptApiKeysVault(vaultJson: String, passphrase: String): Map<String, String> {
+        require(passphrase.isNotEmpty()) { "Kasa parolası boş olamaz." }
+        val root = JSONObject(vaultJson)
+        require(root.optString("type") == "RAVNEX_ENCRYPTED_KEY_VAULT") {
+            "Geçerli bir RAVNEX şifreli anahtar kasası dosyası değil."
+        }
+        val iterations = root.optInt("iterations", PBKDF2_ITERATIONS).coerceIn(50_000, 600_000)
+        val salt = decodeB64(root.getString("saltB64"))
+        val iv = decodeB64(root.getString("ivB64"))
+        val cipherBytes = decodeB64(root.getString("ciphertextB64"))
+        val key = deriveAes256Key(passphrase, salt, iterations)
+
+        val plainBytes = try {
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, iv))
+            cipher.doFinal(cipherBytes)
+        } catch (e: Exception) {
+            throw IllegalArgumentException("Kasa açılamadı — parola hatalı veya dosya bozuk.")
+        }
+
+        val obj = JSONObject(String(plainBytes, Charsets.UTF_8))
+        val out = linkedMapOf<String, String>()
+        val it = obj.keys()
+        while (it.hasNext()) {
+            val k = it.next()
+            val v = obj.optString(k, "").trim()
+            if (v.isNotEmpty()) out[k] = v
+        }
+        return out
+    }
+
+    fun exportEncryptedApiKeyVaultFile(context: Context, passphrase: String): EncryptedKeyVaultSummary {
+        val store = ApiKeyStore(context)
+        val map = linkedMapOf<String, String>()
+        for (p in Provider.entries) {
+            val k = store.get(p)
+            if (!k.isNullOrBlank()) map[p.id] = k
+        }
+        val customUrl = store.getCustomBaseUrl()
+        if (customUrl.isNotBlank()) map["__custom_base_url__"] = customUrl
+
+        val encrypted = encryptApiKeysVault(map, passphrase)
+        val outDir = File(context.cacheDir, "exports").apply { mkdirs() }
+        val file = File(outDir, "ravnex_key_vault_encrypted_${System.currentTimeMillis()}.ravnexvault")
+        file.writeText(encrypted, Charsets.UTF_8)
+        return EncryptedKeyVaultSummary(file, map.keys.count { !it.startsWith("__") })
+    }
+
+    fun restoreEncryptedApiKeyVaultFromUri(context: Context, uri: Uri, passphrase: String): Int {
+        val raw = context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+            ?: throw IllegalStateException("Şifreli kasa dosyası okunamadı.")
+        val entries = decryptApiKeysVault(raw, passphrase)
+        val store = ApiKeyStore(context)
+        var restored = 0
+        for ((id, value) in entries) {
+            if (id == "__custom_base_url__") {
+                store.setCustomBaseUrl(value)
+                continue
+            }
+            val provider = Provider.entries.firstOrNull { it.id == id } ?: continue
+            store.set(provider, value)
+            restored++
+        }
+        return restored
+    }
+
+    private fun deriveAes256Key(
+        passphrase: String,
+        salt: ByteArray,
+        iterations: Int = PBKDF2_ITERATIONS
+    ): SecretKeySpec {
+        val spec = PBEKeySpec(passphrase.toCharArray(), salt, iterations, 256)
+        val factory = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
+        val secret = factory.generateSecret(spec).encoded
+        return SecretKeySpec(secret, "AES")
+    }
+
+    private fun encodeB64(bytes: ByteArray): String = try {
+        Base64.encodeToString(bytes, Base64.NO_WRAP)
+    } catch (_: Throwable) {
+        java.util.Base64.getEncoder().encodeToString(bytes)
+    }
+
+    private fun decodeB64(str: String): ByteArray = try {
+        Base64.decode(str, Base64.NO_WRAP)
+    } catch (_: Throwable) {
+        java.util.Base64.getDecoder().decode(str)
     }
 }

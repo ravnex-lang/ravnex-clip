@@ -19,23 +19,33 @@ import androidx.compose.material.icons.automirrored.rounded.List
 import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.lifecycleScope
 import com.ravnex.clip.ai.ApiKeyStore
 import com.ravnex.clip.ai.OAuthPkceManager
+import com.ravnex.clip.model.AudioProcessMode
 import com.ravnex.clip.model.ClipCandidate
 import com.ravnex.clip.model.ClipStatus
 import com.ravnex.clip.model.CropMode
@@ -46,12 +56,15 @@ import com.ravnex.clip.model.ResolutionPreset
 import com.ravnex.clip.model.SubtitleCue
 import com.ravnex.clip.model.SubtitlePosition
 import com.ravnex.clip.model.SubtitlePreset
+import com.ravnex.clip.model.SubtitleSizingMode
 import com.ravnex.clip.model.SubtitleStyle
 import com.ravnex.clip.model.TargetPlatform
+import com.ravnex.clip.model.VideoAspectRatio
 import com.ravnex.clip.model.VideoContentType
 import com.ravnex.clip.pipeline.ClipPipelineController
 import com.ravnex.clip.storage.BackupRestoreManager
 import com.ravnex.clip.storage.JobHistoryStore
+import com.ravnex.clip.subtitle.SubtitleParser
 import com.ravnex.clip.subtitle.SubtitleStyleStore
 import com.ravnex.clip.ui.AccountsScreen
 import com.ravnex.clip.ui.ClipsScreen
@@ -72,6 +85,7 @@ class MainActivity : ComponentActivity() {
 
     private var activeTab by mutableIntStateOf(0)
     private var oauthRefreshTick by mutableIntStateOf(0)
+    private var pendingVaultUri by mutableStateOf<Uri?>(null)
 
     private val pickVideoLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
@@ -98,6 +112,12 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private val pickKeyVaultLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            pendingVaultUri = uri
+        }
+    }
+
     private val permissionLauncher = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         // Notification / media permissions are best-effort; OpenDocument SAF & MediaStore work without upfront prompts.
     }
@@ -110,12 +130,61 @@ class MainActivity : ComponentActivity() {
         setContent {
             RavnexTheme {
                 val state by ClipPipelineController.state.collectAsState()
+                var vaultUnlockPass by remember { mutableStateOf("") }
 
                 LaunchedEffect(state.toastMessage) {
                     state.toastMessage?.let { msg ->
                         Toast.makeText(this@MainActivity, msg, Toast.LENGTH_LONG).show()
                         ClipPipelineController.consumeToast()
                     }
+                }
+
+                pendingVaultUri?.let { uri ->
+                    AlertDialog(
+                        onDismissRequest = {
+                            pendingVaultUri = null
+                            vaultUnlockPass = ""
+                        },
+                        containerColor = RavnexColors.Surface,
+                        title = { Text("Şifreli API Kasasını Aç", color = RavnexColors.TextPrimary, fontWeight = FontWeight.Bold) },
+                        text = {
+                            OutlinedTextField(
+                                value = vaultUnlockPass,
+                                onValueChange = { vaultUnlockPass = it },
+                                label = { Text("Kasa Parolası") },
+                                visualTransformation = PasswordVisualTransformation(),
+                                singleLine = true
+                            )
+                        },
+                        confirmButton = {
+                            Button(
+                                enabled = vaultUnlockPass.isNotBlank(),
+                                onClick = {
+                                    val pwd = vaultUnlockPass
+                                    pendingVaultUri = null
+                                    vaultUnlockPass = ""
+                                    lifecycleScope.launch {
+                                        val res = withContext(Dispatchers.IO) {
+                                            runCatching { BackupRestoreManager.restoreEncryptedApiKeyVaultFromUri(applicationContext, uri, pwd) }
+                                        }
+                                        res.onSuccess { count ->
+                                            oauthRefreshTick++
+                                            ClipPipelineController.postToast("$count API anahtarı şifreli kasadan geri yüklendi ✓")
+                                        }.onFailure { e ->
+                                            ClipPipelineController.postToast("Kasa açılamadı: ${e.message}")
+                                        }
+                                    }
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = RavnexColors.Purple)
+                            ) { Text("Kasayı Aç") }
+                        },
+                        dismissButton = {
+                            OutlinedButton(onClick = {
+                                pendingVaultUri = null
+                                vaultUnlockPass = ""
+                            }) { Text("İptal") }
+                        }
+                    )
                 }
 
                 Scaffold(
@@ -170,7 +239,11 @@ class MainActivity : ComponentActivity() {
                             3 -> SettingsScreen(
                                 onImportBackupJson = {
                                     pickBackupLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
-                                }
+                                },
+                                onImportEncryptedKeyVault = {
+                                    pickKeyVaultLauncher.launch(arrayOf("*/*"))
+                                },
+                                onOpenAccounts = { activeTab = 2 }
                             )
                         }
                     }
@@ -230,7 +303,7 @@ class MainActivity : ComponentActivity() {
             return
         }
 
-        // 3. Automated debug-only V3 E2E & Upgrade verification hooks
+        // 3. Automated debug-only V4 E2E & Upgrade verification hooks
         val isDebuggable = (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
         if (isDebuggable && intent.getBooleanExtra("ravnex_upgrade_probe", false)) {
             runUpgradePersistenceProbe(intent)
@@ -242,61 +315,73 @@ class MainActivity : ComponentActivity() {
     }
 
     /**
-     * Debug-only 2-version in-place upgrade persistence probe:
-     *  - phase="seed" writes sentinel job history + custom subtitle preset on v30.
-     *  - phase="verify" checks after `adb install -r v31` that both survived with zero data loss!
+     * Debug-only 2-version in-place upgrade persistence probe (v40 -> v41):
+     *  - phase="seed" writes sentinel multi-format job history + V4 custom subtitle preset on v40.
+     *  - phase="verify" checks after `adb install -r v41` that ALL fields survived with zero data loss!
      */
     private fun runUpgradePersistenceProbe(intent: Intent) {
         val phase = intent.getStringExtra("probe_phase") ?: "verify"
         val outFile = File(File(filesDir, "e2e").apply { mkdirs() }, "upgrade_probe_${phase}.json")
         lifecycleScope.launch(Dispatchers.IO) {
-            val sentinelJobId = "upgrade_sentinel_job_v30"
-            val sentinelPresetName = "UpgradeSentinelStyle"
+            val sentinelJobId = "upgrade_sentinel_job_v40"
+            val sentinelPresetName = "UpgradeSentinelStyleV4"
             val styleStore = SubtitleStyleStore(applicationContext)
             if (phase == "seed") {
+                val v4Style = SubtitleStyle()
+                    .withPreset(SubtitlePreset.WORD_PILL_ACCENT)
+                    .copy(sizingMode = SubtitleSizingMode.FIXED, speakerColorCoding = true)
                 JobHistoryStore.saveJobRecord(
                     applicationContext,
                     JobRecord(
                         jobId = sentinelJobId,
                         createdAtMs = 1795770000000L,
-                        sourceFingerprint = "fp_upgrade_sentinel",
-                        sourceDisplayName = "upgrade_sentinel.mp4",
+                        sourceFingerprint = "fp_upgrade_sentinel_v4",
+                        sourceDisplayName = "upgrade_sentinel_v4.mp4",
                         sourceDurationMs = 45_000L,
                         sourceResolution = "1920x1080",
                         sourceFps = 30f,
-                        platform = TargetPlatform.YOUTUBE_SHORTS,
+                        platform = TargetPlatform.YOUTUBE_LANDSCAPE,
                         clips = listOf(
                             ClipCandidate(
-                                id = "clip_upgrade_sentinel_1",
+                                id = "clip_upgrade_sentinel_v4_1",
                                 jobId = sentinelJobId,
-                                sourceFingerprint = "fp_upgrade_sentinel",
-                                sourceDisplayName = "upgrade_sentinel.mp4",
+                                sourceFingerprint = "fp_upgrade_sentinel_v4",
+                                sourceDisplayName = "upgrade_sentinel_v4.mp4",
                                 index = 1,
-                                title = "Upgrade Persistence Sentinel",
+                                title = "Upgrade Persistence Sentinel V4",
                                 startMs = 0L,
                                 endMs = 15_000L,
                                 score = 90f,
-                                reason = "Upgrade persistence test",
+                                reason = "Upgrade persistence test v40->v41",
                                 selectionSource = "Test Sentinel",
+                                aspectRatio = VideoAspectRatio.LANDSCAPE_16_9,
+                                outputWidth = 1920,
+                                outputHeight = 1080,
+                                subtitleStyle = v4Style,
                                 status = ClipStatus.READY
                             )
                         ),
                         completed = true
                     )
                 )
-                styleStore.saveCustomPreset(sentinelPresetName, SubtitleStyle().withPreset(SubtitlePreset.CYAN_FLOW))
+                styleStore.saveCustomPreset(sentinelPresetName, v4Style)
                 ClipPipelineController.reloadHistory(applicationContext)
             }
             val history = JobHistoryStore.loadHistory(applicationContext)
             val customStyles = styleStore.listCustomPresets()
-            val foundJob = history.any { it.jobId == sentinelJobId }
-            val foundStyle = customStyles.any { it.name == sentinelPresetName }
+            val foundJob = history.firstOrNull { it.jobId == sentinelJobId }
+            val foundStyle = customStyles.firstOrNull { it.name == sentinelPresetName }
+            val preservedAspect = foundJob?.clips?.firstOrNull()?.aspectRatio == VideoAspectRatio.LANDSCAPE_16_9
+            val preservedSizing = foundStyle?.style?.sizingMode == SubtitleSizingMode.FIXED &&
+                foundStyle.style.highlightBoxActiveWord
             val report = JSONObject()
                 .put("phase", phase)
                 .put("versionCode", BuildConfig.VERSION_CODE)
                 .put("versionName", BuildConfig.VERSION_NAME)
-                .put("foundSentinelJob", foundJob)
-                .put("foundSentinelStyle", foundStyle)
+                .put("foundSentinelJob", foundJob != null)
+                .put("foundSentinelStyle", foundStyle != null)
+                .put("preservedAspectRatio", preservedAspect)
+                .put("preservedV4SubtitleStyle", preservedSizing)
                 .put("historyCount", history.size)
                 .put("customStyleCount", customStyles.size)
             runCatching { outFile.writeText(report.toString(2), Charsets.UTF_8) }
@@ -312,6 +397,12 @@ class MainActivity : ComponentActivity() {
         val fixture = candidates.firstOrNull { it.isFile } ?: return
 
         val targetFps = FpsOption.fromInt(intent.getIntExtra("target_fps", 30))
+        val targetRes = ResolutionPreset.fromIdOrName(intent.getStringExtra("resolution") ?: "1080p")
+        val rawRatios = intent.getStringExtra("aspect_ratios") ?: "9:16"
+        val ratios = rawRatios.split(",").mapNotNull { token ->
+            val trimmed = token.trim()
+            if (trimmed.isEmpty()) null else VideoAspectRatio.fromIdOrName(trimmed)
+        }.ifEmpty { listOf(VideoAspectRatio.VERTICAL_9_16) }
         val clipCount = intent.getIntExtra("clip_count", 3).coerceIn(1, 6)
         val minSec = intent.getIntExtra("min_sec", 10).coerceIn(3, 60)
         val maxSec = intent.getIntExtra("max_sec", 24).coerceIn(minSec, 120)
@@ -320,6 +411,8 @@ class MainActivity : ComponentActivity() {
         val cropMode = runCatching { CropMode.valueOf(cropModeName) }.getOrDefault(CropMode.SMART_AUTO)
         val contentTypeName = intent.getStringExtra("content_type") ?: VideoContentType.AUTO.name
         val contentType = runCatching { VideoContentType.valueOf(contentTypeName) }.getOrDefault(VideoContentType.AUTO)
+        val audioModeName = intent.getStringExtra("audio_mode") ?: AudioProcessMode.SPEECH_NORMALIZE_LIMITER.name
+        val audioMode = runCatching { AudioProcessMode.valueOf(audioModeName) }.getOrDefault(AudioProcessMode.SPEECH_NORMALIZE_LIMITER)
         val excludePrev = intent.getBooleanExtra("exclude_previous", true)
         val allowShort = intent.getBooleanExtra("allow_short", false)
         val runSecondPass = intent.getBooleanExtra("run_second_pass", false)
@@ -327,9 +420,11 @@ class MainActivity : ComponentActivity() {
 
         ClipPipelineController.updateConfig {
             it.copy(
-                resolution = ResolutionPreset.FHD_1080P,
+                outputAspectRatios = ratios,
+                resolution = targetRes,
                 fps = targetFps,
                 qualityProfile = QualityProfile.HIGH,
+                audioProcessMode = audioMode,
                 contentType = contentType,
                 clipCount = clipCount,
                 minDurationSec = minSec,
@@ -339,7 +434,12 @@ class MainActivity : ComponentActivity() {
                 generateSeoAndCover = true,
                 subtitleStyle = it.subtitleStyle
                     .withPreset(SubtitlePreset.HORMOZI_YELLOW)
-                    .copy(enabled = withTurkishSubtitles, position = SubtitlePosition.BOTTOM, maxLines = 2)
+                    .copy(
+                        enabled = withTurkishSubtitles,
+                        sizingMode = SubtitleSizingMode.FIXED,
+                        position = SubtitlePosition.BOTTOM,
+                        maxLines = 2
+                    )
             )
         }
 
@@ -355,10 +455,10 @@ class MainActivity : ComponentActivity() {
                 buildList {
                     var t = 0L
                     val phrases = listOf(
-                        "RAVNEX Clip V3 dengeli iki satır ölçümüyle tam ortalı Türkçe altyazı üretir.",
-                        "Uzun videoların tamamı örtüşen pencerelerle analiz edilip anlamlı kliplere ayrılır.",
-                        "Ses ve dudak senkronlu akıllı kadraj konuşmacıyı doğal şekilde takip eder.",
-                        "Yüz-güvenli kapak karesi ve dürüst SEO paketi her klip için otomatik hazırlanır."
+                        "Kısa cümle!",
+                        "RAVNEX Clip V4 sabit yazı boyutuyla uzun Türkçe cümleleri küçültmeden doğal parçalara ayırır.",
+                        "Çoklu format desteğiyle 9:16, 16:9, 1:1 ve 21:9 videolar tek analizle üretilir.",
+                        "Akıllı kadraj konuşmacıyı kesmeden ortalar ve güvenli baş boşluğu bırakır."
                     )
                     var idx = 0
                     while (t < src.durationMs) {
@@ -415,10 +515,15 @@ class MainActivity : ComponentActivity() {
     ) {
         fun encodeList(list: List<ClipCandidate>) = JSONArray().apply {
             list.forEach { c ->
+                val srtLen = if (c.subtitles.isNotEmpty()) SubtitleParser.toSrt(c.subtitles).length else 0
+                val vttLen = if (c.subtitles.isNotEmpty()) SubtitleParser.toVtt(c.subtitles).length else 0
                 val obj = JSONObject()
                     .put("jobId", c.jobId)
                     .put("index", c.index)
                     .put("status", c.status.name)
+                    .put("aspectRatio", c.aspectRatio.id)
+                    .put("outputWidth", c.outputWidth)
+                    .put("outputHeight", c.outputHeight)
                     .put("startMs", c.startMs)
                     .put("endMs", c.endMs)
                     .put("durationMs", c.durationMs)
@@ -433,6 +538,9 @@ class MainActivity : ComponentActivity() {
                     .put("height", c.exportInfo?.height ?: 0)
                     .put("avSyncDriftMs", c.exportInfo?.avSyncDriftMs ?: 0L)
                     .put("renderDurationMs", c.exportInfo?.renderDurationMs ?: 0L)
+                    .put("subtitleSizingMode", c.subtitleStyle.sizingMode.name)
+                    .put("srtLength", srtLen)
+                    .put("vttLength", vttLen)
                     .put("hasRealWordTimestamps", c.subtitles.any { it.hasRealWordTimestamps })
                 c.cropMetrics?.let { cm ->
                     obj.put(

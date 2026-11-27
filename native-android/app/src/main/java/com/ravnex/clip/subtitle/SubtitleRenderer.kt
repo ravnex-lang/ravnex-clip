@@ -9,8 +9,11 @@ import android.graphics.Typeface
 import com.ravnex.clip.model.SubtitleAnimation
 import com.ravnex.clip.model.SubtitleCue
 import com.ravnex.clip.model.SubtitlePosition
+import com.ravnex.clip.model.SubtitleSizingMode
 import com.ravnex.clip.model.SubtitleStyle
+import com.ravnex.clip.model.SubtitleWord
 import com.ravnex.clip.model.TranslationDisplayMode
+import java.util.Locale
 import kotlin.math.abs
 
 data class MeasuredSubtitleLine(
@@ -25,23 +28,263 @@ data class MeasuredSubtitleLine(
 )
 
 /**
- * Pure layout geometry calculator (Android Paint-free core so pixel-width wrapping and
- * independent per-line centering are 100% JVM unit-testable).
- *
- * V2 Upgrades:
- *  - Wraps by REAL measured pixel width against safeWidth (never early character-count wrapping!).
- *  - Optimal balanced 2-line split minimizing |width(line1) - width(line2)| so captions look studio-grade.
- *  - Default max 2 lines (configurable 1..3).
- *  - EVERY SINGLE LINE is centered independently using its OWN measured width:
+ * Format-specific safe-area bounds so subtitles stay clear of Shorts/Reels/TikTok UI buttons
+ * on portrait canvases and maintain cinematic centered lower-third margins on 16:9 / 21:9 / 1:1.
+ */
+data class FormatSafeArea(
+    val horizontalSafeFraction: Float,
+    val topAnchorFraction: Float,
+    val bottomAnchorFraction: Float,
+    val verticalEdgeClampFraction: Float
+) {
+    companion object {
+        fun forCanvas(canvasWidth: Float, canvasHeight: Float): FormatSafeArea {
+            val aspect = if (canvasHeight > 0f) canvasWidth / canvasHeight else (9f / 16f)
+            return when {
+                // Tall vertical (9:16) — reserve bottom-right / bottom space for Shorts/Reels/TikTok UI
+                aspect < 0.70f -> FormatSafeArea(
+                    horizontalSafeFraction = 0.84f,
+                    topAnchorFraction = 0.11f,
+                    bottomAnchorFraction = 0.82f,
+                    verticalEdgeClampFraction = 0.05f
+                )
+                // Medium vertical (3:4, 4:5)
+                aspect < 0.90f -> FormatSafeArea(
+                    horizontalSafeFraction = 0.85f,
+                    topAnchorFraction = 0.10f,
+                    bottomAnchorFraction = 0.85f,
+                    verticalEdgeClampFraction = 0.05f
+                )
+                // Square (1:1)
+                aspect < 1.18f -> FormatSafeArea(
+                    horizontalSafeFraction = 0.86f,
+                    topAnchorFraction = 0.09f,
+                    bottomAnchorFraction = 0.87f,
+                    verticalEdgeClampFraction = 0.05f
+                )
+                // Landscape (4:3, 16:9) — centered cinematic lower-third (78% width)
+                aspect < 2.05f -> FormatSafeArea(
+                    horizontalSafeFraction = 0.78f,
+                    topAnchorFraction = 0.08f,
+                    bottomAnchorFraction = 0.90f,
+                    verticalEdgeClampFraction = 0.05f
+                )
+                // Ultrawide (21:9) — keep captions comfortably inside central 68% viewing field
+                else -> FormatSafeArea(
+                    horizontalSafeFraction = 0.68f,
+                    topAnchorFraction = 0.08f,
+                    bottomAnchorFraction = 0.90f,
+                    verticalEdgeClampFraction = 0.05f
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Pure-Kotlin V4 Subtitle Layout & Fixed-Size Pagination Core (100% JVM unit-testable!):
+ *  - Wraps strictly by REAL measured pixel widths against format-specific safeWidth.
+ *  - Turkish linguistic anti-orphan balancing: prevents stranding short Turkish conjunctions/particles
+ *    (`ve`, `de`, `da`, `ki`, `mi`, `ile`, `bir`, `ama`, etc.) at line-1 end or alone on line 2!
+ *  - Fixed-Size Pagination (`paginateCuesByPixelWidth`): splits overly long sentences into natural
+ *    sequential timed sub-cues so EVERY cue renders at the EXACT chosen fixed font size without
+ *    shrinking long sentences or enlarging short phrases!
+ *  - Independent per-line horizontal centering:
  *        x_i = (canvasWidth - width_i) / 2f + horizontalOffsetPx
- *    Zero StaticLayout / DynamicLayout drift!
  */
 object SubtitleLayoutMath {
+
+    private val TR_LOCALE = Locale.forLanguageTag("tr-TR")
+    private val TURKISH_GLUE_WORDS = setOf(
+        "ve", "de", "da", "ki", "mi", "mı", "mu", "mü", "ile", "bir", "bu", "şu", "o",
+        "ne", "ama", "hem", "ya", "ise", "için", "en", "çok", "daha", "her", "hiç", "veya"
+    )
+
+    /**
+     * Short-edge normalization so 1080×1920 (9:16), 1920×1080 (16:9), 1080×1080 (1:1), 2520×1080 (21:9)
+     * all maintain consistent crisp legible text scale (never blows up 2.3× on 21:9!).
+     */
+    fun shortEdgeScale(canvasWidth: Float, canvasHeight: Float): Float =
+        (minOf(canvasWidth, canvasHeight) / 1080f).coerceIn(0.25f, 3.0f)
+
+    /**
+     * Computes the exact rendered font size for a cue under FIXED vs DYNAMIC mode.
+     *  - FIXED (default): strictly returns [baseFontPx] UNLESS a single unbreakable word exceeds [safeWidth]
+     *    (in which case only the minimal unavoidable shrink is applied so zero overflow happens).
+     *  - DYNAMIC (optional): smooth, tightly bounded scaling [0.90x .. 1.06x] based on line fill density,
+     *    eliminating jarring size jumps!
+     */
+    fun resolveCueFontSizePx(
+        text: String,
+        baseFontPx: Float,
+        safeWidth: Float,
+        maxLines: Int,
+        sizingMode: SubtitleSizingMode,
+        measureAtSize: (String, Float) -> Float
+    ): Float {
+        val cleaned = text.replace(Regex("\\s+"), " ").trim()
+        if (cleaned.isEmpty()) return baseFontPx
+        val words = cleaned.split(' ').filter { it.isNotEmpty() }
+
+        // Check if any SINGLE unbreakable word exceeds safeWidth at baseFontPx
+        val widestSingleWord = words.maxOfOrNull { measureAtSize(it, baseFontPx) } ?: 0f
+        if (widestSingleWord > safeWidth && widestSingleWord > 0f) {
+            return (baseFontPx * (safeWidth / widestSingleWord) * 0.98f).coerceAtLeast(baseFontPx * 0.25f)
+        }
+
+        if (sizingMode == SubtitleSizingMode.FIXED) {
+            // In FIXED mode, normal multi-word cues are paginated BEFORE render so font stays strictly constant!
+            // If an unpaginated huge text was still passed directly (e.g. direct drawText call), ONLY shrink
+            // as an overflow safety net if lines genuinely overflow maxLines * safeWidth.
+            val wrapped = wrapByPixelWidth(cleaned, safeWidth, maxLines) { measureAtSize(it, baseFontPx) }
+            val maxLineW = wrapped.maxOfOrNull { measureAtSize(it, baseFontPx) } ?: 0f
+            return if (maxLineW <= safeWidth + 0.5f) {
+                baseFontPx
+            } else {
+                (baseFontPx * (safeWidth / maxLineW) * 0.98f).coerceAtLeast(baseFontPx * 0.50f)
+            }
+        }
+
+        // DYNAMIC mode: smooth, subtle bounded adjustment [0.90x .. 1.06x] — never drastic leaps!
+        val singleLineW = measureAtSize(cleaned, baseFontPx)
+        val fillRatio = singleLineW / (safeWidth * maxLines.coerceAtLeast(1))
+        val dynamicMult = when {
+            fillRatio <= 0.35f -> 1.06f
+            fillRatio <= 0.65f -> 1.02f
+            fillRatio <= 0.92f -> 0.98f
+            else -> 0.90f
+        }
+        val target = baseFontPx * dynamicMult
+        val wrapped = wrapByPixelWidth(cleaned, safeWidth, maxLines) { measureAtSize(it, target) }
+        val maxW = wrapped.maxOfOrNull { measureAtSize(it, target) } ?: 0f
+        return if (maxW <= safeWidth + 0.5f) target else (target * (safeWidth / maxW) * 0.98f).coerceAtLeast(baseFontPx * 0.55f)
+    }
+
+    /**
+     * V4 Fixed-Size Natural Speech-Group Paginator:
+     * Splits any cue that would overflow [maxLines] lines at the chosen fixed font size into sequential
+     * natural Turkish sub-cues, strictly preserving real per-word timestamps (`hasRealWordTimestamps`)!
+     * Guarantees short AND long spoken sentences render at the EXACT same fixed font size with zero shrink-jumps!
+     */
+    fun paginateCuesByPixelWidth(
+        cues: List<SubtitleCue>,
+        safeWidth: Float,
+        maxLines: Int = 2,
+        measureWidth: (String) -> Float
+    ): List<SubtitleCue> {
+        if (cues.isEmpty()) return emptyList()
+        val limitLines = maxLines.coerceIn(1, 3)
+        val out = mutableListOf<SubtitleCue>()
+
+        for (cue in cues) {
+            val cleaned = cue.text.replace(Regex("\\s+"), " ").trim()
+            if (cleaned.isEmpty()) continue
+
+            // Fast path: already fits cleanly in <= limitLines at the exact fixed font size!
+            val testLines = wrapByPixelWidth(cleaned, safeWidth, limitLines, measureWidth)
+            val fitsCleanly = testLines.size <= limitLines && testLines.all { measureWidth(it) <= safeWidth + 0.5f }
+            if (fitsCleanly) {
+                out += cue
+                continue
+            }
+
+            // Build timed words list (preferring real ASR words if word count matches, else proportional timing)
+            val rawTokens = cleaned.split(' ').filter { it.isNotEmpty() }
+            if (rawTokens.size <= 1) {
+                out += cue
+                continue
+            }
+            val timedWords: List<SubtitleWord> = if (cue.words.size == rawTokens.size) {
+                cue.words
+            } else if (cue.words.isNotEmpty() && cue.hasRealWordTimestamps) {
+                cue.words
+            } else {
+                val dur = (cue.endMs - cue.startMs).coerceAtLeast(250L)
+                val totalWeight = rawTokens.sumOf { it.length.coerceAtLeast(2) }.toDouble()
+                var cursor = cue.startMs.toDouble()
+                rawTokens.map { tok ->
+                    val share = (tok.length.coerceAtLeast(2) / totalWeight) * dur
+                    val s = cursor.toLong()
+                    cursor += share
+                    val e = cursor.toLong().coerceAtLeast(s + 70L)
+                    SubtitleWord(tok, s, e)
+                }
+            }
+
+            val pages = mutableListOf<MutableList<SubtitleWord>>()
+            var curPage = mutableListOf<SubtitleWord>()
+
+            fun pageFits(words: List<SubtitleWord>): Boolean {
+                if (words.size <= 1) return true
+                val candidate = words.joinToString(" ") { it.text }
+                val wrapped = wrapByPixelWidth(candidate, safeWidth, limitLines, measureWidth)
+                return wrapped.size <= limitLines && wrapped.all { measureWidth(it) <= safeWidth + 0.5f }
+            }
+
+            for (w in timedWords) {
+                val probe = curPage + w
+                if (curPage.isNotEmpty() && !pageFits(probe)) {
+                    // Prefer breaking right after punctuation or before a Turkish glue word if nearby
+                    val lastTokNorm = curPage.last().text.lowercase(TR_LOCALE).trimEnd(',', '.', '!', '?', ';', ':')
+                    if (curPage.size >= 3 && lastTokNorm in TURKISH_GLUE_WORDS) {
+                        val carry = curPage.removeAt(curPage.lastIndex)
+                        pages += curPage
+                        curPage = mutableListOf(carry, w)
+                    } else {
+                        pages += curPage
+                        curPage = mutableListOf(w)
+                    }
+                } else {
+                    curPage += w
+                }
+            }
+            if (curPage.isNotEmpty()) pages += curPage
+
+            // Anti-orphan page balance: if the final page has a single lone word, try borrowing 1 word from previous page
+            if (pages.size >= 2 && pages.last().size == 1 && pages[pages.lastIndex - 1].size >= 3) {
+                val prev = pages[pages.lastIndex - 1]
+                val borrowed = prev.last()
+                val candLast = listOf(borrowed) + pages.last()
+                if (pageFits(candLast)) {
+                    prev.removeAt(prev.lastIndex)
+                    pages.last().add(0, borrowed)
+                }
+            }
+
+            // Proportional split for translatedText if present
+            val trWords = cue.translatedText?.trim()?.takeIf { it.isNotEmpty() }?.split(Regex("\\s+")).orEmpty()
+            var trCursor = 0
+
+            pages.forEachIndexed { pIdx, pageWords ->
+                val pText = pageWords.joinToString(" ") { it.text }.trim()
+                val pStart = if (pIdx == 0) cue.startMs else pageWords.first().startMs
+                val pEnd = if (pIdx == pages.lastIndex) cue.endMs else pageWords.last().endMs.coerceAtLeast(pStart + 220L)
+                val pTranslated = if (trWords.isNotEmpty()) {
+                    val share = ((pageWords.size.toFloat() / timedWords.size.coerceAtLeast(1)) * trWords.size).toInt().coerceAtLeast(1)
+                    val endTr = if (pIdx == pages.lastIndex) trWords.size else (trCursor + share).coerceAtMost(trWords.size)
+                    val slice = if (trCursor < endTr) trWords.subList(trCursor, endTr).joinToString(" ") else ""
+                    trCursor = endTr
+                    slice.ifBlank { null }
+                } else null
+
+                out += SubtitleCue(
+                    startMs = pStart,
+                    endMs = pEnd.coerceAtLeast(pStart + 200L),
+                    text = pText,
+                    translatedText = pTranslated,
+                    speakerLabel = cue.speakerLabel,
+                    words = pageWords.toList(),
+                    hasRealWordTimestamps = cue.hasRealWordTimestamps
+                )
+            }
+        }
+        return SubtitleParser.enforceNonOverlapping(out)
+    }
 
     /**
      * Wraps [text] using exact measured pixel widths up to [maxPixelWidth] and [maxLines].
      * Never splits a word in half. When 2 lines are required, picks the split point that balances
-     * both lines visually while maximizing use of the horizontal safe area.
+     * both lines visually while avoiding Turkish orphan words / dangling conjunctions!
      */
     fun wrapByPixelWidth(
         text: String,
@@ -57,8 +300,7 @@ object SubtitleLayoutMath {
         // Fits comfortably on 1 single line -> NEVER break early!
         if (measureWidth(cleaned) <= maxPixelWidth) return listOf(cleaned)
 
-        // V3 Anti-Orphan Balanced 2-Line Split: minimizes |w1 - w2| AND heavily penalizes leaving
-        // a lone single short word stranded on line 2 (or line 1)!
+        // V4 Anti-Orphan & Turkish Clause-Aware Balanced 2-Line Split
         var bestSplitIdx = -1
         var bestCost = Float.MAX_VALUE
         for (i in 1 until words.size) {
@@ -70,13 +312,15 @@ object SubtitleLayoutMath {
             val w2 = measureWidth(l2)
             if (w1 <= maxPixelWidth && w2 <= maxPixelWidth) {
                 val balanceDiff = abs(w1 - w2)
-                // Heavy penalty if splitting leaves a lone 1-word orphan on line 2 when >= 3 words exist
                 val orphanPenalty = when {
-                    words.size >= 3 && l2Words.size == 1 -> maxPixelWidth * 0.65f
+                    words.size >= 3 && l2Words.size == 1 -> maxPixelWidth * 0.70f
                     words.size >= 3 && l1Words.size == 1 -> maxPixelWidth * 0.45f
                     else -> 0f
                 }
-                val cost = balanceDiff + orphanPenalty
+                val l1LastClean = l1Words.last().lowercase(TR_LOCALE).trimEnd(',', '.', '!', '?', ';', ':')
+                val gluePenalty = if (l1LastClean in TURKISH_GLUE_WORDS) maxPixelWidth * 0.28f else 0f
+                val punctBonus = if (l1Words.last().lastOrNull() in setOf(',', ';', ':', '.', '!', '?')) -maxPixelWidth * 0.16f else 0f
+                val cost = balanceDiff + orphanPenalty + gluePenalty + punctBonus
                 if (cost < bestCost) {
                     bestCost = cost
                     bestSplitIdx = i
@@ -90,7 +334,7 @@ object SubtitleLayoutMath {
             )
         }
 
-        // Greedy pixel wrap up to maxLines (caller will shrink font size if still overflowing).
+        // Greedy pixel wrap up to maxLines
         val lines = mutableListOf<String>()
         val cur = StringBuilder()
         for (w in words) {
@@ -104,8 +348,6 @@ object SubtitleLayoutMath {
         }
         if (cur.isNotEmpty()) lines += cur.toString()
 
-        // If user capped maxLines (e.g. 2) and greedy produced more, merge tail evenly into maxLines
-        // so caller's font-size auto-fit shrinks smoothly to fit cleanly inside maxLines!
         if (lines.size > maxLines) {
             return rebalanceWordCount(words, maxLines)
         }
@@ -140,7 +382,7 @@ object SubtitleLayoutMath {
         wrapByPixelWidth(text, maxCharsPerLine.coerceAtLeast(8).toFloat(), maxLines = 3) { it.length.toFloat() }
 
     /**
-     * Computes independent centered X coordinate for EVERY line.
+     * Computes independent centered X coordinate for EVERY line respecting format-specific safe areas.
      * Guarantee: when horizontalOffsetFraction == 0, (line.x + line.lineWidth / 2f) == canvasWidth / 2f.
      */
     fun computeCenteredLines(
@@ -159,21 +401,23 @@ object SubtitleLayoutMath {
         val allEntries = primaryLines.map { it to false } + secondaryLines.map { it to true }
         if (allEntries.isEmpty()) return emptyList()
 
+        val safe = FormatSafeArea.forCanvas(canvasWidth, canvasHeight)
         val secondaryGap = if (primaryLines.isNotEmpty() && secondaryLines.isNotEmpty()) lineHeight * 0.20f else 0f
         val totalBlockHeight = allEntries.size * lineHeight + secondaryGap
 
         val anchorTop = if (customVerticalY != null) {
-            canvasHeight * customVerticalY.coerceIn(0.08f, 0.88f) - totalBlockHeight / 2f
+            canvasHeight * customVerticalY.coerceIn(0.08f, 0.90f) - totalBlockHeight / 2f
         } else {
             when (position) {
-                SubtitlePosition.TOP -> canvasHeight * 0.11f
+                SubtitlePosition.TOP -> canvasHeight * safe.topAnchorFraction
                 SubtitlePosition.MIDDLE -> (canvasHeight - totalBlockHeight) / 2f
-                SubtitlePosition.BOTTOM -> canvasHeight * 0.84f - totalBlockHeight
+                SubtitlePosition.BOTTOM -> canvasHeight * safe.bottomAnchorFraction - totalBlockHeight
             }
         }
+        val clampPad = canvasHeight * safe.verticalEdgeClampFraction
         val startTop = anchorTop.coerceIn(
-            canvasHeight * 0.05f,
-            (canvasHeight - totalBlockHeight - canvasHeight * 0.05f).coerceAtLeast(0f)
+            clampPad,
+            (canvasHeight - totalBlockHeight - clampPad).coerceAtLeast(0f)
         )
 
         val hShift = canvasWidth * horizontalOffsetFraction.coerceIn(-0.15f, 0.15f)
@@ -181,6 +425,7 @@ object SubtitleLayoutMath {
         val out = mutableListOf<MeasuredSubtitleLine>()
         var cursorY = startTop
         var addedGap = false
+        val sideClamp = canvasWidth * ((1f - safe.horizontalSafeFraction) * 0.35f).coerceAtLeast(0.03f)
 
         for ((lineText, isSecondary) in allEntries) {
             if (isSecondary && primaryLines.isNotEmpty() && !addedGap) {
@@ -189,7 +434,7 @@ object SubtitleLayoutMath {
             }
             val w = measureWidth(lineText, isSecondary)
             val centeredX = ((canvasWidth - w) / 2f + hShift)
-                .coerceIn(canvasWidth * 0.04f, (canvasWidth * 0.96f - w).coerceAtLeast(canvasWidth * 0.04f))
+                .coerceIn(sideClamp, (canvasWidth - sideClamp - w).coerceAtLeast(sideClamp))
             val baseline = cursorY - ascent + (lineHeight - textHeight) / 2f
             out += MeasuredSubtitleLine(
                 text = lineText,
@@ -208,13 +453,12 @@ object SubtitleLayoutMath {
 }
 
 /**
- * Unified V2 Subtitle Renderer used identically for live WYSIWYG Preview AND final GPU MP4 burn-in.
- * Features:
- *  - Exact Paint pixel-width wrapping (uses 86% horizontal safe area cleanly, zero early breaks)
- *  - Default max 2 lines (configurable 1..3)
- *  - Independent per-line horizontal centering (zero 2nd/3rd line drift)
- *  - 14 studio presets, 6 font families, stroke, soft shadow, custom background box,
- *    word highlight, karaoke pop scale, soft fade entry, and dual bilingual translation!
+ * Unified V4 Subtitle Renderer used identically for live WYSIWYG Preview AND final GPU MP4 burn-in.
+ * V4 Highlights:
+ *  - Default FIXED font size mode + natural speech-group pagination (zero shrink/grow jumps!)
+ *  - Short-edge multi-format scaling & per-aspect safe areas (9:16, 16:9, 1:1, 4:5, 4:3, 3:4, 21:9, Original)
+ *  - 26 distinct studio presets, active word pill highlight, honest speaker color coding (only when labeled),
+ *    independent per-line horizontal centering, and FPS-stable smooth animations (fully disableable!).
  */
 class SubtitleRenderer(var style: SubtitleStyle = SubtitleStyle()) {
 
@@ -230,16 +474,70 @@ class SubtitleRenderer(var style: SubtitleStyle = SubtitleStyle()) {
     private val secondaryFillPaint = Paint(fillPaint)
     private val secondaryStrokePaint = Paint(strokePaint)
     private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val activeWordBoxPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+
+    private val speakerPalette = intArrayOf(
+        Color.WHITE,
+        Color.rgb(255, 232, 120),
+        Color.rgb(138, 232, 255),
+        Color.rgb(176, 255, 170)
+    )
 
     fun findActiveCue(cues: List<SubtitleCue>, clipTimeMs: Long): SubtitleCue? =
         cues.firstOrNull { clipTimeMs in it.startMs..it.endMs }
+
+    /**
+     * Pre-paginates a clip's cues for [canvasWidth] × [canvasHeight] so EVERY cue renders cleanly
+     * inside `style.maxLines` at the exact fixed font size without ever shrinking long sentences!
+     */
+    fun prepareCuesForCanvas(cues: List<SubtitleCue>, canvasWidth: Int, canvasHeight: Int): List<SubtitleCue> {
+        if (!style.enabled || cues.isEmpty() || canvasWidth <= 0 || canvasHeight <= 0) return cues
+        val w = canvasWidth.toFloat()
+        val h = canvasHeight.toFloat()
+        val safe = FormatSafeArea.forCanvas(w, h)
+        val safeWidth = w * safe.horizontalSafeFraction
+        val scaleFactor = SubtitleLayoutMath.shortEdgeScale(w, h)
+        val baseSize = style.textSizePx * scaleFactor
+
+        fillPaint.typeface = Typeface.create(style.fontFamily.androidFamily, style.fontFamily.styleFlags)
+        fillPaint.textSize = baseSize
+
+        return SubtitleLayoutMath.paginateCuesByPixelWidth(
+            cues = cues,
+            safeWidth = safeWidth,
+            maxLines = style.maxLines.coerceIn(1, 3)
+        ) { fillPaint.measureText(it) }
+    }
+
+    /** Returns the exact pixel font size that will be drawn for [cue] on [canvasWidth] × [canvasHeight] (testable!). */
+    fun measureRenderedFontSizePx(canvasWidth: Int, canvasHeight: Int, cue: SubtitleCue): Float {
+        val w = canvasWidth.toFloat()
+        val h = canvasHeight.toFloat()
+        val safe = FormatSafeArea.forCanvas(w, h)
+        val safeWidth = w * safe.horizontalSafeFraction
+        val baseSize = style.textSizePx * SubtitleLayoutMath.shortEdgeScale(w, h)
+        val tf = Typeface.create(style.fontFamily.androidFamily, style.fontFamily.styleFlags)
+        fillPaint.typeface = tf
+        val (primary, _) = resolveTexts(cue)
+        return SubtitleLayoutMath.resolveCueFontSizePx(
+            text = primary,
+            baseFontPx = baseSize,
+            safeWidth = safeWidth,
+            maxLines = style.maxLines.coerceIn(1, 3),
+            sizingMode = style.sizingMode
+        ) { str, sz ->
+            fillPaint.textSize = sz
+            fillPaint.measureText(str)
+        }
+    }
 
     fun drawCue(canvas: Canvas, cue: SubtitleCue, clipTimeMs: Long = cue.startMs) {
         if (!style.enabled) return
         val (primaryText, secondaryText) = resolveTexts(cue)
         if (primaryText.isBlank() && secondaryText.isBlank()) return
 
-        val useWordAnim = (style.wordHighlightAnimation ||
+        val animOff = style.animation == SubtitleAnimation.NONE && !style.wordHighlightAnimation
+        val useWordAnim = !animOff && (style.wordHighlightAnimation ||
             style.animation == SubtitleAnimation.WORD_HIGHLIGHT ||
             style.animation == SubtitleAnimation.KARAOKE_POP) &&
             style.translationMode != TranslationDisplayMode.TRANSLATED_ONLY
@@ -252,13 +550,14 @@ class SubtitleRenderer(var style: SubtitleStyle = SubtitleStyle()) {
 
         val entryProgress = ((clipTimeMs - cue.startMs).coerceAtLeast(0L) / 140f).coerceIn(0f, 1f)
         val alphaMultiplier = if (style.animation == SubtitleAnimation.SOFT_FADE) entryProgress else 1f
+        val speakerColorOverride = resolveHonestSpeakerColor(cue.speakerLabel)
 
-        drawText(canvas, primaryText, secondaryText, activeWordIndex, alphaMultiplier)
+        drawText(canvas, primaryText, secondaryText, activeWordIndex, alphaMultiplier, speakerColorOverride)
     }
 
     fun draw(canvas: Canvas, text: String) {
         if (!style.enabled || text.isBlank()) return
-        drawText(canvas, text, "", -1, 1f)
+        drawText(canvas, text, "", -1, 1f, null)
     }
 
     fun renderToBitmap(
@@ -279,6 +578,14 @@ class SubtitleRenderer(var style: SubtitleStyle = SubtitleStyle()) {
         return bmp
     }
 
+    private fun resolveHonestSpeakerColor(speakerLabel: String?): Int? {
+        if (!style.speakerColorCoding) return null
+        val clean = speakerLabel?.trim().orEmpty()
+        if (clean.isEmpty()) return null
+        val idx = (abs(clean.lowercase(Locale.ROOT).hashCode()) % speakerPalette.size)
+        return speakerPalette[idx]
+    }
+
     private fun resolveTexts(cue: SubtitleCue): Pair<String, String> = when (style.translationMode) {
         TranslationDisplayMode.ORIGINAL_ONLY -> cue.text.trim() to ""
         TranslationDisplayMode.TRANSLATED_ONLY -> (cue.translatedText?.takeIf { it.isNotBlank() } ?: cue.text).trim() to ""
@@ -293,15 +600,16 @@ class SubtitleRenderer(var style: SubtitleStyle = SubtitleStyle()) {
         primaryText: String,
         secondaryText: String,
         activeWordIndex: Int,
-        alphaMultiplier: Float
+        alphaMultiplier: Float,
+        speakerColorOverride: Int?
     ) {
         val w = canvas.width.toFloat()
         val h = canvas.height.toFloat()
         if (w <= 0f || h <= 0f) return
 
-        val scaleFactor = w / 1080f
-        // V3: Use 84% horizontal safe area (8% left + 8% right) measured in ACTUAL pixels for clean platform UI clearance!
-        val safeWidth = w * 0.84f
+        val safe = FormatSafeArea.forCanvas(w, h)
+        val scaleFactor = SubtitleLayoutMath.shortEdgeScale(w, h)
+        val safeWidth = w * safe.horizontalSafeFraction
         val maxLines = style.maxLines.coerceIn(1, 3)
 
         val tf = Typeface.create(style.fontFamily.androidFamily, style.fontFamily.styleFlags)
@@ -311,41 +619,39 @@ class SubtitleRenderer(var style: SubtitleStyle = SubtitleStyle()) {
         secondaryFillPaint.typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
         secondaryStrokePaint.typeface = secondaryFillPaint.typeface
 
-        var primarySize = style.textSizePx * scaleFactor
+        val baseSize = style.textSizePx * scaleFactor
+        val primarySize = if (primaryText.isNotBlank()) {
+            SubtitleLayoutMath.resolveCueFontSizePx(
+                text = primaryText,
+                baseFontPx = baseSize,
+                safeWidth = safeWidth,
+                maxLines = maxLines,
+                sizingMode = style.sizingMode
+            ) { str, sz ->
+                fillPaint.textSize = sz
+                fillPaint.measureText(str)
+            }
+        } else baseSize
+
         fillPaint.textSize = primarySize
         secondaryFillPaint.textSize = primarySize * 0.80f
 
-        var primaryLines = if (primaryText.isNotBlank()) {
+        val primaryLines = if (primaryText.isNotBlank()) {
             SubtitleLayoutMath.wrapByPixelWidth(primaryText, safeWidth, maxLines) { fillPaint.measureText(it) }
         } else emptyList()
-        var secondaryLines = if (secondaryText.isNotBlank()) {
+        val secondaryLines = if (secondaryText.isNotBlank()) {
             SubtitleLayoutMath.wrapByPixelWidth(secondaryText, safeWidth, 2) { secondaryFillPaint.measureText(it) }
         } else emptyList()
         if (primaryLines.isEmpty() && secondaryLines.isEmpty()) return
 
-        // Shrink smoothly only if a forced-line cap or giant single word exceeds safeWidth.
-        while (primarySize > 22f * scaleFactor) {
-            val maxP = primaryLines.maxOfOrNull { fillPaint.measureText(it) } ?: 0f
-            val maxS = secondaryLines.maxOfOrNull { secondaryFillPaint.measureText(it) } ?: 0f
-            if (maxOf(maxP, maxS) <= safeWidth) break
-            primarySize *= 0.93f
-            fillPaint.textSize = primarySize
-            secondaryFillPaint.textSize = primarySize * 0.80f
-            primaryLines = if (primaryText.isNotBlank()) {
-                SubtitleLayoutMath.wrapByPixelWidth(primaryText, safeWidth, maxLines) { fillPaint.measureText(it) }
-            } else emptyList()
-            secondaryLines = if (secondaryText.isNotBlank()) {
-                SubtitleLayoutMath.wrapByPixelWidth(secondaryText, safeWidth, 2) { secondaryFillPaint.measureText(it) }
-            } else emptyList()
-        }
-
         val alphaByte = (255f * alphaMultiplier.coerceIn(0f, 1f)).toInt()
         val strokeW = if (style.strokeWidthPx <= 0.1f) 0f
-        else (style.strokeWidthPx * scaleFactor * (primarySize / (62f * scaleFactor))).coerceAtLeast(1.5f * scaleFactor)
+        else (style.strokeWidthPx * scaleFactor * (primarySize / (60f * scaleFactor).coerceAtLeast(1f))).coerceAtLeast(1.4f * scaleFactor)
 
-        fillPaint.color = withAlpha(style.textColor, alphaByte)
+        val resolvedTextColor = speakerColorOverride ?: style.textColor
+        fillPaint.color = withAlpha(resolvedTextColor, alphaByte)
         highlightPaint.textSize = primarySize
-        highlightPaint.color = withAlpha(style.highlightColor, alphaByte)
+        highlightPaint.color = withAlpha(if (style.highlightBoxActiveWord) Color.WHITE else style.highlightColor, alphaByte)
         strokePaint.textSize = primarySize
         strokePaint.color = withAlpha(style.strokeColor, alphaByte)
         strokePaint.strokeWidth = strokeW
@@ -371,6 +677,7 @@ class SubtitleRenderer(var style: SubtitleStyle = SubtitleStyle()) {
             Color.green(style.backgroundColor),
             Color.blue(style.backgroundColor)
         )
+        activeWordBoxPaint.color = withAlpha(style.highlightColor, (235f * alphaMultiplier).toInt())
 
         val fm = fillPaint.fontMetrics
         val lineHeight = (fm.descent - fm.ascent) * style.lineSpacingMultiplier.coerceIn(1.05f, 1.60f)
@@ -416,16 +723,29 @@ class SubtitleRenderer(var style: SubtitleStyle = SubtitleStyle()) {
                 line.words.forEachIndexed { idxInLine, word ->
                     val isActive = globalWordCounter == activeWordIndex
                     val ww = fillPaint.measureText(word)
+                    if (isActive && style.highlightBoxActiveWord) {
+                        val wordPadX = primarySize * 0.16f
+                        val wordRect = RectF(
+                            (cursorX - wordPadX).coerceAtLeast(w * 0.02f),
+                            line.topY + padY * 0.55f,
+                            (cursorX + ww + wordPadX).coerceAtMost(w * 0.98f),
+                            line.topY + line.lineHeight - padY * 0.55f
+                        )
+                        canvas.drawRoundRect(wordRect, cornerRadius * 0.85f, cornerRadius * 0.85f, activeWordBoxPaint)
+                    }
                     if (isActive && karaokePop) {
+                        // Subtle, consistent 1.05x active-word emphasis (never wild jumps!)
                         canvas.save()
                         val pivotX = cursorX + ww / 2f
                         val pivotY = line.baselineY - primarySize * 0.32f
-                        canvas.scale(1.08f, 1.08f, pivotX, pivotY)
+                        canvas.scale(1.05f, 1.05f, pivotX, pivotY)
                         if (strokeW > 0f) canvas.drawText(word, cursorX, line.baselineY, strokePaint)
                         canvas.drawText(word, cursorX, line.baselineY, highlightPaint)
                         canvas.restore()
                     } else {
-                        if (strokeW > 0f) canvas.drawText(word, cursorX, line.baselineY, strokePaint)
+                        if (strokeW > 0f && !(isActive && style.highlightBoxActiveWord)) {
+                            canvas.drawText(word, cursorX, line.baselineY, strokePaint)
+                        }
                         canvas.drawText(word, cursorX, line.baselineY, if (isActive) highlightPaint else fillPaint)
                     }
                     cursorX += ww

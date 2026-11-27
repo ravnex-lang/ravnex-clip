@@ -198,7 +198,7 @@ fun ClipsScreen(
         if (readyClips.isNotEmpty()) {
             SectionCard(
                 title = "Toplu İşlemler (${readyClips.size} Hazır Klip)",
-                subtitle = "Tüm 9:16 MP4 klipleri tek dokunuşla galeriye kaydedin veya MP4 + SRT + Kapak + SEO ZIP paketi oluşturun."
+                subtitle = "Tüm MP4 klipleri tek dokunuşla galeriye kaydedin veya MP4 + SRT + VTT + Kapak + SEO ZIP paketi oluşturun."
             ) {
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                     Button(
@@ -237,7 +237,7 @@ fun ClipsScreen(
                                 }
                                 batchBusy = false
                                 if (zip != null) {
-                                    GallerySaver.shareFile(context, zip, "application/zip", "Tüm Klipler (MP4+SRT+Kapak+SEO)")
+                                    GallerySaver.shareFile(context, zip, "application/zip", "Tüm Klipler (MP4+SRT+VTT+Kapak+SEO)")
                                 } else {
                                     ClipPipelineController.postToast("ZIP paketi oluşturulamadı.")
                                 }
@@ -326,14 +326,15 @@ private fun ClipCardItem(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val ratioLabel = clip.exportInfo?.aspectRatioLabel?.takeIf { it.isNotBlank() } ?: clip.aspectRatio.shortLabel
 
     SectionCard(
-        title = "Klip ${clip.index}  ·  ${clip.seo?.primaryTitle ?: clip.title}",
-        subtitle = "${clip.selectionSource}  ·  Skor: %${clip.score.toInt()}" +
+        title = "Klip ${clip.index} [$ratioLabel]  ·  ${clip.seo?.primaryTitle ?: clip.title}",
+        subtitle = "${clip.selectionSource}  ·  Tahmini Potansiyel: %${clip.score.toInt()} (garanti değildir)" +
             (if (clip.sourceDisplayName.isNotBlank()) "\nKaynak: ${clip.sourceDisplayName}" else "")
     ) {
         Text(
-            "${formatMs(clip.startMs)} → ${formatMs(clip.endMs)} (${"%.1f".format(clip.durationMs / 1000.0)} sn) · Kadraj: ${clip.resolvedCropMode.labelTr}",
+            "${formatMs(clip.startMs)} → ${formatMs(clip.endMs)} (${"%.1f".format(clip.durationMs / 1000.0)} sn) · Format: $ratioLabel · Kadraj: ${clip.resolvedCropMode.labelTr}",
             color = RavnexColors.TextPrimary,
             fontSize = 13.sp
         )
@@ -350,8 +351,8 @@ private fun ClipCardItem(
             ClipStatus.TRACKING, ClipStatus.ENCODING -> {
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    if (clip.status == ClipStatus.TRACKING) "Aktif konuşmacı & akıllı kadraj analiz ediliyor…"
-                    else "9:16 MP4 kodlanıyor (%${(clip.progress * 100).toInt()})…",
+                    if (clip.status == ClipStatus.TRACKING) "$ratioLabel akıllı kadraj analiz ediliyor…"
+                    else "$ratioLabel MP4 kodlanıyor (%${(clip.progress * 100).toInt()})…",
                     color = RavnexColors.Purple,
                     fontSize = 12.sp
                 )
@@ -383,10 +384,12 @@ private fun ClipCardItem(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        StatusPill("Çıktı ${info.width}×${info.height}", RavnexColors.Success)
+                        StatusPill(ratioLabel, RavnexColors.Accent)
+                        StatusPill("${info.width}×${info.height}", RavnexColors.Success)
                         StatusPill("${"%.1f".format(info.fps)} FPS", RavnexColors.Success)
                         StatusPill(formatFileSize(info.fileSizeBytes), RavnexColors.Purple)
-                        StatusPill(if (info.hasAudio) "H.264 + AAC" else "H.264", RavnexColors.TextSecondary)
+                        val codecShort = if (info.videoCodec.contains("hevc", ignoreCase = true) || info.videoCodec.contains("265")) "H.265" else "H.264"
+                        StatusPill(if (info.hasAudio) "$codecShort + AAC" else codecShort, RavnexColors.TextSecondary)
                         if (info.hasAudio) {
                             StatusPill(
                                 "A/V: ${info.avSyncDriftMs}ms",
@@ -399,10 +402,11 @@ private fun ClipCardItem(
                         }
                         if (clip.subtitles.isNotEmpty() && clip.subtitleStyle.enabled) {
                             val hasRealWords = clip.subtitles.any { it.hasRealWordTimestamps }
+                            val sizeTag = if (clip.subtitleStyle.sizingMode.id == "fixed") "Sabit" else "Dinamik"
                             val subLabel = if (clip.subtitleStyle.wordHighlightAnimation) {
-                                "${clip.subtitles.size} Altyazı (${if (hasRealWords) "Gerçek Kelime" else "Tahmini Vurgu"})"
+                                "${clip.subtitles.size} Altyazı · $sizeTag (${if (hasRealWords) "Gerçek Kelime" else "Tahmini"})"
                             } else {
-                                "${clip.subtitles.size} Altyazı ✓"
+                                "${clip.subtitles.size} Altyazı · $sizeTag ✓"
                             }
                             StatusPill(subLabel, RavnexColors.Warning)
                         }
@@ -415,11 +419,12 @@ private fun ClipCardItem(
                     }
                     Spacer(Modifier.height(4.dp))
                     val renderSecNote = if (info.renderDurationMs > 0L) " · Render: ${"%.1f".format(info.renderDurationMs / 1000.0)} sn" else ""
+                    val audioModeNote = if (info.audioModeUsed.isNotBlank()) " · Ses: ${info.audioModeUsed}" else ""
                     val fallbackNote = clip.cropMetrics?.takeIf { it.lowConfidenceFallbackFrames > 0 }?.let {
                         " · Güvenli odak: ${it.lowConfidenceFallbackFrames} kare"
                     } ?: ""
                     Text(
-                        "Kodlayıcı: ${info.encoderUsed} · ~${info.bitrateKbps} kbps$renderSecNote$fallbackNote" +
+                        "Kodlayıcı: ${info.encoderUsed} · ~${info.bitrateKbps} kbps$renderSecNote$audioModeNote$fallbackNote" +
                             (info.healthNote?.let { " · $it" } ?: ""),
                         color = RavnexColors.TextSecondary,
                         fontSize = 11.sp
@@ -429,7 +434,9 @@ private fun ClipCardItem(
                 if (file != null && file.exists()) {
                     Spacer(Modifier.height(10.dp))
                     if (activePreviewId == clip.id) {
-                        PortraitClipPlayer(file = file)
+                        val previewW = info?.width?.takeIf { it > 0 } ?: clip.outputWidth
+                        val previewH = info?.height?.takeIf { it > 0 } ?: clip.outputHeight
+                        MultiFormatClipPlayer(file = file, videoWidth = previewW, videoHeight = previewH)
                         Spacer(Modifier.height(6.dp))
                         OutlinedButton(
                             onClick = { onTogglePreview(clip.id) },
@@ -439,7 +446,7 @@ private fun ClipCardItem(
                         OutlinedButton(
                             onClick = { onTogglePreview(clip.id) },
                             modifier = Modifier.fillMaxWidth()
-                        ) { Text("▶ 9:16 Klibi Önizle", color = RavnexColors.TextPrimary) }
+                        ) { Text("▶ $ratioLabel Klibi Önizle", color = RavnexColors.TextPrimary) }
                     }
 
                     Spacer(Modifier.height(8.dp))
@@ -455,13 +462,13 @@ private fun ClipCardItem(
                                             GallerySaver.saveVideoToGallery(
                                                 context,
                                                 file,
-                                                "ravnex_clip_${clip.index}_${System.currentTimeMillis()}.mp4"
+                                                "ravnex_clip_${clip.index}_${clip.aspectRatio.fileTag}_${System.currentTimeMillis()}.mp4"
                                             )
                                         }.getOrNull()
                                     }
                                     if (savedUri != null) {
                                         ClipPipelineController.markClipSavedGalleryUri(context, clip.id, savedUri.toString())
-                                        ClipPipelineController.postToast("Klip ${clip.index} Galeriye kaydedildi ✓")
+                                        ClipPipelineController.postToast("Klip ${clip.index} ($ratioLabel) Galeriye kaydedildi ✓")
                                     } else {
                                         ClipPipelineController.postToast("Galeriye kaydetme başarısız.")
                                     }
@@ -496,6 +503,11 @@ private fun ClipCardItem(
                                 val srt = GallerySaver.writeClipSrt(context, clip)
                                 GallerySaver.shareFile(context, srt, "application/x-subrip", "SRT Altyazı")
                             }) { Text("SRT", fontSize = 12.sp, color = RavnexColors.Warning) }
+
+                            OutlinedButton(onClick = {
+                                val vtt = GallerySaver.writeClipVtt(context, clip)
+                                GallerySaver.shareFile(context, vtt, "text/vtt", "WebVTT Altyazı")
+                            }) { Text("VTT", fontSize = 12.sp, color = RavnexColors.Warning) }
                         }
 
                         OutlinedButton(onClick = { onDelete(clip.id) }) {
@@ -509,7 +521,7 @@ private fun ClipCardItem(
 }
 
 @Composable
-private fun PortraitClipPlayer(file: File) {
+private fun MultiFormatClipPlayer(file: File, videoWidth: Int, videoHeight: Int) {
     val context = LocalContext.current
     val player = remember(file.absolutePath) {
         ExoPlayer.Builder(context).build().apply {
@@ -521,22 +533,38 @@ private fun PortraitClipPlayer(file: File) {
     DisposableEffect(player) {
         onDispose { player.release() }
     }
+    val aspect = if (videoWidth > 0 && videoHeight > 0) {
+        (videoWidth.toFloat() / videoHeight.toFloat()).coerceIn(0.45f, 2.5f)
+    } else {
+        9f / 16f
+    }
+    val widthFraction = when {
+        aspect < 0.70f -> 0.68f
+        aspect < 0.95f -> 0.78f
+        aspect < 1.15f -> 0.86f
+        else -> 1.0f
+    }
     Box(
-        modifier = Modifier
-            .fillMaxWidth(0.72f)
-            .aspectRatio(9f / 16f)
-            .clip(RoundedCornerShape(14.dp))
-            .background(Color.Black)
+        modifier = Modifier.fillMaxWidth(),
+        contentAlignment = Alignment.Center
     ) {
-        AndroidView(
-            modifier = Modifier.fillMaxSize(),
-            factory = { ctx ->
-                PlayerView(ctx).apply {
-                    this.player = player
-                    useController = true
-                }
-            },
-            update = { it.player = player }
-        )
+        Box(
+            modifier = Modifier
+                .fillMaxWidth(widthFraction)
+                .aspectRatio(aspect)
+                .clip(RoundedCornerShape(14.dp))
+                .background(Color.Black)
+        ) {
+            AndroidView(
+                modifier = Modifier.fillMaxSize(),
+                factory = { ctx ->
+                    PlayerView(ctx).apply {
+                        this.player = player
+                        useController = true
+                    }
+                },
+                update = { it.player = player }
+            )
+        }
     }
 }

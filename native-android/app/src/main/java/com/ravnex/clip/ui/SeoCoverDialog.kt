@@ -127,14 +127,26 @@ fun SeoCoverDialog(
             }
 
             // Cover Preview & Frame Selector
+            val ratioLabel = clip.exportInfo?.aspectRatioLabel?.takeIf { it.isNotBlank() } ?: clip.aspectRatio.shortLabel
+            val coverAspect = remember(coverBitmap, clip.outputWidth, clip.outputHeight) {
+                val cw = coverBitmap?.width ?: clip.exportInfo?.width ?: clip.outputWidth
+                val ch = coverBitmap?.height ?: clip.exportInfo?.height ?: clip.outputHeight
+                if (cw > 0 && ch > 0) (cw.toFloat() / ch.toFloat()).coerceIn(0.45f, 2.5f) else (9f / 16f)
+            }
+            val coverWidthFrac = when {
+                coverAspect < 0.70f -> 0.56f
+                coverAspect < 0.95f -> 0.68f
+                coverAspect < 1.15f -> 0.78f
+                else -> 1.0f
+            }
             SectionCard(
-                title = "Kapak Görseli (Düzenlenebilir 9:16 JPG)",
-                subtitle = "En net kare otomatik seçilir; zaman kaydırıcısı veya başlıkla yeniden oluşturabilirsiniz."
+                title = "Kapak Görseli (Düzenlenebilir $ratioLabel JPG)",
+                subtitle = "En net yüz-güvenli kare otomatik seçilir; zaman kaydırıcısı veya başlıkla yeniden oluşturabilirsiniz."
             ) {
                 Box(
                     modifier = Modifier
-                        .fillMaxWidth(0.54f)
-                        .aspectRatio(9f / 16f)
+                        .fillMaxWidth(coverWidthFrac)
+                        .aspectRatio(coverAspect)
                         .align(Alignment.CenterHorizontally)
                         .clip(RoundedCornerShape(12.dp))
                         .background(Color(0xFF151828)),
@@ -144,7 +156,7 @@ fun SeoCoverDialog(
                         Image(
                             bitmap = coverBitmap.asImageBitmap(),
                             contentDescription = "Kapak Önizleme",
-                            contentScale = ContentScale.Crop,
+                            contentScale = ContentScale.Fit,
                             modifier = Modifier.fillMaxSize()
                         )
                     } else {
@@ -193,7 +205,11 @@ fun SeoCoverDialog(
                             scope.launch {
                                 val ok = withContext(Dispatchers.IO) {
                                     runCatching {
-                                        GallerySaver.saveImageToGallery(context, f, "ravnex_cover_clip${clip.index}_${System.currentTimeMillis()}.jpg")
+                                        GallerySaver.saveImageToGallery(
+                                            context,
+                                            f,
+                                            "ravnex_cover_clip${clip.index}_${clip.aspectRatio.fileTag}_${System.currentTimeMillis()}.jpg"
+                                        )
                                     }.isSuccess
                                 }
                                 ClipPipelineController.postToast(

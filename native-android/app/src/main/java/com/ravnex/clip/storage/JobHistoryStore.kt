@@ -13,6 +13,8 @@ import com.ravnex.clip.model.SubtitleCue
 import com.ravnex.clip.model.SubtitleStyle
 import com.ravnex.clip.model.SubtitleWord
 import com.ravnex.clip.model.TargetPlatform
+import com.ravnex.clip.model.VideoAspectRatio
+import com.ravnex.clip.subtitle.SubtitleStyleStore
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -202,11 +204,15 @@ object JobHistoryStore {
         put("score", c.score.toDouble())
         put("reason", c.reason)
         put("selectionSource", c.selectionSource)
+        put("aspectRatio", c.aspectRatio.id)
+        put("outputWidth", c.outputWidth)
+        put("outputHeight", c.outputHeight)
         put("cropMode", c.cropMode.name)
         put("resolvedCropMode", c.resolvedCropMode.name)
         put("manualFocusX", c.manualFocusX.toDouble())
         put("manualFocusY", c.manualFocusY.toDouble())
         put("manualZoom", c.manualZoom.toDouble())
+        put("subtitleStyle", SubtitleStyleStore.toJson(c.subtitleStyle))
         put("outputPath", c.outputFile?.absolutePath ?: "")
         put("coverPath", c.coverImageFile?.absolutePath ?: "")
         put("status", c.status.name)
@@ -237,7 +243,9 @@ object JobHistoryStore {
                 .put("healthNote", inf.healthNote ?: "")
                 .put("galleryUri", inf.savedGalleryUri ?: "")
                 .put("avDrift", inf.avSyncDriftMs)
-                .put("renderMs", inf.renderDurationMs))
+                .put("renderMs", inf.renderDurationMs)
+                .put("aspectLabel", inf.aspectRatioLabel)
+                .put("audioMode", inf.audioModeUsed))
         }
         c.cropMetrics?.let { cm ->
             put("cropMetrics", JSONObject()
@@ -311,7 +319,9 @@ object JobHistoryStore {
                 healthNote = it.optString("healthNote").ifBlank { null },
                 savedGalleryUri = it.optString("galleryUri").ifBlank { null },
                 avSyncDriftMs = it.optLong("avDrift", 0L),
-                renderDurationMs = it.optLong("renderMs", 0L)
+                renderDurationMs = it.optLong("renderMs", 0L),
+                aspectRatioLabel = it.optString("aspectLabel", "9:16"),
+                audioModeUsed = it.optString("audioMode", "")
             )
         }
 
@@ -349,6 +359,8 @@ object JobHistoryStore {
 
         val rawStatus = runCatching { ClipStatus.valueOf(o.optString("status", "PENDING")) }.getOrDefault(ClipStatus.PENDING)
         val effectiveStatus = if (rawStatus == ClipStatus.READY && outFile == null) ClipStatus.PENDING else rawStatus
+        val aspect = VideoAspectRatio.fromIdOrName(o.optString("aspectRatio", "9:16"))
+        val savedStyle = o.optJSONObject("subtitleStyle")?.let { runCatching { SubtitleStyleStore.fromJson(it) }.getOrNull() }
 
         return ClipCandidate(
             id = o.getString("id"),
@@ -362,6 +374,9 @@ object JobHistoryStore {
             score = o.optDouble("score", 70.0).toFloat(),
             reason = o.optString("reason", ""),
             selectionSource = o.optString("selectionSource", ""),
+            aspectRatio = aspect,
+            outputWidth = o.optInt("outputWidth", exportInfo?.width ?: 1080),
+            outputHeight = o.optInt("outputHeight", exportInfo?.height ?: 1920),
             cropMode = runCatching { CropMode.valueOf(o.optString("cropMode")) }.getOrDefault(CropMode.SMART_AUTO),
             resolvedCropMode = runCatching { CropMode.valueOf(o.optString("resolvedCropMode")) }.getOrDefault(CropMode.FACE_TRACK),
             manualFocusX = o.optDouble("manualFocusX", 0.5).toFloat(),
@@ -369,7 +384,7 @@ object JobHistoryStore {
             manualZoom = o.optDouble("manualZoom", 1.0).toFloat(),
             cropMetrics = cropMetrics,
             subtitles = subs,
-            subtitleStyle = SubtitleStyle(),
+            subtitleStyle = savedStyle ?: SubtitleStyle(),
             seo = seo,
             coverImageFile = covFile,
             outputFile = outFile,

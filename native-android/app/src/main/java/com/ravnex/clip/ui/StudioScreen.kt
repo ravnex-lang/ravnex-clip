@@ -1,11 +1,14 @@
 package com.ravnex.clip.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
@@ -13,6 +16,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -21,6 +26,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
@@ -45,20 +51,27 @@ import androidx.media3.common.MediaItem
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import com.ravnex.clip.ai.ApiKeyStore
+import com.ravnex.clip.model.AudioProcessMode
 import com.ravnex.clip.model.CropMode
 import com.ravnex.clip.model.FpsOption
 import com.ravnex.clip.model.LanguageOption
+import com.ravnex.clip.model.OutputDimensionMath
 import com.ravnex.clip.model.QualityProfile
 import com.ravnex.clip.model.RenderEngineMode
 import com.ravnex.clip.model.ResolutionPreset
+import com.ravnex.clip.model.SubtitleAnimation
 import com.ravnex.clip.model.SubtitlePosition
 import com.ravnex.clip.model.SubtitlePreset
+import com.ravnex.clip.model.SubtitleSizingMode
 import com.ravnex.clip.model.TargetPlatform
+import com.ravnex.clip.model.VideoAspectRatio
+import com.ravnex.clip.model.VideoCodecPreference
 import com.ravnex.clip.model.VideoContentType
 import com.ravnex.clip.pipeline.ClipPipelineController
 import com.ravnex.clip.pipeline.PipelineState
 import com.ravnex.clip.video.DeviceCapabilities
 import com.ravnex.clip.video.SupportLevel
+import kotlin.math.roundToInt
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -73,8 +86,21 @@ fun StudioScreen(
     val safeProviders = remember(state.isBusy, state.activeProviderInfo) { keyStore.activeSafeProviders() }
     val freeOnlyMode = remember(state.isBusy, state.activeProviderInfo) { keyStore.isFreeOnlyMode() }
     val cfg = state.config
-    val capCheck = remember(cfg.resolution, cfg.fps) { DeviceCapabilities.checkSupport(cfg.resolution, cfg.fps) }
+    val srcW = state.source?.displayWidth ?: 1920
+    val srcH = state.source?.displayHeight ?: 1080
+    val primaryRatio = cfg.primaryAspectRatio
+    val (primaryOutW, primaryOutH) = remember(primaryRatio, cfg.resolution, srcW, srcH, cfg.customWidth, cfg.customHeight) {
+        cfg.resolution.resolveDimensions(primaryRatio, srcW, srcH, cfg.customWidth, cfg.customHeight)
+    }
+    val capCheck = remember(primaryOutW, primaryOutH, cfg.fps, cfg.videoCodec) {
+        DeviceCapabilities.checkSupportForDimensions(primaryOutW, primaryOutH, cfg.fps.fps, cfg.videoCodec)
+    }
     var showShortConfirmDialog by remember { mutableStateOf(false) }
+    var showHelpDialog by remember { mutableStateOf(false) }
+    var showAsrSrtPaste by remember { mutableStateOf(false) }
+    var asrSrtDraft by remember { mutableStateOf("") }
+    var multiFormatEnabled by remember { mutableStateOf(cfg.outputAspectRatios.size > 1) }
+    var selectedSubtitleCategory by remember { mutableStateOf("Tümü") }
 
     fun launchGeneration(allowOutOfRangeShort: Boolean = false) {
         ClipPipelineController.generateClips(
@@ -83,6 +109,16 @@ fun StudioScreen(
         ) { clips ->
             if (clips.isNotEmpty()) onNavigateToClips()
         }
+    }
+
+    if (showHelpDialog) {
+        HelpCenterDialog(
+            onDismiss = { showHelpDialog = false },
+            onOpenAccounts = {
+                showHelpDialog = false
+                onOpenAccounts()
+            }
+        )
     }
 
     if (showShortConfirmDialog && state.shortSourceWarning != null) {
@@ -107,48 +143,82 @@ fun StudioScreen(
                 ) { Text("Evet, Devam Et") }
             },
             dismissButton = {
-                OutlinedButton(onClick = { showShortConfirmDialog = false }) { Text("Farklı Video Seçeceğim") }
+                OutlinedButton(onClick = { showShortConfirmDialog = false }) { Text("Farklı Video Seç") }
             }
         )
     }
 
-    // V3 Explicit ASR Failure Choice Dialog (NEVER silently mark subtitleless output as ASR success!)
+    // V4 Explicit ASR Failure Choice Dialog: Retry / Import SRT-VTT / Continue Without Subtitles
     state.pendingAsrFailureReason?.let { asrReason ->
         AlertDialog(
-            onDismissRequest = { ClipPipelineController.dismissPendingAsrFailure() },
+            onDismissRequest = {
+                showAsrSrtPaste = false
+                ClipPipelineController.dismissPendingAsrFailure()
+            },
             containerColor = RavnexColors.Surface,
             title = { Text("Otomatik Altyazı Oluşturulamadı", color = RavnexColors.Error, fontWeight = FontWeight.Bold) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(asrReason, color = RavnexColors.TextPrimary, fontSize = 13.sp)
+                    Text(asrReason, color = RavnexColors.TextPrimary, fontSize = 12.sp)
                     Text(
-                        "Altyazısız üretim sessizce başarılı sayılmaz. Aşağıdan tekrar deneyebilir, Hesaplar sekmesinden ücretsiz Groq/Gemini anahtarı ekleyebilir veya açıkça altyazısız devam edebilirsiniz.",
+                        "Altyazısız üretim sessizce başarılı sayılmaz. Tekrar deneyebilir, hazır SRT/VTT yapıştırabilir veya açıkça altyazısız devam edebilirsiniz.",
                         color = RavnexColors.TextSecondary,
-                        fontSize = 12.sp
+                        fontSize = 11.sp
                     )
+                    if (showAsrSrtPaste) {
+                        OutlinedTextField(
+                            value = asrSrtDraft,
+                            onValueChange = { asrSrtDraft = it },
+                            label = { Text("SRT veya WebVTT yapıştırın") },
+                            minLines = 3,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Button(
+                            enabled = asrSrtDraft.isNotBlank(),
+                            onClick = {
+                                val count = ClipPipelineController.importSubtitlesForCurrentSource(
+                                    context = context,
+                                    rawText = asrSrtDraft,
+                                    autoStartGeneration = true
+                                ) { clips -> if (clips.isNotEmpty()) onNavigateToClips() }
+                                if (count > 0) {
+                                    showAsrSrtPaste = false
+                                    asrSrtDraft = ""
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = ButtonDefaults.buttonColors(containerColor = RavnexColors.Purple)
+                        ) { Text("SRT/VTT ile Devam Et", fontSize = 12.sp) }
+                    }
                 }
             },
             confirmButton = {
                 Button(
                     onClick = {
+                        showAsrSrtPaste = false
                         ClipPipelineController.retryAsrAndGenerate(context) { clips ->
                             if (clips.isNotEmpty()) onNavigateToClips()
                         }
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = RavnexColors.Accent)
-                ) { Text("Altyazıyı Tekrar Dene", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+                ) { Text("Tekrar Dene", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
             },
             dismissButton = {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OutlinedButton(onClick = { showAsrSrtPaste = !showAsrSrtPaste }) {
+                        Text("SRT İçe Aktar", fontSize = 11.sp, color = RavnexColors.Purple)
+                    }
                     OutlinedButton(onClick = {
+                        showAsrSrtPaste = false
                         ClipPipelineController.dismissPendingAsrFailure()
                         onOpenAccounts()
-                    }) { Text("Hesaplar", fontSize = 12.sp) }
+                    }) { Text("Hesaplar", fontSize = 11.sp) }
                     OutlinedButton(onClick = {
+                        showAsrSrtPaste = false
                         ClipPipelineController.continueGenerationWithoutSubtitles(context) { clips ->
                             if (clips.isNotEmpty()) onNavigateToClips()
                         }
-                    }) { Text("Altyazısız Devam", fontSize = 12.sp, color = RavnexColors.Warning) }
+                    }) { Text("Altyazısız Devam", fontSize = 11.sp, color = RavnexColors.Warning) }
                 }
             }
         )
@@ -161,30 +231,40 @@ fun StudioScreen(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // Brand Header
+        // Brand Header (compact & 360dp-safe!)
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+            Column(modifier = Modifier.weight(1f).padding(end = 6.dp)) {
                 Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                    Text("RAVNEX", color = RavnexColors.TextPrimary, fontSize = 22.sp, fontWeight = FontWeight.Black, maxLines = 1, softWrap = false)
-                    Text("CLIP", color = RavnexColors.Accent, fontSize = 22.sp, fontWeight = FontWeight.Black, maxLines = 1, softWrap = false)
-                    Text("V3", color = RavnexColors.Purple, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, softWrap = false)
+                    Text("RAVNEX", color = RavnexColors.TextPrimary, fontSize = 21.sp, fontWeight = FontWeight.Black, maxLines = 1, softWrap = false)
+                    Text("CLIP", color = RavnexColors.Accent, fontSize = 21.sp, fontWeight = FontWeight.Black, maxLines = 1, softWrap = false)
+                    Text("V4", color = RavnexColors.Purple, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, softWrap = false)
                 }
                 Text(
-                    "Reklamsız · Filigransız · Ücretsiz",
+                    "Çoklu Format · Filigransız · Ücretsiz",
                     color = RavnexColors.TextSecondary,
                     fontSize = 11.sp,
                     maxLines = 1
                 )
             }
             Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                StatusPill(
-                    text = if (safeProviders.isEmpty()) "Çevrimdışı" else "${safeProviders.size} Güvenli AI",
-                    color = if (safeProviders.isEmpty()) RavnexColors.Warning else RavnexColors.Success
-                )
+                Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedButton(
+                        onClick = { showHelpDialog = true },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                        modifier = Modifier.height(26.dp),
+                        shape = RoundedCornerShape(999.dp)
+                    ) {
+                        Text("? Rehber", fontSize = 10.sp, color = RavnexColors.TextPrimary, maxLines = 1)
+                    }
+                    StatusPill(
+                        text = if (safeProviders.isEmpty()) "Çevrimdışı" else "${safeProviders.size} AI",
+                        color = if (safeProviders.isEmpty()) RavnexColors.Warning else RavnexColors.Success
+                    )
+                }
                 if (freeOnlyMode) {
                     StatusPill("Ücretsiz Mod ✓", RavnexColors.Success)
                 }
@@ -195,8 +275,8 @@ fun StudioScreen(
         state.resumableCheckpoint?.let { cp ->
             val ready = cp.clips.count { it.status == com.ravnex.clip.model.ClipStatus.READY }
             SectionCard(
-                title = "Yarım Kalan İş Bulundu ($ready/${cp.clips.size} klip tamamlanmıştı)",
-                subtitle = "Kaynak: ${cp.sourceDisplayName} · Kaldığınız klipten güvenle devam edebilirsiniz."
+                title = "Yarım Kalan İş Bulundu ($ready/${cp.clips.size} çıktı tamamlanmıştı)",
+                subtitle = "Kaynak: ${cp.sourceDisplayName} · Kaldığınız yerden güvenle devam edebilirsiniz."
             ) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                     Button(
@@ -224,7 +304,7 @@ fun StudioScreen(
                 onClick = { ClipPipelineController.updateConfig { it.copy(autoProMode = true) } },
                 modifier = Modifier.weight(1f).height(46.dp),
                 shape = RoundedCornerShape(12.dp),
-                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = if (proSelected) RavnexColors.Accent else RavnexColors.SurfaceElevated
                 )
@@ -242,7 +322,7 @@ fun StudioScreen(
                 onClick = { ClipPipelineController.updateConfig { it.copy(autoProMode = false) } },
                 modifier = Modifier.weight(1f).height(46.dp),
                 shape = RoundedCornerShape(12.dp),
-                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = if (!proSelected) RavnexColors.Purple else RavnexColors.SurfaceElevated
                 )
@@ -258,10 +338,10 @@ fun StudioScreen(
             }
         }
 
-        // 1. Source Video Card with Clear Source Specs + Short-Source Warning
+        // 1. Source Video Card
         SectionCard(
             title = "1. Kaynak Video",
-            subtitle = "Uzun videonun TAMAMI analiz edilir (24.000 karakter sınırı yok). Önceki klipleriniz silinmez."
+            subtitle = "Uzun videonun tamamı analiz edilir. Aynı videodan farklı formatlarda üretimde eski klipleriniz silinmez."
         ) {
             Button(
                 onClick = onPickVideo,
@@ -294,7 +374,6 @@ fun StudioScreen(
                     )
                 }
 
-                // Short source / previously exported clip warning!
                 state.shortSourceWarning?.let { warn ->
                     Spacer(Modifier.height(10.dp))
                     Box(
@@ -308,7 +387,6 @@ fun StudioScreen(
                     }
                 }
 
-                // Embedded burned-in subtitle risk warning (honest disclosure: cannot auto-remove)
                 state.burnedSubtitleRiskWarning?.let { bWarn ->
                     Spacer(Modifier.height(8.dp))
                     Box(
@@ -324,21 +402,131 @@ fun StudioScreen(
             }
         }
 
-        // 2. Quick Pro Production Parameters (Always Visible in both Auto Pro & Advanced!)
+        // 2. V4 Multi-Format Aspect Ratio & Platform Studio Card
         SectionCard(
-            title = "2. Platform, İçerik Türü, Klip Adedi ve Süre",
-            subtitle = "Her klip içeriğe göre doğal değişken uzunlukta seçilir; tüm klipler 60 sn'ye sabitlenmez."
+            title = "2. Video Oranı & Platform Hazır Ayarı",
+            subtitle = "Gerçek oran önizlemesi ve piksel boyutları. Tek işte birden fazla oranda çıktı üretebilirsiniz."
         ) {
-            Text("Hedef Platform (SEO & Yayın Paketi)", color = RavnexColors.TextSecondary, fontSize = 12.sp)
+            Text("Platform Hazır Ayarı (Resmi Kurallara Uygun)", color = RavnexColors.TextSecondary, fontSize = 12.sp)
             Spacer(Modifier.height(6.dp))
             ChoiceChipRow(
                 items = TargetPlatform.entries,
                 selected = cfg.targetPlatform,
                 label = { it.shortLabel },
-                onSelect = { p -> ClipPipelineController.updateConfig { it.copy(targetPlatform = p) } }
+                onSelect = { p ->
+                    ClipPipelineController.updateConfig { cur ->
+                        val nextRatios = if (!multiFormatEnabled) listOf(p.recommendedAspect) else cur.outputAspectRatios
+                        cur.copy(targetPlatform = p, outputAspectRatios = nextRatios)
+                    }
+                }
             )
+            Spacer(Modifier.height(4.dp))
+            Text(cfg.targetPlatform.officialSpecNoteTr, color = RavnexColors.TextSecondary, fontSize = 11.sp)
 
             Spacer(Modifier.height(10.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Tek İşle Çoklu Oran Üret", color = RavnexColors.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                    Text("ASR ve klip seçimi ortak kullanılır; seçili her oran ayrı MP4 olarak üretilir.", color = RavnexColors.TextSecondary, fontSize = 11.sp)
+                }
+                Switch(
+                    checked = multiFormatEnabled,
+                    onCheckedChange = { on ->
+                        multiFormatEnabled = on
+                        if (!on && cfg.outputAspectRatios.size > 1) {
+                            ClipPipelineController.updateConfig { it.copy(outputAspectRatios = listOf(it.primaryAspectRatio)) }
+                        }
+                    },
+                    colors = SwitchDefaults.colors(checkedTrackColor = RavnexColors.Purple)
+                )
+            }
+
+            Spacer(Modifier.height(10.dp))
+            Text(
+                "Çıktı Oranları (${cfg.outputAspectRatios.size} seçili · ${cfg.resolution.label})",
+                color = RavnexColors.TextSecondary,
+                fontSize = 12.sp
+            )
+            Spacer(Modifier.height(6.dp))
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                VideoAspectRatio.entries.forEach { ratio ->
+                    val isSelected = ratio in cfg.outputAspectRatios
+                    val (rw, rh) = cfg.resolution.resolveDimensions(ratio, srcW, srcH, cfg.customWidth, cfg.customHeight)
+                    AspectRatioPreviewChip(
+                        ratio = ratio,
+                        widthPx = rw,
+                        heightPx = rh,
+                        selected = isSelected,
+                        onClick = {
+                            ClipPipelineController.updateConfig { cur ->
+                                val nextList = if (multiFormatEnabled) {
+                                    if (ratio in cur.outputAspectRatios) {
+                                        val rem = cur.outputAspectRatios.filterNot { it == ratio }
+                                        if (rem.isEmpty()) listOf(ratio) else rem
+                                    } else {
+                                        cur.outputAspectRatios + ratio
+                                    }
+                                } else {
+                                    listOf(ratio)
+                                }
+                                cur.copy(outputAspectRatios = nextList)
+                            }
+                        }
+                    )
+                }
+            }
+
+            if (VideoAspectRatio.CUSTOM in cfg.outputAspectRatios) {
+                Spacer(Modifier.height(10.dp))
+                Text("Özel Çift Piksel Boyut (320–4096 px)", color = RavnexColors.Purple, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.height(4.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    OutlinedTextField(
+                        value = cfg.customWidth.toString(),
+                        onValueChange = { s ->
+                            val v = s.filter { it.isDigit() }.toIntOrNull()
+                            if (v != null) ClipPipelineController.updateConfig { it.copy(customWidth = v.coerceIn(320, 4096)) }
+                        },
+                        label = { Text("Genişlik") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = cfg.customHeight.toString(),
+                        onValueChange = { s ->
+                            val v = s.filter { it.isDigit() }.toIntOrNull()
+                            if (v != null) ClipPipelineController.updateConfig { it.copy(customHeight = v.coerceIn(240, 4096)) }
+                        },
+                        label = { Text("Yükseklik") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+
+            if (capCheck.support == SupportLevel.UNSUPPORTED && capCheck.suggestedSafeDimensions != null) {
+                Spacer(Modifier.height(8.dp))
+                val (sw, sh) = capCheck.suggestedSafeDimensions
+                Text(
+                    "⚠ ${primaryRatio.shortLabel} (${primaryOutW}×${primaryOutH}) kodlayıcı sınırını aşıyor; üretimde oranı koruyan güvenli ${sw}×${sh} önerilir.",
+                    color = RavnexColors.Warning,
+                    fontSize = 11.sp
+                )
+            }
+        }
+
+        // 3. Content Type, Clip Count & Duration
+        SectionCard(
+            title = "3. İçerik Türü, Klip Adedi ve Süre",
+            subtitle = "Her klip doğal cümle sonlarına göre değişken uzunlukta seçilir; tüm klipler sabit süreye kilitlenmez."
+        ) {
             Text("Video İçerik Türü (AI Seçimi & Kadraj Yönetmeni)", color = RavnexColors.TextSecondary, fontSize = 12.sp)
             Spacer(Modifier.height(6.dp))
             ChoiceChipRow(
@@ -349,7 +537,7 @@ fun StudioScreen(
             )
 
             Spacer(Modifier.height(10.dp))
-            Text("Üretilecek Klip Adedi", color = RavnexColors.TextSecondary, fontSize = 12.sp)
+            Text("Üretilecek Klip Adedi (Toplam çıktı = Klip × Seçili Oran)", color = RavnexColors.TextSecondary, fontSize = 12.sp)
             Spacer(Modifier.height(6.dp))
             ChoiceChipRow(
                 items = listOf(3, 4, 5, 6, 8, 10),
@@ -359,24 +547,34 @@ fun StudioScreen(
             )
 
             Spacer(Modifier.height(10.dp))
-            Text("Klip Süre Aralığı (Doğal Cümle Bitişli)", color = RavnexColors.TextSecondary, fontSize = 12.sp)
-            Spacer(Modifier.height(6.dp))
-            val durationPresets = listOf(
-                10 to 30,
-                10 to 60,
-                15 to 45,
-                30 to 60,
-                45 to 90,
-                60 to 120
-            )
-            ChoiceChipRow(
-                items = durationPresets,
-                selected = cfg.minDurationSec to cfg.maxDurationSec,
-                label = { (a, b) -> "$a–$b sn${if (b > 60) "*" else ""}" },
-                onSelect = { (a, b) ->
-                    ClipPipelineController.updateConfig { it.copy(minDurationSec = a, maxDurationSec = b) }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Otomatik İdeal Süre", color = RavnexColors.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                    Text("Seçili platform ve konuşma akışına göre ideal süre aralığını otomatik belirler.", color = RavnexColors.TextSecondary, fontSize = 11.sp)
                 }
-            )
+                Switch(
+                    checked = cfg.autoIdealDuration,
+                    onCheckedChange = { on -> ClipPipelineController.updateConfig { it.copy(autoIdealDuration = on) } },
+                    colors = SwitchDefaults.colors(checkedTrackColor = RavnexColors.Accent)
+                )
+            }
+
+            if (!cfg.autoIdealDuration) {
+                Spacer(Modifier.height(8.dp))
+                Text("Klip Süre Aralığı (Doğal Cümle Bitişli)", color = RavnexColors.TextSecondary, fontSize = 12.sp)
+                Spacer(Modifier.height(6.dp))
+                val durationPresets = listOf(10 to 30, 10 to 60, 15 to 45, 30 to 60, 45 to 90, 60 to 120)
+                ChoiceChipRow(
+                    items = durationPresets,
+                    selected = cfg.minDurationSec to cfg.maxDurationSec,
+                    label = { (a, b) -> "$a–$b sn${if (b > 60) "*" else ""}" },
+                    onSelect = { (a, b) -> ClipPipelineController.updateConfig { it.copy(minDurationSec = a, maxDurationSec = b) } }
+                )
+            }
 
             if (state.previousClipCountForSource > 0) {
                 Spacer(Modifier.height(10.dp))
@@ -400,12 +598,11 @@ fun StudioScreen(
             if (cfg.autoProMode) {
                 Spacer(Modifier.height(10.dp))
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    StatusPill(cfg.outputAspectRatios.joinToString("+") { it.shortLabel }, RavnexColors.Accent)
                     StatusPill("${cfg.resolution.label} · ${cfg.fps.fps} FPS", RavnexColors.Success)
                     StatusPill(cfg.cropMode.labelTr, RavnexColors.Purple)
-                    StatusPill(cfg.contentType.labelTr, RavnexColors.Purple)
-                    StatusPill(cfg.qualityProfile.labelTr, RavnexColors.TextSecondary)
-                    StatusPill(if (cfg.subtitleStyle.enabled) "Altyazı: ${cfg.subtitleStyle.preset.labelTr}" else "Altyazı Kapalı", RavnexColors.Warning)
-                    if (cfg.generateSeoAndCover) StatusPill("Otomatik SEO & Kapak ✓", RavnexColors.Success)
+                    StatusPill(if (cfg.subtitleStyle.enabled) "${cfg.subtitleStyle.preset.labelTr} (${cfg.subtitleStyle.sizingMode.labelTr.substringBefore(' ')})" else "Altyazı Kapalı", RavnexColors.Warning)
+                    if (cfg.generateSeoAndCover) StatusPill("SEO & Kapak ✓", RavnexColors.Success)
                 }
             }
         }
@@ -413,16 +610,17 @@ fun StudioScreen(
         // Advanced Manual Controls (visible when Gelişmiş Ayarlar is active)
         if (!cfg.autoProMode) {
             SectionCard(
-                title = "3. Çözünürlük, Kare Hızı, Kalite & Motor",
-                subtitle = "Cihaz kodlayıcısı canlı denetlenir; kaynaktan yüksek FPS kare tekrarı olarak dürüstçe bildirilir."
+                title = "4. Çözünürlük, FPS, Bitrate, Codec & Ses",
+                subtitle = "360p–1080p ve 24/30/45/60 FPS zorunlu temel; 2K/4K/90/120 FPS ve H.265 donanım kontrollü opsiyoneldir."
             ) {
-                Text("Çözünürlük (9:16 Dikey MP4)", color = RavnexColors.TextSecondary, fontSize = 12.sp)
+                Text("Çözünürlük Sınıfı (${primaryRatio.shortLabel} → ${primaryOutW}×${primaryOutH})", color = RavnexColors.TextSecondary, fontSize = 12.sp)
                 Spacer(Modifier.height(6.dp))
                 ChoiceChipRow(
                     items = ResolutionPreset.entries,
                     selected = cfg.resolution,
                     label = { res ->
-                        val sup = DeviceCapabilities.checkSupport(res, cfg.fps).support
+                        val (w, h) = res.resolveDimensions(primaryRatio, srcW, srcH, cfg.customWidth, cfg.customHeight)
+                        val sup = DeviceCapabilities.checkSupportForDimensions(w, h, cfg.fps.fps, cfg.videoCodec).support
                         val mark = when (sup) {
                             SupportLevel.SUPPORTED_HW -> "✓"
                             SupportLevel.SUPPORTED_SW -> "SW"
@@ -430,7 +628,7 @@ fun StudioScreen(
                         }
                         "${res.label}${if (res.optional) "*" else ""} $mark"
                     },
-                    onSelect = { res -> ClipPipelineController.updateConfig { it.copy(resolution = res) } }
+                    onSelect = { res -> ClipPipelineController.updateConfig { it.copy(resolution = res, manualBitrateKbps = null) } }
                 )
 
                 Spacer(Modifier.height(10.dp))
@@ -450,23 +648,81 @@ fun StudioScreen(
                     SupportLevel.UNSUPPORTED -> RavnexColors.Error
                 }
                 Text(
-                    "Kodlayıcı (${cfg.resolution.width}×${cfg.resolution.height} @ ${cfg.fps.fps} FPS): ${capCheck.support.labelTr}" +
+                    "Kodlayıcı (${primaryOutW}×${primaryOutH} @ ${cfg.fps.fps} FPS): ${capCheck.support.labelTr}" +
                         (capCheck.encoderName?.let { " ($it)" } ?: ""),
                     color = capColor,
                     fontSize = 12.sp
                 )
 
                 Spacer(Modifier.height(10.dp))
-                Text("Görüntü Kalite Modu", color = RavnexColors.TextSecondary, fontSize = 12.sp)
+                Text("Video Codec", color = RavnexColors.TextSecondary, fontSize = 12.sp)
+                Spacer(Modifier.height(6.dp))
+                val hevcHwOk = remember(primaryOutW, primaryOutH, cfg.fps) {
+                    DeviceCapabilities.supportsHardwareHevc(primaryOutW, primaryOutH, cfg.fps.fps)
+                }
+                ChoiceChipRow(
+                    items = VideoCodecPreference.entries,
+                    selected = cfg.videoCodec,
+                    label = { c ->
+                        if (c == VideoCodecPreference.H265_HEVC_OPTIONAL) {
+                            "${c.labelTr} ${if (hevcHwOk) "✓" else "(Yok)"}"
+                        } else c.labelTr
+                    },
+                    onSelect = { c ->
+                        if (c == VideoCodecPreference.H265_HEVC_OPTIONAL && !hevcHwOk) {
+                            ClipPipelineController.postToast("Bu cihazda ${primaryOutW}×${primaryOutH} donanım H.265 bulunamadı; H.264 korunuyor.")
+                        } else {
+                            ClipPipelineController.updateConfig { it.copy(videoCodec = c) }
+                        }
+                    }
+                )
+
+                Spacer(Modifier.height(10.dp))
+                Text("Görüntü Kalite Modu & İsteğe Bağlı Manuel Bitrate", color = RavnexColors.TextSecondary, fontSize = 12.sp)
                 Spacer(Modifier.height(6.dp))
                 ChoiceChipRow(
                     items = QualityProfile.entries,
                     selected = cfg.qualityProfile,
                     label = { it.labelTr },
-                    onSelect = { qp -> ClipPipelineController.updateConfig { it.copy(qualityProfile = qp) } }
+                    onSelect = { qp -> ClipPipelineController.updateConfig { it.copy(qualityProfile = qp, manualBitrateKbps = null) } }
                 )
-                Spacer(Modifier.height(4.dp))
-                Text(cfg.qualityProfile.descTr, color = RavnexColors.TextSecondary, fontSize = 11.sp)
+                val (minBr, maxBr) = remember(primaryOutW, primaryOutH, cfg.fps) {
+                    OutputDimensionMath.manualBitrateBoundsKbps(primaryOutW, primaryOutH, cfg.fps.fps)
+                }
+                val activeBitrateBps = remember(primaryOutW, primaryOutH, cfg.fps, cfg.qualityProfile, cfg.manualBitrateKbps, state.source) {
+                    OutputDimensionMath.recommendedBitrateBps(
+                        primaryOutW, primaryOutH, cfg.fps.fps, cfg.qualityProfile,
+                        state.source?.bitrateBps ?: 0L, cfg.manualBitrateKbps
+                    )
+                }
+                val est30sMb = remember(activeBitrateBps) { OutputDimensionMath.estimateFileSizeMb(activeBitrateBps, 30f) }
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "Hedef Bitrate: ${"%.1f".format(activeBitrateBps / 1_000_000.0)} Mbps" +
+                        (if (cfg.manualBitrateKbps != null) " (Manuel)" else " (Otomatik)") +
+                        " · Tahmini 30 sn boyut: ~${"%.1f".format(est30sMb)} MB",
+                    color = RavnexColors.TextPrimary,
+                    fontSize = 11.sp
+                )
+                Slider(
+                    value = (activeBitrateBps / 1000f).coerceIn(minBr.toFloat(), maxBr.toFloat()),
+                    valueRange = minBr.toFloat()..maxBr.toFloat(),
+                    onValueChange = { kbps ->
+                        ClipPipelineController.updateConfig { it.copy(manualBitrateKbps = kbps.roundToInt()) }
+                    },
+                    colors = SliderDefaults.colors(thumbColor = RavnexColors.Accent, activeTrackColor = RavnexColors.Accent)
+                )
+
+                Spacer(Modifier.height(8.dp))
+                Text("Ses İşleme Modu", color = RavnexColors.TextSecondary, fontSize = 12.sp)
+                Spacer(Modifier.height(6.dp))
+                ChoiceChipRow(
+                    items = AudioProcessMode.entries,
+                    selected = cfg.audioProcessMode,
+                    label = { it.labelTr },
+                    onSelect = { am -> ClipPipelineController.updateConfig { it.copy(audioProcessMode = am) } }
+                )
+                Text(cfg.audioProcessMode.descTr, color = RavnexColors.TextSecondary, fontSize = 11.sp)
 
                 Spacer(Modifier.height(10.dp))
                 Text("İşleme Motoru (Her Zaman Yerel Yedekli)", color = RavnexColors.TextSecondary, fontSize = 12.sp)
@@ -480,8 +736,8 @@ fun StudioScreen(
             }
 
             SectionCard(
-                title = "4. Akıllı Kadraj V3 (8 Mod) & Görüntü İyileştirme",
-                subtitle = "Ses-görsel aktif konuşmacı takibi + 3+ kişi geniş güvenlik + yüz-güvenli kesilmez kadraj."
+                title = "5. Akıllı Kadraj V4 (8 Mod) & İnce Ayar",
+                subtitle = "Yüz/baş kenar kesilmesini önleyen güvenli pay + orana uyumlu otomatik yönetmen."
             ) {
                 ChoiceChipRow(
                     items = CropMode.entries,
@@ -489,18 +745,36 @@ fun StudioScreen(
                     label = { it.labelTr },
                     onSelect = { mode -> ClipPipelineController.updateConfig { it.copy(cropMode = mode) } }
                 )
-                Spacer(Modifier.height(6.dp))
-                Text(cfg.cropMode.descriptionTr, color = RavnexColors.TextSecondary, fontSize = 12.sp)
+                Spacer(Modifier.height(4.dp))
+                Text(cfg.cropMode.descriptionTr, color = RavnexColors.TextSecondary, fontSize = 11.sp)
 
-                if (cfg.cropMode == CropMode.MANUAL) {
-                    Spacer(Modifier.height(10.dp))
-                    Text("Yatay Odak: %${(cfg.manualFocusX * 100).toInt()}", color = RavnexColors.TextPrimary, fontSize = 12.sp)
+                Spacer(Modifier.height(8.dp))
+                Text("Yüz Güvenli Kenar Payı: %${(cfg.cropSettings.faceSafeMargin * 100).toInt()} · Takip Hızı: ${"%.1fx".format(cfg.cropSettings.trackingSpeed)}", color = RavnexColors.TextPrimary, fontSize = 11.sp)
+                Slider(
+                    value = cfg.cropSettings.faceSafeMargin,
+                    valueRange = 0.22f..0.52f,
+                    onValueChange = { v -> ClipPipelineController.updateConfig { it.copy(cropSettings = it.cropSettings.copy(faceSafeMargin = v)) } }
+                )
+                Slider(
+                    value = cfg.cropSettings.trackingSpeed,
+                    valueRange = 0.5f..1.5f,
+                    onValueChange = { v -> ClipPipelineController.updateConfig { it.copy(cropSettings = it.cropSettings.copy(trackingSpeed = v)) } }
+                )
+                Text("Otomatik Zoom Üst Sınırı: ${"%.2fx".format(cfg.cropSettings.maxAutoZoom)}", color = RavnexColors.TextSecondary, fontSize = 11.sp)
+                Slider(
+                    value = cfg.cropSettings.maxAutoZoom,
+                    valueRange = 1.0f..1.8f,
+                    onValueChange = { v -> ClipPipelineController.updateConfig { it.copy(cropSettings = it.cropSettings.copy(maxAutoZoom = v)) } }
+                )
+
+                if (cfg.cropMode == CropMode.MANUAL || cfg.cropSettings.lockManualFraming) {
+                    Spacer(Modifier.height(8.dp))
+                    Text("Manuel Yatay Odak: %${(cfg.manualFocusX * 100).toInt()} · Yakınlaştırma: ${"%.2fx".format(cfg.manualZoom)}", color = RavnexColors.TextPrimary, fontSize = 12.sp)
                     Slider(
                         value = cfg.manualFocusX,
                         onValueChange = { v -> ClipPipelineController.updateConfig { it.copy(manualFocusX = v) } },
                         colors = SliderDefaults.colors(thumbColor = RavnexColors.Accent, activeTrackColor = RavnexColors.Accent)
                     )
-                    Text("Yakınlaştırma: ${"%.2f".format(cfg.manualZoom)}x", color = RavnexColors.TextPrimary, fontSize = 12.sp)
                     Slider(
                         value = cfg.manualZoom,
                         valueRange = 1.0f..2.2f,
@@ -509,7 +783,25 @@ fun StudioScreen(
                     )
                 }
 
-                Spacer(Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Manuel Kadrajı Kilitle", color = RavnexColors.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                        Text("Takip hareketini kapatıp odak noktasını sabit tutar", color = RavnexColors.TextSecondary, fontSize = 11.sp)
+                    }
+                    Switch(
+                        checked = cfg.cropSettings.lockManualFraming,
+                        onCheckedChange = { on ->
+                            ClipPipelineController.updateConfig { it.copy(cropSettings = it.cropSettings.copy(lockManualFraming = on)) }
+                        },
+                        colors = SwitchDefaults.colors(checkedTrackColor = RavnexColors.Accent)
+                    )
+                }
+
+                Spacer(Modifier.height(6.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -517,7 +809,7 @@ fun StudioScreen(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text("GPU Görüntü Netleştirme (Opsiyonel)", color = RavnexColors.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                        Text("Keskinlik, kontrast ve canlılık iyileştirmesi", color = RavnexColors.TextSecondary, fontSize = 11.sp)
+                        Text("Hafif keskinlik, kontrast ve canlılık (varsayılan kapalı — orijinali korur)", color = RavnexColors.TextSecondary, fontSize = 11.sp)
                     }
                     Switch(
                         checked = cfg.enhancement.enabled,
@@ -530,8 +822,8 @@ fun StudioScreen(
             }
 
             SectionCard(
-                title = "5. Profesyonel Türkçe Altyazı (14 Stil) & SEO",
-                subtitle = "Gerçek piksel genişliğiyle dengeli 2 satır kırma, yetim kelime önleme ve her satırda bağımsız ortalama."
+                title = "6. Profesyonel Altyazı V4 (26 Stil · Sabit Boyut) & SEO",
+                subtitle = "Sabit boyut modu kısa/uzun cümlelerde yazı büyüklüğünü korur; her oran için ayrı güvenli bölge uygular."
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -544,7 +836,7 @@ fun StudioScreen(
                             if (safeProviders.any { it.supportsAudioAsr })
                                 "Hazır Ücretsiz ASR: ${safeProviders.filter { it.supportsAudioAsr }.joinToString { it.displayName }}"
                             else
-                                "Otomatik konuşma tanıma için Hesaplar'dan Groq veya Gemini ekleyin",
+                                "Otomatik konuşma tanıma için Hesaplar'dan Groq veya Gemini ekleyin (SRT içe aktarım her zaman açık)",
                             color = if (safeProviders.any { it.supportsAudioAsr }) RavnexColors.Success else RavnexColors.Warning,
                             fontSize = 11.sp
                         )
@@ -560,10 +852,33 @@ fun StudioScreen(
 
                 if (cfg.subtitleStyle.enabled) {
                     Spacer(Modifier.height(10.dp))
-                    Text("Altyazı Stili (14 Modern Hazır Stil)", color = RavnexColors.TextSecondary, fontSize = 12.sp)
-                    Spacer(Modifier.height(6.dp))
+                    Text("Yazı Boyutu Davranışı", color = RavnexColors.TextSecondary, fontSize = 12.sp)
+                    Spacer(Modifier.height(4.dp))
                     ChoiceChipRow(
-                        items = SubtitlePreset.entries,
+                        items = SubtitleSizingMode.entries,
+                        selected = cfg.subtitleStyle.sizingMode,
+                        label = { it.labelTr },
+                        onSelect = { sm -> ClipPipelineController.updateConfig { it.copy(subtitleStyle = it.subtitleStyle.copy(sizingMode = sm)) } }
+                    )
+                    Text(cfg.subtitleStyle.sizingMode.descTr, color = RavnexColors.TextSecondary, fontSize = 11.sp)
+
+                    Spacer(Modifier.height(10.dp))
+                    val categories = remember { listOf("Tümü") + SubtitlePreset.entries.map { it.categoryTr }.distinct() }
+                    Text("Altyazı Stili (${SubtitlePreset.entries.size} Hazır Stil)", color = RavnexColors.TextSecondary, fontSize = 12.sp)
+                    Spacer(Modifier.height(4.dp))
+                    ChoiceChipRow(
+                        items = categories,
+                        selected = selectedSubtitleCategory,
+                        label = { it },
+                        onSelect = { selectedSubtitleCategory = it }
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    val filteredPresets = remember(selectedSubtitleCategory) {
+                        if (selectedSubtitleCategory == "Tümü") SubtitlePreset.entries
+                        else SubtitlePreset.entries.filter { it.categoryTr == selectedSubtitleCategory }
+                    }
+                    ChoiceChipRow(
+                        items = filteredPresets,
                         selected = cfg.subtitleStyle.preset,
                         label = { it.labelTr },
                         onSelect = { preset ->
@@ -572,7 +887,23 @@ fun StudioScreen(
                     )
 
                     Spacer(Modifier.height(10.dp))
-                    Text("Konum & En Fazla Satır", color = RavnexColors.TextSecondary, fontSize = 12.sp)
+                    Text("Animasyon & Konum", color = RavnexColors.TextSecondary, fontSize = 12.sp)
+                    Spacer(Modifier.height(4.dp))
+                    ChoiceChipRow(
+                        items = SubtitleAnimation.entries,
+                        selected = cfg.subtitleStyle.animation,
+                        label = { it.labelTr },
+                        onSelect = { anim ->
+                            ClipPipelineController.updateConfig {
+                                it.copy(
+                                    subtitleStyle = it.subtitleStyle.copy(
+                                        animation = anim,
+                                        wordHighlightAnimation = anim == SubtitleAnimation.WORD_HIGHLIGHT || anim == SubtitleAnimation.KARAOKE_POP
+                                    )
+                                )
+                            }
+                        }
+                    )
                     Spacer(Modifier.height(6.dp))
                     ChoiceChipRow(
                         items = SubtitlePosition.entries,
@@ -594,7 +925,7 @@ fun StudioScreen(
 
                     Spacer(Modifier.height(10.dp))
                     Text("Otomatik Çeviri Hedef Dili", color = RavnexColors.TextSecondary, fontSize = 12.sp)
-                    Spacer(Modifier.height(6.dp))
+                    Spacer(Modifier.height(4.dp))
                     ChoiceChipRow(
                         items = LanguageOption.entries,
                         selected = cfg.translateTo,
@@ -602,7 +933,7 @@ fun StudioScreen(
                         onSelect = { lang -> ClipPipelineController.updateConfig { it.copy(translateTo = lang) } }
                     )
 
-                    Spacer(Modifier.height(10.dp))
+                    Spacer(Modifier.height(8.dp))
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -610,7 +941,7 @@ fun StudioScreen(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text("Türkçe İmla & Noktalama Kontrolü (AI · Opsiyonel)", color = RavnexColors.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                            Text("Zaman damgalarını bozmadan yalnızca Türkçe harf ve noktalama düzeltir (ek kota kullanır).", color = RavnexColors.TextSecondary, fontSize = 11.sp)
+                            Text("Zaman damgalarını bozmadan yalnızca Türkçe harf/noktalama düzeltir (kelime uydurmaz).", color = RavnexColors.TextSecondary, fontSize = 11.sp)
                         }
                         Switch(
                             checked = cfg.polishTurkishSubtitlesWithAi,
@@ -620,7 +951,7 @@ fun StudioScreen(
                     }
                 }
 
-                Spacer(Modifier.height(10.dp))
+                Spacer(Modifier.height(8.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -628,7 +959,7 @@ fun StudioScreen(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text("Otomatik SEO Paketi + Kapak Görseli", color = RavnexColors.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                        Text("Başlık, açıklama, hashtag ve yüz-güvenli düzenlenebilir kapak JPG", color = RavnexColors.TextSecondary, fontSize = 11.sp)
+                        Text("Kaynağa dayalı başlık, açıklama, hashtag ve format uyumlu yüz-güvenli kapak JPG", color = RavnexColors.TextSecondary, fontSize = 11.sp)
                     }
                     Switch(
                         checked = cfg.generateSeoAndCover,
@@ -692,13 +1023,15 @@ fun StudioScreen(
                         modifier = Modifier.fillMaxWidth(),
                         colors = ButtonDefaults.buttonColors(containerColor = RavnexColors.Success)
                     ) {
-                        Text("Mevcut ${state.clips.size} Klibi Düzenle, SEO & Paylaş", color = Color.Black, fontWeight = FontWeight.Bold)
+                        Text("Mevcut ${state.clips.size} Çıktıyı Önizle, Düzenle & Paylaş", color = Color.Black, fontWeight = FontWeight.Bold)
                     }
                 }
             }
         }
 
-        // Primary CTA
+        // Primary CTA (truthfully displays total output count = clips × formats!)
+        val totalPlannedOutputs = cfg.clipCount * cfg.outputAspectRatios.size.coerceAtLeast(1)
+        val ratiosSummary = cfg.outputAspectRatios.joinToString("+") { it.shortLabel }
         Button(
             onClick = {
                 if (state.shortSourceWarning != null) {
@@ -714,31 +1047,98 @@ fun StudioScreen(
         ) {
             Text(
                 text = when {
-                    state.isBusy -> "Klipler Hazırlanıyor (%${(state.overallProgress * 100).toInt()})…"
+                    state.isBusy -> "Çıktılar Hazırlanıyor (%${(state.overallProgress * 100).toInt()})…"
+                    cfg.outputAspectRatios.size > 1 ->
+                        "$totalPlannedOutputs ÇOKLU ORAN ÇIKTI ÜRET ($ratiosSummary)"
                     state.previousClipCountForSource > 0 ->
-                        "AYNI KAYNAKTAN YENİ ${cfg.clipCount} KLİP ÜRET (${cfg.targetPlatform.shortLabel})"
-                    cfg.autoProMode -> "OTOMATİK PRO ÜRETİMİ BAŞLAT (${cfg.clipCount} Klip · ${cfg.targetPlatform.shortLabel})"
-                    else -> "${cfg.clipCount} KLİP OLUŞTUR (${cfg.resolution.label} · ${cfg.fps.fps} FPS)"
+                        "YENİ ${cfg.clipCount} KLİP ÜRET ($ratiosSummary · ${cfg.resolution.label})"
+                    cfg.autoProMode -> "OTOMATİK PRO ÜRETİMİ BAŞLAT ($ratiosSummary · ${cfg.clipCount} Klip)"
+                    else -> "${cfg.clipCount} KLİP OLUŞTUR ($ratiosSummary · ${cfg.resolution.label} · ${cfg.fps.fps} FPS)"
                 },
                 fontWeight = FontWeight.ExtraBold,
-                fontSize = 14.sp,
+                fontSize = 13.sp,
                 maxLines = 1
             )
         }
 
-        OutlinedButton(
-            onClick = onOpenAccounts,
-            modifier = Modifier.fillMaxWidth().height(46.dp),
-            shape = RoundedCornerShape(12.dp)
-        ) {
-            Text(
-                "AI Anahtarları, Ücretsiz Mod & Abonelik Hesaplarını Yönet",
-                color = RavnexColors.TextPrimary,
-                fontSize = 12.sp
-            )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            OutlinedButton(
+                onClick = onOpenAccounts,
+                modifier = Modifier.weight(1f).height(46.dp),
+                shape = RoundedCornerShape(12.dp),
+                contentPadding = PaddingValues(horizontal = 8.dp)
+            ) {
+                Text("AI Anahtarları", color = RavnexColors.TextPrimary, fontSize = 12.sp, maxLines = 1)
+            }
+            OutlinedButton(
+                onClick = { showHelpDialog = true },
+                modifier = Modifier.weight(1f).height(46.dp),
+                shape = RoundedCornerShape(12.dp),
+                contentPadding = PaddingValues(horizontal = 8.dp)
+            ) {
+                Text("Başlangıç Rehberi", color = RavnexColors.Purple, fontSize = 12.sp, maxLines = 1)
+            }
         }
 
         Spacer(Modifier.height(16.dp))
+    }
+}
+
+@Composable
+private fun AspectRatioPreviewChip(
+    ratio: VideoAspectRatio,
+    widthPx: Int,
+    heightPx: Int,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    val bg = if (selected) RavnexColors.Accent.copy(alpha = 0.20f) else RavnexColors.SurfaceElevated
+    val border = if (selected) RavnexColors.Accent else RavnexColors.Border
+    val aspect = (widthPx.toFloat() / heightPx.toFloat().coerceAtLeast(1f)).coerceIn(0.45f, 2.4f)
+    val boxMax = 24f
+    val iconW = if (aspect >= 1f) boxMax else (boxMax * aspect).coerceAtLeast(10f)
+    val iconH = if (aspect >= 1f) (boxMax / aspect).coerceAtLeast(10f) else boxMax
+
+    Column(
+        modifier = Modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(bg)
+            .border(if (selected) 1.5.dp else 1.dp, border, RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 7.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(3.dp)
+    ) {
+        Box(
+            modifier = Modifier.size(26.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Box(
+                modifier = Modifier
+                    .width(iconW.dp)
+                    .height(iconH.dp)
+                    .clip(RoundedCornerShape(3.dp))
+                    .border(
+                        width = 1.6.dp,
+                        color = if (selected) RavnexColors.Accent else RavnexColors.TextSecondary,
+                        shape = RoundedCornerShape(3.dp)
+                    )
+                    .background(if (selected) RavnexColors.Accent.copy(alpha = 0.22f) else Color.Transparent)
+            )
+        }
+        Text(
+            ratio.shortLabel,
+            color = if (selected) Color.White else RavnexColors.TextPrimary,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1
+        )
+        Text(
+            "${widthPx}×${heightPx}",
+            color = RavnexColors.TextSecondary,
+            fontSize = 9.sp,
+            maxLines = 1
+        )
     }
 }
 
