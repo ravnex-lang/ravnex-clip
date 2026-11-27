@@ -69,20 +69,20 @@ ffmpeg -hide_banner -loglevel error -y -i /tmp/ravnex-fixture.mp4 -t 3.5 \
   -c:v libx264 -crf 12 -preset fast -pix_fmt yuv420p -an /tmp/ref_clean_30fps.mp4
 
 ffmpeg -hide_banner -i "$EVIDENCE_DIR/verify_clean_30fps.mp4" -i /tmp/ref_clean_30fps.mp4 \
-  -lavfi "[0:v]setpts=PTS-STARTPTS,trim=duration=3.0,fps=30[v0];[1:v]setpts=PTS-STARTPTS,trim=duration=3.0,fps=30[v1];[v0][v1]ssim=stats_file=$EVIDENCE_DIR/ssim_frames.log;[v0][v1]psnr=stats_file=$EVIDENCE_DIR/psnr_frames.log" \
+  -lavfi "[0:v]setpts=PTS-STARTPTS,trim=duration=3.0,fps=30,split[v0a][v0b];[1:v]setpts=PTS-STARTPTS,trim=duration=3.0,fps=30,split[v1a][v1b];[v0a][v1a]ssim=stats_file=$EVIDENCE_DIR/ssim_frames.log;[v0b][v1b]psnr=stats_file=$EVIDENCE_DIR/psnr_frames.log" \
   -f null - 2>&1 | tee "$EVIDENCE_DIR/video_quality_psnr_ssim.txt"
 
 python3 - "$EVIDENCE_DIR/video_quality_psnr_ssim.txt" <<'PY'
 import re, sys
 txt = open(sys.argv[1], encoding="utf-8", errors="ignore").read()
 m_ssim = re.search(r"All:([0-9.]+)", txt)
-m_psnr = re.search(r"average:([0-9.]+|inf)", txt)
-assert m_ssim and m_psnr, f"Missing SSIM/PSNR summary in log:\n{txt[-800:]}"
+m_psnr = re.search(r"average:([0-9.]+)", txt)
+assert m_ssim and m_psnr, f"Missing real finite SSIM/PSNR summary in log:\n{txt[-800:]}"
 ssim = float(m_ssim.group(1))
-psnr = 99.0 if m_psnr.group(1) == "inf" else float(m_psnr.group(1))
+psnr = float(m_psnr.group(1))
 print(f"OBJECTIVE VIDEO FIDELITY: SSIM={ssim:.4f}, PSNR={psnr:.2f} dB")
-assert ssim >= 0.88, f"SSIM too low ({ssim:.4f}) — unexpected video distortion/blur!"
-assert psnr >= 26.0, f"PSNR too low ({psnr:.2f} dB) — excessive compression artifacting!"
+assert ssim >= 0.90, f"SSIM too low ({ssim:.4f}) — unexpected video distortion/blur!"
+assert psnr >= 28.0, f"PSNR too low ({psnr:.2f} dB) — excessive compression artifacting!"
 PY
 
 echo "=== 4. Running V3 Full App Multi-Clip + Re-Generation Exclude-Previous E2E (Pass 1 + Pass 2 on Spoken Turkish Studio Fixture) ==="

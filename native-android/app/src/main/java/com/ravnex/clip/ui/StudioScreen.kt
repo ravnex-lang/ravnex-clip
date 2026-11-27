@@ -174,7 +174,7 @@ fun StudioScreen(
                     Text("V3", color = RavnexColors.Purple, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, softWrap = false)
                 }
                 Text(
-                    "Reklamsız · Filigransız · Sıfır Ek Maliyet",
+                    "Reklamsız · Filigransız · Ücretsiz",
                     color = RavnexColors.TextSecondary,
                     fontSize = 11.sp,
                     maxLines = 1
