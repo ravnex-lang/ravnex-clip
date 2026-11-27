@@ -115,6 +115,7 @@ fun ClipsScreen(
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                     Button(
                         enabled = !batchBusy,
+                        shape = RoundedCornerShape(12.dp),
                         onClick = {
                             batchBusy = true
                             scope.launch {
@@ -125,13 +126,14 @@ fun ClipsScreen(
                                 ClipPipelineController.postToast("$saved klip Galeri > Movies/RAVNEX Clip klasörüne kaydedildi ✓")
                             }
                         },
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.weight(1f).height(48.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = RavnexColors.Accent)
                     ) {
-                        Text(if (batchBusy) "Kaydediliyor…" else "Tümünü Galeriye Kaydet", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        Text(if (batchBusy) "Kaydediliyor…" else "Hepsini Kaydet", fontSize = 13.sp, fontWeight = FontWeight.Bold)
                     }
                     OutlinedButton(
                         enabled = !batchBusy,
+                        shape = RoundedCornerShape(12.dp),
                         onClick = {
                             batchBusy = true
                             scope.launch {
@@ -146,9 +148,9 @@ fun ClipsScreen(
                                 }
                             }
                         },
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.weight(1f).height(48.dp)
                     ) {
-                        Text("ZIP (MP4+SRT)", fontSize = 12.sp, color = RavnexColors.TextPrimary)
+                        Text("ZIP (MP4+SRT)", fontSize = 13.sp, color = RavnexColors.TextPrimary)
                     }
                 }
             }

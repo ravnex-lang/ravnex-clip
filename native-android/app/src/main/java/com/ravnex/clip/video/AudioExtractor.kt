@@ -398,9 +398,11 @@ object AudioExtractor {
                     val eos = (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
                     val buf = decoder.getOutputBuffer(outIdx)
                     if (buf != null && info.size >= 2) {
+                        buf.position(info.offset)
+                        buf.limit(info.offset + info.size)
                         val wIdx = ((info.presentationTimeUs / 1000L) / windowMs).toInt().coerceIn(0, totalWindows - 1)
-                        val shortBuf = buf.order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
-                        val sampleCount = info.size / 2
+                        val shortBuf = buf.slice().order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
+                        val sampleCount = shortBuf.remaining()
                         var localSq = 0.0
                         // Stride by 4 for 4x speed with identical RMS accuracy
                         var s = 0

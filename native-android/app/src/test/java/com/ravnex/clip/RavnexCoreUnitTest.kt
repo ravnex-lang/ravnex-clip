@@ -305,20 +305,21 @@ class RavnexCoreUnitTest {
         assertEquals(500L, sliced[0].words[0].startMs)
     }
 
-    // 5. SmartCrop Math: scene cut snap, smooth tracking, strict 9:16 bounds
+    // 5. SmartCrop Math: scene cut snap, speaker-switch snap, smooth tracking, strict 9:16 bounds
     @Test
-    fun smartCropSnapsOnSceneCutAndKeepsStrict9by16Aspect() {
+    fun smartCropSnapsOnSceneCutAndSpeakerSwitchAndKeepsStrict9by16Aspect() {
         val raw = listOf(
             RawFrameFocus(0L, 0.20f, 0.40f, 1f, false),
             RawFrameFocus(400L, 0.21f, 0.40f, 1f, false), // inside deadband -> stays rock steady
-            RawFrameFocus(800L, 0.45f, 0.40f, 1f, false), // smooth pan starts
-            RawFrameFocus(1200L, 0.85f, 0.35f, 1f, true)  // hard scene cut -> instant snap!
+            RawFrameFocus(800L, 0.38f, 0.40f, 1f, false), // smooth pan starts
+            RawFrameFocus(1200L, 0.85f, 0.35f, 1f, false) // large speaker switch on same bg -> instant snap!
         )
         val track = CropTrackMath.smoothTrack(raw)
         assertEquals(0.20f, track[0].centerX, 0.001f)
         assertEquals("Deadband must suppress micro jitter", 0.20f, track[1].centerX, 0.001f)
-        assertTrue("Smooth pan should move gently toward 0.45", track[2].centerX > 0.22f && track[2].centerX < 0.45f)
-        assertEquals("Hard scene cut must snap immediately", 0.85f, track[3].centerX, 0.001f)
+        assertTrue("Smooth pan should move gently toward 0.38", track[2].centerX > 0.22f && track[2].centerX < 0.38f)
+        assertEquals("Speaker switch jump must snap immediately", 0.85f, track[3].centerX, 0.001f)
+        assertTrue("Speaker jump keyframe should mark isSceneCut for hard interpolation", track[3].isSceneCut)
 
         // Verify strict 9:16 pixel aspect on a 1920x1080 landscape video
         val rect = CropTrackMath.toNormalizedCropRect(1920, 1080, focusX = 0.95f, focusY = 0.35f, zoom = 1.0f)

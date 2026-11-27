@@ -121,7 +121,7 @@ d = float(sys.argv[1])
 print(f"Clip #{sys.argv[2]} duration={d:.2f}s")
 assert d >= 9.0, f"Clip too short: {d}s"
 PY
-  ffmpeg -hide_banner -loglevel error -y -ss 3.0 -i "$out" -frames:v 1 "$EVIDENCE_DIR/e2e_clip_${idx}_frame.png"
+  ffmpeg -hide_banner -loglevel error -y -ss 5.0 -i "$out" -frames:v 1 "$EVIDENCE_DIR/e2e_clip_${idx}_frame.png"
 done
 
 echo "=== 6. Verifying Dynamic Crop Tracked Left (Blue Panel) vs Right (Warm Panel) & Burned Subtitles ==="

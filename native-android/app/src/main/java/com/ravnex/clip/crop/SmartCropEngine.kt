@@ -37,9 +37,10 @@ object CropTrackMath {
         samples: List<RawFrameFocus>,
         defaultX: Float = 0.5f,
         defaultY: Float = 0.45f,
-        deadband: Float = 0.028f,
-        smoothAlpha: Float = 0.28f,
-        maxPanPerSec: Float = 0.45f,
+        deadband: Float = 0.024f,
+        smoothAlpha: Float = 0.36f,
+        maxPanPerSec: Float = 0.65f,
+        speakerJumpThreshold: Float = 0.32f,
         zoom: Float = 1.0f
     ): List<CropKeyframe> {
         if (samples.isEmpty()) {
@@ -54,15 +55,18 @@ object CropTrackMath {
             val dtSec = ((s.timeMs - prevTimeMs).coerceAtLeast(1L)) / 1000f
             val targetX = (s.detectedX ?: curX).coerceIn(0f, 1f)
             val targetY = (s.detectedY ?: curY).coerceIn(0f, 1f)
+            val isSpeakerJump = idx > 0 && s.detectedX != null && s.confidence >= 0.6f &&
+                abs(targetX - curX) >= speakerJumpThreshold
+            val hardCut = idx == 0 || s.isSceneCut || isSpeakerJump
 
-            if (idx == 0 || s.isSceneCut) {
-                // Hard cut: snap immediately to the new shot's subject (or center if none found).
+            if (hardCut) {
+                // Hard scene cut or speaker switch: snap cleanly without drifting across empty background.
                 curX = (s.detectedX ?: defaultX).coerceIn(0f, 1f)
                 curY = (s.detectedY ?: defaultY).coerceIn(0f, 1f)
             } else {
                 val dx = targetX - curX
                 val dy = targetY - curY
-                val maxStep = (maxPanPerSec * dtSec).coerceAtLeast(0.015f)
+                val maxStep = (maxPanPerSec * dtSec).coerceAtLeast(0.02f)
                 if (abs(dx) > deadband) {
                     val stepX = (dx * smoothAlpha).coerceIn(-maxStep, maxStep)
                     curX = (curX + stepX).coerceIn(0f, 1f)
@@ -77,7 +81,7 @@ object CropTrackMath {
                 centerX = curX,
                 centerY = curY,
                 zoom = zoom.coerceIn(1.0f, 2.5f),
-                isSceneCut = s.isSceneCut
+                isSceneCut = hardCut && idx > 0
             )
             prevTimeMs = s.timeMs
         }

@@ -86,19 +86,21 @@ object DeviceCapabilities {
                 supportsMainProfile = MediaCodecInfo.CodecProfileLevel.AVCProfileMain in profiles
             )
 
-            // Check both portrait (width x height) and transposed (height x width) because some Android
-            // HAL tables list 1920x1080 even when the encoder supports 1080x1920 identically.
+            // Check both portrait (width x height) and transposed (height x width) because Android
+            // HAL profiles typically list 1920x1080 landscape bounds even when 1080x1920 works identically.
             val exactSupported = runCatching {
-                vCaps.areSizeAndRateSupported(width, height, fps.toDouble())
+                vCaps.areSizeAndRateSupported(width, height, fps.toDouble()) ||
+                    vCaps.areSizeAndRateSupported(height, width, fps.toDouble())
             }.getOrDefault(false)
             val sizeSupported = runCatching {
-                vCaps.isSizeSupported(width, height)
+                vCaps.isSizeSupported(width, height) ||
+                    vCaps.isSizeSupported(height, width)
             }.getOrDefault(false)
 
             if (exactSupported) {
                 if (isHw) hw += candidate else sw += candidate
-            } else if (!isHw && sizeSupported) {
-                fallbackSw += candidate
+            } else if (sizeSupported) {
+                if (isHw) hw += candidate else fallbackSw += candidate
             }
         }
         return hw + sw + fallbackSw
