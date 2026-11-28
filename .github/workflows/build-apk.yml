@@ -53,7 +53,7 @@ jobs:
             echo "NOTICE [BLOCKED FOR FINAL RELEASE]: RAVNEX_KEYSTORE_* secrets are NOT configured."
             echo "Building clearly labeled V4.2 TEST APK only (strict release gate prevents accidental ephemeral final release)."
           fi
-      - name: "Run V4.2 JVM Unit Tests (54 Tests — AI Director Shot Detection, One-Euro Tracking, Active Speaker, Layout Cost, Boundary Validator, Multi-Format)"
+      - name: "Run V4.2 JVM Unit Tests (56 Tests — AI Director Shot Detection, One-Euro Tracking, Active Speaker, Layout Cost, Gaming Facecam, SAR pasp, Boundary Validator, Multi-Format)"
         working-directory: native-android
         run: gradle :app:testDebugUnitTest --no-daemon --stacktrace
       - name: Verify Strict Release Signing Gate Blocks Unsigned/Ephemeral Final Release When Secrets Missing

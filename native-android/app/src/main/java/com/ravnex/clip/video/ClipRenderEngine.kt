@@ -218,23 +218,33 @@ class ClipRenderEngine {
             val codedW = vFormat.getInteger(MediaFormat.KEY_WIDTH)
             val codedH = vFormat.getInteger(MediaFormat.KEY_HEIGHT)
             val rotation = if (vFormat.containsKey(MediaFormat.KEY_ROTATION)) vFormat.getInteger(MediaFormat.KEY_ROTATION) else 0
-            val normRot = ((rotation % 360) + 360) % 360
-            val sarW = when {
+            val fmtSarW = when {
                 Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && vFormat.containsKey(MediaFormat.KEY_PIXEL_ASPECT_RATIO_WIDTH) ->
                     vFormat.getInteger(MediaFormat.KEY_PIXEL_ASPECT_RATIO_WIDTH)
                 vFormat.containsKey("sar-width") -> vFormat.getInteger("sar-width")
                 else -> 1
             }.coerceAtLeast(1)
-            val sarH = when {
+            val fmtSarH = when {
                 Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && vFormat.containsKey(MediaFormat.KEY_PIXEL_ASPECT_RATIO_HEIGHT) ->
                     vFormat.getInteger(MediaFormat.KEY_PIXEL_ASPECT_RATIO_HEIGHT)
                 vFormat.containsKey("sar-height") -> vFormat.getInteger("sar-height")
                 else -> 1
             }.coerceAtLeast(1)
-            val uprightW = if (normRot == 90 || normRot == 270) codedH else codedW
-            val uprightH = if (normRot == 90 || normRot == 270) codedW else codedH
-            val srcDisplayW = if (sarW != sarH) (uprightW.toDouble() * sarW / sarH).toInt().coerceAtLeast(16) else uprightW
-            val srcDisplayH = uprightH
+            val fmtDispW = if (vFormat.containsKey("display-width")) vFormat.getInteger("display-width") else 0
+            val fmtDispH = if (vFormat.containsKey("display-height")) vFormat.getInteger("display-height") else 0
+            val geom = com.ravnex.clip.director.VideoDisplayGeometry.resolve(
+                codedW = codedW,
+                codedH = codedH,
+                rotationDegrees = rotation,
+                formatSarW = fmtSarW,
+                formatSarH = fmtSarH,
+                formatDisplayW = fmtDispW,
+                formatDisplayH = fmtDispH,
+                mp4FilePath = req.sourcePath
+            )
+            val normRot = geom.rotationDegrees
+            val srcDisplayW = geom.displayW
+            val srcDisplayH = geom.displayH
 
             // Prepare audio track respecting user's AudioProcessMode (Original / Normalize+Limiter / Clarity+Denoise)
             var audioSourcePath: String? = null

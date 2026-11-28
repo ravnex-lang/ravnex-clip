@@ -242,15 +242,15 @@ fun StudioScreen(
         ) {
             Column(modifier = Modifier.weight(1f).padding(end = 6.dp)) {
                 Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                    Text("RAVNEX", color = RavnexColors.TextPrimary, fontSize = 21.sp, fontWeight = FontWeight.Black, maxLines = 1, softWrap = false)
-                    Text("CLIP", color = RavnexColors.Accent, fontSize = 21.sp, fontWeight = FontWeight.Black, maxLines = 1, softWrap = false)
-                    Text("V4.2", color = RavnexColors.Purple, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, softWrap = false)
+                    Text("RAVNEX", color = RavnexColors.TextPrimary, fontSize = 20.sp, fontWeight = FontWeight.Black, maxLines = 1, softWrap = false)
+                    Text("CLIP", color = RavnexColors.Accent, fontSize = 20.sp, fontWeight = FontWeight.Black, maxLines = 1, softWrap = false)
                 }
                 Text(
-                    "AI Yönetmen · Çoklu Format · Ücretsiz",
+                    "V4.2 · AI Yönetmen",
                     color = RavnexColors.TextSecondary,
                     fontSize = 11.sp,
-                    maxLines = 1
+                    maxLines = 1,
+                    softWrap = false
                 )
             }
             Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {

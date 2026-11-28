@@ -681,29 +681,38 @@ class ShotDetectionEngine {
             val codedW = fmt.getInteger(MediaFormat.KEY_WIDTH)
             val codedH = fmt.getInteger(MediaFormat.KEY_HEIGHT)
             val rot = if (fmt.containsKey(MediaFormat.KEY_ROTATION)) fmt.getInteger(MediaFormat.KEY_ROTATION) else 0
-            val normRot = ((rot % 360) + 360) % 360
-            val sarW = when {
+            val fmtSarW = when {
                 android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q &&
                     fmt.containsKey(MediaFormat.KEY_PIXEL_ASPECT_RATIO_WIDTH) ->
                     fmt.getInteger(MediaFormat.KEY_PIXEL_ASPECT_RATIO_WIDTH)
                 fmt.containsKey("sar-width") -> fmt.getInteger("sar-width")
                 else -> 1
             }.coerceAtLeast(1)
-            val sarH = when {
+            val fmtSarH = when {
                 android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q &&
                     fmt.containsKey(MediaFormat.KEY_PIXEL_ASPECT_RATIO_HEIGHT) ->
                     fmt.getInteger(MediaFormat.KEY_PIXEL_ASPECT_RATIO_HEIGHT)
                 fmt.containsKey("sar-height") -> fmt.getInteger("sar-height")
                 else -> 1
             }.coerceAtLeast(1)
-            val uprightW = if (normRot == 90 || normRot == 270) codedH else codedW
-            val uprightH = if (normRot == 90 || normRot == 270) codedW else codedH
-            val dispW = if (sarW != sarH) (uprightW.toDouble() * sarW / sarH).toInt().coerceAtLeast(16) else uprightW
-            meta = DecodedStreamMeta(dispW, uprightH, normRot, sarW, sarH)
+            val fmtDispW = if (fmt.containsKey("display-width")) fmt.getInteger("display-width") else 0
+            val fmtDispH = if (fmt.containsKey("display-height")) fmt.getInteger("display-height") else 0
+            val geom = VideoDisplayGeometry.resolve(
+                codedW = codedW,
+                codedH = codedH,
+                rotationDegrees = rot,
+                formatSarW = fmtSarW,
+                formatSarH = fmtSarH,
+                formatDisplayW = fmtDispW,
+                formatDisplayH = fmtDispH,
+                mp4FilePath = sourcePath
+            )
+            val normRot = geom.rotationDegrees
+            meta = DecodedStreamMeta(geom.displayW, geom.displayH, normRot, geom.sarNum, geom.sarDen)
 
             // Adapt FBO aspect to upright orientation so portrait sources aren't squashed during shot scan
-            val scanW = if (uprightW >= uprightH) outW else outH
-            val scanH = if (uprightW >= uprightH) outH else outW
+            val scanW = if (geom.displayW >= geom.displayH) outW else outH
+            val scanH = if (geom.displayW >= geom.displayH) outH else outW
 
             egl = OffscreenPbufferSession(scanW, scanH)
             frameThread = HandlerThread("RavnexShotScan").apply { start() }

@@ -2283,16 +2283,20 @@ class SmartCropEngine {
                 val rw = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 1280
                 val rh = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 720
                 val rot = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
-                normRot = ((rot % 360) + 360) % 360
                 val sar = probeSar(sourcePath)
-                sarNum = sar.first
-                sarDen = sar.second
-                val uprightW = if (normRot == 90 || normRot == 270) rh else rw
-                val uprightH = if (normRot == 90 || normRot == 270) rw else rh
-                srcDisplayW = if (sarNum > 0 && sarDen > 0 && sarNum != sarDen) {
-                    (uprightW.toDouble() * sarNum / sarDen).toInt().coerceAtLeast(16)
-                } else uprightW
-                srcDisplayH = uprightH
+                val geom = com.ravnex.clip.director.VideoDisplayGeometry.resolve(
+                    codedW = rw,
+                    codedH = rh,
+                    rotationDegrees = rot,
+                    formatSarW = sar.first,
+                    formatSarH = sar.second,
+                    mp4FilePath = sourcePath
+                )
+                normRot = geom.rotationDegrees
+                sarNum = geom.sarNum
+                sarDen = geom.sarDen
+                srcDisplayW = geom.displayW
+                srcDisplayH = geom.displayH
             }
 
             val maxSampleEdge = minOf(640, maxOf(srcDisplayW, srcDisplayH).coerceAtLeast(320))
@@ -2560,14 +2564,16 @@ class SmartCropEngine {
             val rw = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: return null
             val rh = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: return null
             val rot = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
-            val normRot = ((rot % 360) + 360) % 360
             val (sarNum, sarDen) = probeSar(sourcePath)
-            val uw = if (normRot == 90 || normRot == 270) rh else rw
-            val uh = if (normRot == 90 || normRot == 270) rw else rh
-            val dw = if (sarNum > 0 && sarDen > 0 && sarNum != sarDen) {
-                (uw.toDouble() * sarNum / sarDen).toInt().coerceAtLeast(16)
-            } else uw
-            dw to uh
+            val geom = com.ravnex.clip.director.VideoDisplayGeometry.resolve(
+                codedW = rw,
+                codedH = rh,
+                rotationDegrees = rot,
+                formatSarW = sarNum,
+                formatSarH = sarDen,
+                mp4FilePath = sourcePath
+            )
+            geom.displayW to geom.displayH
         } catch (_: Throwable) {
             null
         } finally {
@@ -2582,6 +2588,9 @@ class SmartCropEngine {
             for (i in 0 until ex.trackCount) {
                 val fmt = ex.getTrackFormat(i)
                 if (fmt.getString(MediaFormat.KEY_MIME)?.startsWith("video/") == true) {
+                    val codedW = if (fmt.containsKey(MediaFormat.KEY_WIDTH)) fmt.getInteger(MediaFormat.KEY_WIDTH) else 1280
+                    val codedH = if (fmt.containsKey(MediaFormat.KEY_HEIGHT)) fmt.getInteger(MediaFormat.KEY_HEIGHT) else 720
+                    val rot = if (fmt.containsKey(MediaFormat.KEY_ROTATION)) fmt.getInteger(MediaFormat.KEY_ROTATION) else 0
                     val sw = when {
                         Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && fmt.containsKey(MediaFormat.KEY_PIXEL_ASPECT_RATIO_WIDTH) ->
                             fmt.getInteger(MediaFormat.KEY_PIXEL_ASPECT_RATIO_WIDTH)
@@ -2594,12 +2603,24 @@ class SmartCropEngine {
                         fmt.containsKey("sar-height") -> fmt.getInteger("sar-height")
                         else -> 1
                     }
-                    if (sw > 0 && sh > 0) return sw to sh
+                    val dw = if (fmt.containsKey("display-width")) fmt.getInteger("display-width") else 0
+                    val dh = if (fmt.containsKey("display-height")) fmt.getInteger("display-height") else 0
+                    val geom = com.ravnex.clip.director.VideoDisplayGeometry.resolve(
+                        codedW = codedW,
+                        codedH = codedH,
+                        rotationDegrees = rot,
+                        formatSarW = sw,
+                        formatSarH = sh,
+                        formatDisplayW = dw,
+                        formatDisplayH = dh,
+                        mp4FilePath = sourcePath
+                    )
+                    return geom.sarNum to geom.sarDen
                 }
             }
-            1 to 1
+            com.ravnex.clip.director.VideoDisplayGeometry.readMp4PaspSar(sourcePath) ?: (1 to 1)
         } catch (_: Throwable) {
-            1 to 1
+            com.ravnex.clip.director.VideoDisplayGeometry.readMp4PaspSar(sourcePath) ?: (1 to 1)
         } finally {
             runCatching { ex.release() }
         }

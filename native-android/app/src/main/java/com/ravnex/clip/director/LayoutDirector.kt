@@ -526,17 +526,18 @@ object LayoutDirector {
         // SMART_AUTO Cost-Function Evaluation:
         val candidates = mutableListOf<LayoutOptionEval>()
 
-        // 1. Strict Gaming Corner Webcam check
-        if (CropTrackMath.isStrictGamingCornerWebcam(spanObs, motionRatio, contentType)) {
+        // 1. Strict Gaming Corner Webcam check (takes priority over solo FACE_TRACK so corner webcam never hides gameplay!)
+        val isGamingCorner = CropTrackMath.isStrictGamingCornerWebcam(spanObs, motionRatio, contentType)
+        if (isGamingCorner) {
             if (targetAspect >= 1.25f) {
-                candidates += LayoutOptionEval(CropMode.FIT, null, false, null, 1f, 0.12f, true, "Oyun + HUD geniş oranda tam kare")
+                candidates += LayoutOptionEval(CropMode.FIT, null, false, null, 1f, 0.08f, true, "Oyun + HUD geniş oranda tam kare")
             } else {
-                candidates += LayoutOptionEval(CropMode.GAMING_FACECAM, null, false, null, 1f, 0.16f, true, "Sabit köşe yüz kamerası + oyun akışı -> Oyun + Kamera")
+                candidates += LayoutOptionEval(CropMode.GAMING_FACECAM, null, false, null, 1f, 0.08f, true, "Sabit köşe yüz kamerası + oyun akışı -> Oyun + Kamera")
             }
         }
 
         // 2. Solo close-up / single speaker -> ALWAYS full-bleed FACE_TRACK (ZERO blur, ZERO split!)
-        if (soloRatio >= 0.45f && groupRatio < 0.28f && duoRatio < 0.35f) {
+        if (!isGamingCorner && soloRatio >= 0.45f && groupRatio < 0.28f && duoRatio < 0.35f) {
             candidates += LayoutOptionEval(
                 mode = CropMode.FACE_TRACK, stackedVertical = null, useGroupSingleFrame = false,
                 blurFgBox = null, sharpAreaRatio = 1f, cost = 0.10f, valid = true,

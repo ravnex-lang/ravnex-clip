@@ -2240,4 +2240,105 @@ class RavnexCoreUnitTest {
         assertEquals(1.0f, migrated.cropMetrics?.avgSharpAreaRatio ?: -1f, 0.001f)
         assertEquals(0, migrated.cropMetrics?.crossShotLeakCount)
     }
+
+    // 55. V4.2 LayoutDirector: Verified Gaming Corner Webcam MUST Select GAMING_FACECAM Over Solo FACE_TRACK
+    @Test
+    fun v42LayoutDirectorGamingCornerWebcamBeatsSoloFaceTrack() {
+        val shots = listOf(com.ravnex.clip.director.Shot(0, 0L, 3_500_000L, com.ravnex.clip.model.TransitionType.START))
+        val camFace = DetectedFaceSample(normX = 0.89f, normY = 0.19f, normW = 0.09f, normH = 0.17f, headYawDeg = -4f, lipApertureNorm = 0.04f, trackingId = 1)
+        val obs = (0 until 10).map { i ->
+            com.ravnex.clip.crop.FrameObservation(
+                relMs = i * 333L,
+                faces = listOf(camFace),
+                motionPos = 0.48f to 0.54f,
+                saliencyPos = 0.50f to 0.52f,
+                isSceneCut = i == 0,
+                audioRms = 0.35f,
+                ptsUs = i * 333_333L
+            )
+        }
+        val obsSet = com.ravnex.clip.crop.ClipObservationSet(
+            sourcePath = "gaming_test.mp4",
+            startMs = 0L,
+            endMs = 3500L,
+            srcDisplayW = 1280,
+            srcDisplayH = 720,
+            observations = obs,
+            motionFrameRatio = 0.90f,
+            analysisTimeMs = 10L,
+            shots = shots
+        )
+        val outcome9x16 = com.ravnex.clip.director.LayoutDirector.planTimeline(
+            obsSet = obsSet,
+            shots = shots,
+            requestedMode = CropMode.SMART_AUTO,
+            targetAspect = 9f / 16f,
+            contentType = VideoContentType.GAMING
+        )
+        assertEquals("9:16 gaming + corner webcam must resolve GAMING_FACECAM", CropMode.GAMING_FACECAM, outcome9x16.cropPlan.resolvedMode)
+        assertTrue(outcome9x16.cropPlan.track.all { it.activeMode == CropMode.GAMING_FACECAM })
+
+        val outcome16x9 = com.ravnex.clip.director.LayoutDirector.planTimeline(
+            obsSet = obsSet,
+            shots = shots,
+            requestedMode = CropMode.SMART_AUTO,
+            targetAspect = 16f / 9f,
+            contentType = VideoContentType.GAMING
+        )
+        assertEquals("16:9 gaming + corner webcam must resolve FIT", CropMode.FIT, outcome16x9.cropPlan.resolvedMode)
+    }
+
+    // 56. V4.2 VideoDisplayGeometry: Resolves SAR 4:3 via MediaFormat, tkhd display-width, and ISO BMFF pasp atom + Rotation
+    @Test
+    fun v42VideoDisplayGeometryResolvesSarFromFormatDisplayDimsAndMp4PaspAtom() {
+        // 1) Explicit SAR 4:3 on 960x720 -> 1280x720 (rot=0) and 720x1280 (rot=90)
+        val gExplicit = com.ravnex.clip.director.VideoDisplayGeometry.resolve(
+            codedW = 960, codedH = 720, rotationDegrees = 0, formatSarW = 4, formatSarH = 3
+        )
+        assertEquals(1280, gExplicit.displayW)
+        assertEquals(720, gExplicit.displayH)
+        assertEquals(4, gExplicit.sarNum)
+        assertEquals(3, gExplicit.sarDen)
+
+        val gRot90 = com.ravnex.clip.director.VideoDisplayGeometry.resolve(
+            codedW = 960, codedH = 720, rotationDegrees = 90, formatSarW = 4, formatSarH = 3
+        )
+        assertEquals(720, gRot90.displayW)
+        assertEquals(1280, gRot90.displayH)
+
+        // 2) Stagefright API 30 tkhd display-width=1280, display-height=720 when sar keys are 1:1
+        val gStagefright = com.ravnex.clip.director.VideoDisplayGeometry.resolve(
+            codedW = 960, codedH = 720, rotationDegrees = 0, formatSarW = 1, formatSarH = 1,
+            formatDisplayW = 1280, formatDisplayH = 720
+        )
+        assertEquals(1280, gStagefright.displayW)
+        assertEquals(720, gStagefright.displayH)
+        assertEquals(4, gStagefright.sarNum)
+        assertEquals(3, gStagefright.sarDen)
+
+        // 3) ISO BMFF `pasp` atom fallback when MediaExtractor omits both sar and display-width
+        val tmpMp4 = java.io.File.createTempFile("ravnex_pasp_", ".mp4")
+        try {
+            val payload = ByteArray(128)
+            // Write standard 16-byte `pasp` box at offset 40: [00 00 00 10]['p','a','s','p'][00 00 00 04][00 00 00 03]
+            payload[43] = 16
+            payload[44] = 'p'.code.toByte(); payload[45] = 'a'.code.toByte(); payload[46] = 's'.code.toByte(); payload[47] = 'p'.code.toByte()
+            payload[51] = 4
+            payload[55] = 3
+            tmpMp4.writeBytes(payload)
+
+            val gPasp = com.ravnex.clip.director.VideoDisplayGeometry.resolve(
+                codedW = 960, codedH = 720, rotationDegrees = 0,
+                formatSarW = 1, formatSarH = 1, formatDisplayW = 0, formatDisplayH = 0,
+                mp4FilePath = tmpMp4.absolutePath
+            )
+            assertEquals(1280, gPasp.displayW)
+            assertEquals(720, gPasp.displayH)
+            assertEquals(4, gPasp.sarNum)
+            assertEquals(3, gPasp.sarDen)
+        } finally {
+            tmpMp4.delete()
+        }
+    }
 }
+

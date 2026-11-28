@@ -375,3 +375,149 @@ data class FrameRenderTelemetry(
     val zoom: Float,
     val gpuSafetyFallbackTriggered: Boolean = false
 )
+
+/** Resolved upright display geometry accounting for coded size, non-square SAR (VUI / tkhd / pasp), and rotation. */
+data class DisplayGeometryResult(
+    val displayW: Int,
+    val displayH: Int,
+    val rotationDegrees: Int,
+    val sarNum: Int,
+    val sarDen: Int
+)
+
+/**
+ * Pure-Kotlin authoritative display-geometry resolver across Android API 26–36+.
+ * Resolves SAR in strict priority order:
+ *  1) Explicit MediaFormat SAR (`KEY_PIXEL_ASPECT_RATIO_WIDTH/HEIGHT` or `sar-width/height`)
+ *  2) Stagefright `display-width` / `display-height` (MP4 `tkhd`)
+ *  3) Direct ISO BMFF `pasp` atom scan in the first/last 256 KB of the MP4 file (handles API 30 where MPEG4Extractor omits SAR keys)
+ * Applies SAR on coded pre-rotation pixels first, then applies 90/180/270 rotation.
+ */
+object VideoDisplayGeometry {
+
+    fun resolve(
+        codedW: Int,
+        codedH: Int,
+        rotationDegrees: Int,
+        formatSarW: Int = 1,
+        formatSarH: Int = 1,
+        formatDisplayW: Int = 0,
+        formatDisplayH: Int = 0,
+        mp4FilePath: String? = null
+    ): DisplayGeometryResult {
+        val safeW = codedW.coerceAtLeast(16)
+        val safeH = codedH.coerceAtLeast(16)
+        val normRot = ((rotationDegrees % 360) + 360) % 360
+
+        var sarNum = if (formatSarW > 0 && formatSarH > 0) formatSarW else 1
+        var sarDen = if (formatSarW > 0 && formatSarH > 0) formatSarH else 1
+
+        if (sarNum == sarDen && formatDisplayW > 0 && formatDisplayH > 0) {
+            // Check whether Stagefright display-width/display-height encodes non-square pixels
+            val refW = if ((normRot == 90 || normRot == 270) && formatDisplayW == safeH && formatDisplayH == safeW) safeH else safeW
+            val refH = if ((normRot == 90 || normRot == 270) && formatDisplayW == safeH && formatDisplayH == safeW) safeW else safeH
+            val num = formatDisplayW.toLong() * refH.toLong()
+            val den = formatDisplayH.toLong() * refW.toLong()
+            if (num > 0L && den > 0L && kotlin.math.abs(num - den) * 100L > den) {
+                val g = gcd(num, den)
+                sarNum = (num / g).toInt().coerceAtLeast(1)
+                sarDen = (den / g).toInt().coerceAtLeast(1)
+            }
+        }
+
+        if (sarNum == sarDen && !mp4FilePath.isNullOrBlank()) {
+            val pasp = readMp4PaspSar(mp4FilePath)
+            if (pasp != null && pasp.first > 0 && pasp.second > 0 && pasp.first != pasp.second) {
+                val g = gcd(pasp.first.toLong(), pasp.second.toLong())
+                sarNum = (pasp.first / g).toInt().coerceAtLeast(1)
+                sarDen = (pasp.second / g).toInt().coerceAtLeast(1)
+            }
+        }
+
+        val codedDispW = if (sarNum != sarDen) {
+            ((safeW.toDouble() * sarNum.toDouble() / sarDen.toDouble()) + 0.5).toInt().coerceAtLeast(16)
+        } else safeW
+        val codedDispH = safeH
+
+        val uprightW = if (normRot == 90 || normRot == 270) codedDispH else codedDispW
+        val uprightH = if (normRot == 90 || normRot == 270) codedDispW else codedDispH
+
+        return DisplayGeometryResult(
+            displayW = uprightW,
+            displayH = uprightH,
+            rotationDegrees = normRot,
+            sarNum = sarNum,
+            sarDen = sarDen
+        )
+    }
+
+    /** Scans the ISO BMFF `pasp` atom (16 bytes: size=16, 'pasp', hSpacing:u32, vSpacing:u32) in head/tail 256 KB. */
+    fun readMp4PaspSar(filePath: String): Pair<Int, Int>? {
+        return try {
+            val file = java.io.File(filePath)
+            if (!file.exists() || !file.isFile || file.length() < 24L) return null
+            val fileLen = file.length()
+            val window = minOf(262_144L, fileLen).toInt()
+            java.io.RandomAccessFile(file, "r").use { raf ->
+                val headBuf = ByteArray(window)
+                raf.readFully(headBuf)
+                findPaspInBytes(headBuf)?.let { return it }
+
+                if (fileLen > window) {
+                    val tailStart = (fileLen - window).coerceAtLeast(0L)
+                    raf.seek(tailStart)
+                    val tailBuf = ByteArray(window)
+                    raf.readFully(tailBuf)
+                    findPaspInBytes(tailBuf)?.let { return it }
+                }
+            }
+            null
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    internal fun findPaspInBytes(buf: ByteArray): Pair<Int, Int>? {
+        val limit = buf.size - 16
+        if (limit < 0) return null
+        var i = 0
+        while (i <= limit) {
+            // Exact ISO BMFF `pasp` box signature: size == 0x00000010 (16) followed by ASCII "pasp"
+            if (buf[i] == 0.toByte() &&
+                buf[i + 1] == 0.toByte() &&
+                buf[i + 2] == 0.toByte() &&
+                buf[i + 3] == 16.toByte() &&
+                buf[i + 4] == 'p'.code.toByte() &&
+                buf[i + 5] == 'a'.code.toByte() &&
+                buf[i + 6] == 's'.code.toByte() &&
+                buf[i + 7] == 'p'.code.toByte()
+            ) {
+                val h = readBeInt(buf, i + 8)
+                val v = readBeInt(buf, i + 12)
+                if (h in 1..10_000 && v in 1..10_000) {
+                    return h to v
+                }
+            }
+            i++
+        }
+        return null
+    }
+
+    private fun readBeInt(b: ByteArray, off: Int): Int =
+        ((b[off].toInt() and 0xFF) shl 24) or
+            ((b[off + 1].toInt() and 0xFF) shl 16) or
+            ((b[off + 2].toInt() and 0xFF) shl 8) or
+            (b[off + 3].toInt() and 0xFF)
+
+    private fun gcd(a: Long, b: Long): Long {
+        var x = kotlin.math.abs(a)
+        var y = kotlin.math.abs(b)
+        while (y != 0L) {
+            val t = x % y
+            x = y
+            y = t
+        }
+        return x.coerceAtLeast(1L)
+    }
+}
+
