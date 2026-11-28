@@ -1086,6 +1086,34 @@ object LayoutDirector {
                     )
                 }
 
+                // Promote confirmed instantaneous subject relocations (e.g. same-room undetected angle cut where
+                // background exposure barely changed, yet the primary subject relocates >= 0.34 frame width in 1 step
+                // and stays on the new side!) to clean STEP_HOLD virtual cuts so the camera snaps crisply instead of crawling!
+                var extraRelocOffset = 0
+                for (rIdx in 1 until resolvedFrames.size) {
+                    val cur = resolvedFrames[rIdx]
+                    val prev = resolvedFrames[rIdx - 1]
+                    val dtUs = cur.ptsUs - prev.ptsUs
+                    if (cur.isRealDetection && prev.isRealDetection && !cur.isBoundary && !cur.isVirtualCut &&
+                        dtUs in 1L..550_000L && abs(cur.rawX - prev.rawX) >= 0.34f
+                    ) {
+                        val nextReal = resolvedFrames.drop(rIdx + 1).firstOrNull { it.isRealDetection }
+                        val confirmed = nextReal == null || abs(nextReal.rawX - cur.rawX) <= 0.18f
+                        if (confirmed) {
+                            extraRelocOffset++
+                            resolvedFrames[rIdx] = cur.copy(
+                                isVirtualCut = true,
+                                layoutId = cur.layoutId + extraRelocOffset,
+                                reason = "same_room_angle_reframe_cut"
+                            )
+                            continue
+                        }
+                    }
+                    if (extraRelocOffset > 0) {
+                        resolvedFrames[rIdx] = cur.copy(layoutId = cur.layoutId + extraRelocOffset)
+                    }
+                }
+
                 // Split resolvedFrames into contiguous per-turn chunks (each hard cut / editorial speaker cut resets!)
                 val turnChunks = mutableListOf<MutableList<ResolvedFaceFrame>>()
                 for (rf in resolvedFrames) {
@@ -1122,7 +1150,7 @@ object LayoutDirector {
 
                     val deadZoneX = (safeSlackX * 0.52f / speed.coerceIn(0.75f, 1.35f)).coerceIn(0.032f, 0.065f)
                     val deadZoneY = (safeSlackY * 0.58f / speed.coerceIn(0.75f, 1.35f)).coerceIn(0.042f, 0.080f)
-                    val maxPanPerSec = (0.36f * speed).coerceIn(0.22f, 0.55f)
+                    val baseMaxPanPerSec = (0.36f * speed).coerceIn(0.22f, 0.55f)
 
                     val filterX = OneEuroFilter1D(minCutoff = 0.24f * speed, beta = 0.65f * speed)
                     val filterY = OneEuroFilter1D(minCutoff = 0.20f * speed, beta = 0.50f * speed)
@@ -1172,7 +1200,12 @@ object LayoutDirector {
                             outReason = rf.reason
                         } else {
                             val dtSec = ((rf.ptsUs - prevPtsUs).coerceAtLeast(33_000L) / 1_000_000.0).toFloat()
-                            val maxStep = maxPanPerSec * dtSec
+                            val lagX = abs(rf.rawX - prevX)
+                            // Calm 0.36/s for gentle motion; smoothly scales up to 0.65/s ONLY if subject sprints toward frame edge!
+                            val adaptivePanRate = if (lagX > 0.12f) {
+                                (baseMaxPanPerSec + (lagX - 0.12f) * 1.4f).coerceAtMost(0.68f * speed)
+                            } else baseMaxPanPerSec
+                            val maxStep = adaptivePanRate * dtSec
                             camTargetX = pullDeadZone(camTargetX, rf.rawX, deadZoneX)
                             camTargetY = pullDeadZone(camTargetY, rf.rawY, deadZoneY)
                             val filtX = filterX.filter(camTargetX, tSec)

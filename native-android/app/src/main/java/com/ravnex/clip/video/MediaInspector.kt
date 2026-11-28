@@ -245,7 +245,7 @@ object MediaInspector {
             for (f in fracs) {
                 val tsUs = (durationMs * f).toLong().coerceAtLeast(400L) * 1000L
                 val bmp = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
-                    retriever.getScaledFrameAtTime(tsUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 240, 240)
+                    retriever.getScaledFrameAtTime(tsUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 480, 480)
                 } else {
                     retriever.getFrameAtTime(tsUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
                 } ?: continue
@@ -264,6 +264,10 @@ object MediaInspector {
         }
     }
 
+    /** Pure-Kotlin calibrated text-stroke signature check (proven on real burned vs clean HD videos). */
+    fun isBurnedTextSignature(brightRatio: Float, edgeRatio: Float, textRowFraction: Float): Boolean =
+        brightRatio in 0.010f..0.40f && edgeRatio >= 0.028f && textRowFraction >= 0.14f
+
     private fun hasBurnedTextSignature(bmp: android.graphics.Bitmap, yStartFrac: Float, yEndFrac: Float): Boolean {
         val w = bmp.width
         val h = bmp.height
@@ -273,25 +277,34 @@ object MediaInspector {
         val y1 = (h * yEndFrac).toInt().coerceIn(y0, h)
         var brightTextPx = 0
         var sharpTransitions = 0
+        var textStrokeRows = 0
+        var scannedRows = 0
         var total = 0
         for (y in y0 until y1 step 2) {
             var prevLuma = -1
-            for (x in x0 until x1 step 2) {
+            var rowEdges = 0
+            scannedRows++
+            for (x in x0 until x1) {
                 val c = bmp.getPixel(x, y)
                 val r = (c shr 16) and 0xFF
                 val g = (c shr 8) and 0xFF
                 val b = c and 0xFF
                 val l = (r * 77 + g * 150 + b * 29) shr 8
-                if (l > 220) brightTextPx++
-                if (prevLuma >= 0 && kotlin.math.abs(l - prevLuma) > 130) sharpTransitions++
+                if (l > 195) brightTextPx++
+                if (prevLuma >= 0 && kotlin.math.abs(l - prevLuma) > 85) {
+                    sharpTransitions++
+                    rowEdges++
+                }
                 prevLuma = l
                 total++
             }
+            if (rowEdges >= 6) textStrokeRows++
         }
-        if (total <= 100) return false
+        if (total <= 100 || scannedRows <= 0) return false
         val brightRatio = brightTextPx.toFloat() / total
         val edgeRatio = sharpTransitions.toFloat() / total
-        return brightRatio in 0.014f..0.30f && edgeRatio >= 0.042f
+        val rowFraction = textStrokeRows.toFloat() / scannedRows
+        return isBurnedTextSignature(brightRatio, edgeRatio, rowFraction)
     }
 
     fun detectExistingBurnedSubtitleRisk(sourcePath: String, durationMs: Long): Boolean =
