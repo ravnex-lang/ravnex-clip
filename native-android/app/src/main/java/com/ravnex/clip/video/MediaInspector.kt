@@ -244,20 +244,39 @@ object MediaInspector {
             var topHits = 0
             for (f in fracs) {
                 val tsUs = (durationMs * f).toLong().coerceAtLeast(400L) * 1000L
-                val bmp = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                val rawBmp = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
                     retriever.getScaledFrameAtTime(tsUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 480, 480)
+                        ?: retriever.getFrameAtTime(tsUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
                 } else {
                     retriever.getFrameAtTime(tsUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
                 } ?: continue
+                var swBmp: android.graphics.Bitmap? = null
+                var scaledBmp: android.graphics.Bitmap? = null
                 try {
-                    if (hasBurnedTextSignature(bmp, 0.72f, 0.92f)) bottomHits++
-                    if (hasBurnedTextSignature(bmp, 0.06f, 0.22f)) topHits++
+                    val readable = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                        rawBmp.config == android.graphics.Bitmap.Config.HARDWARE
+                    ) {
+                        rawBmp.copy(android.graphics.Bitmap.Config.ARGB_8888, false).also { swBmp = it }
+                    } else {
+                        rawBmp
+                    }
+                    val target = if (readable.width > 540) {
+                        val nh = ((readable.height * 480f) / readable.width.coerceAtLeast(1)).toInt().coerceAtLeast(32)
+                        android.graphics.Bitmap.createScaledBitmap(readable, 480, nh, true).also { scaledBmp = it }
+                    } else {
+                        readable
+                    }
+                    if (hasBurnedTextSignature(target, 0.72f, 0.92f)) bottomHits++
+                    if (hasBurnedTextSignature(target, 0.06f, 0.22f)) topHits++
                 } finally {
-                    bmp.recycle()
+                    scaledBmp?.recycle()
+                    swBmp?.recycle()
+                    rawBmp.recycle()
                 }
             }
             classifyBurnedTextBands(bottomHits, topHits, minHitFrames = 2)
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            android.util.Log.w("MediaInspector", "detectExistingBurnedTextZone failed: ${t.message}")
             BurnedTextZone.NONE
         } finally {
             runCatching { retriever.release() }
@@ -265,8 +284,15 @@ object MediaInspector {
     }
 
     /** Pure-Kotlin calibrated text-stroke signature check (proven on real burned vs clean HD videos). */
-    fun isBurnedTextSignature(brightRatio: Float, edgeRatio: Float, textRowFraction: Float): Boolean =
-        brightRatio in 0.010f..0.40f && edgeRatio >= 0.028f && textRowFraction >= 0.14f
+    fun isBurnedTextSignature(
+        brightRatio: Float,
+        edgeRatio: Float,
+        textStrokeRows: Int,
+        maxRowEdges: Int
+    ): Boolean = brightRatio in 0.008f..0.42f &&
+        edgeRatio >= 0.018f &&
+        textStrokeRows >= 3 &&
+        maxRowEdges >= 24
 
     private fun hasBurnedTextSignature(bmp: android.graphics.Bitmap, yStartFrac: Float, yEndFrac: Float): Boolean {
         val w = bmp.width
@@ -278,33 +304,32 @@ object MediaInspector {
         var brightTextPx = 0
         var sharpTransitions = 0
         var textStrokeRows = 0
-        var scannedRows = 0
+        var maxRowEdges = 0
         var total = 0
-        for (y in y0 until y1 step 2) {
+        for (y in y0 until y1) {
             var prevLuma = -1
             var rowEdges = 0
-            scannedRows++
             for (x in x0 until x1) {
                 val c = bmp.getPixel(x, y)
                 val r = (c shr 16) and 0xFF
                 val g = (c shr 8) and 0xFF
                 val b = c and 0xFF
                 val l = (r * 77 + g * 150 + b * 29) shr 8
-                if (l > 195) brightTextPx++
-                if (prevLuma >= 0 && kotlin.math.abs(l - prevLuma) > 85) {
+                if (l > 185) brightTextPx++
+                if (prevLuma >= 0 && kotlin.math.abs(l - prevLuma) > 70) {
                     sharpTransitions++
                     rowEdges++
                 }
                 prevLuma = l
                 total++
             }
-            if (rowEdges >= 6) textStrokeRows++
+            if (rowEdges >= 12) textStrokeRows++
+            if (rowEdges > maxRowEdges) maxRowEdges = rowEdges
         }
-        if (total <= 100 || scannedRows <= 0) return false
+        if (total <= 100) return false
         val brightRatio = brightTextPx.toFloat() / total
         val edgeRatio = sharpTransitions.toFloat() / total
-        val rowFraction = textStrokeRows.toFloat() / scannedRows
-        return isBurnedTextSignature(brightRatio, edgeRatio, rowFraction)
+        return isBurnedTextSignature(brightRatio, edgeRatio, textStrokeRows, maxRowEdges)
     }
 
     fun detectExistingBurnedSubtitleRisk(sourcePath: String, durationMs: Long): Boolean =

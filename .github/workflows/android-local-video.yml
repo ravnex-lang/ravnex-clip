@@ -528,7 +528,7 @@ jobs:
           # 4) Real cinema clip with baked lower-third burned English subtitles (proves automatic Y=0.66 anti-collision shift!)
           ffmpeg -hide_banner -loglevel error -y -i /tmp/real_dialogue_bridge.mp4 -t 6 \
             -vf "drawbox=x=160:y=560:w=960:h=86:color=black@0.85:t=fill,drawtext=fontfile=/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf:text='SOURCE BURNED LOWER-THIRD SUBTITLE LINE':fontcolor=white:fontsize=34:x=(w-text_w)/2:y=588" \
-            -c:v libx264 -preset fast -crf 20 -pix_fmt yuv420p -c:a copy /tmp/real_burned_sub_source.mp4
+            -c:v libx264 -preset fast -crf 20 -pix_fmt yuv420p -g 24 -c:a copy /tmp/real_burned_sub_source.mp4
 
           # 5) Wikimedia CC-BY HD real solo podium speaker + real passerby walking directly across frame (0 real cuts)
           ffmpeg -hide_banner -loglevel error -y -user_agent "$UA" -ss 00:01:00 -i "$WIKI_PANEL_URL" -t 12 \

@@ -1151,6 +1151,43 @@ class ClipEngineInstrumentedTest {
         val resultsArr = org.json.JSONArray()
 
         try {
+            // 1. Real burned-text source collision guard proof first (fast check: baked lower-third -> auto-shift Y=0.66!)
+            val burnedSrc = File(e2eDir, "real_burned_sub_source.mp4")
+            if (burnedSrc.exists() && burnedSrc.length() > 50_000L) {
+                val zone = com.ravnex.clip.video.MediaInspector.detectExistingBurnedTextZone(burnedSrc.absolutePath, 6_000L)
+                val baseStyle = SubtitleStyle(enabled = true, position = SubtitlePosition.BOTTOM, customVerticalY = null)
+                    .withPreset(SubtitlePreset.HORMOZI_YELLOW)
+                val (safeStyle, shiftNote) = com.ravnex.clip.subtitle.SubtitleLayoutMath.resolveBurnedTextSafeStyle(baseStyle, zone)
+                assertEquals("Source with baked bottom subtitles must detect BurnedTextZone.BOTTOM",
+                    com.ravnex.clip.video.MediaInspector.BurnedTextZone.BOTTOM, zone)
+                assertEquals("Auto-shifted subtitle must move cleanly to Y=0.66f above lower-third",
+                    0.66f, safeStyle.customVerticalY ?: -1f, 0.01f)
+                val burnedOut = File(outDir, "real_v42_burned_text_safe.mp4")
+                val obsB = cropEngine.extractClipObservations(burnedSrc.absolutePath, 0L, 6_000L, enableFaceDetection = true, sampleFps = 3.0f)
+                val planB = cropEngine.analyzeCropPlan(burnedSrc.absolutePath, 0L, 6_000L, CropMode.SMART_AUTO, targetAspect = 9f / 16f, precomputedObservations = obsB)
+                val cuesTr = listOf(
+                    SubtitleCue(startMs = 400L, endMs = 2_800L, text = "Gömülü yazı çakışmadan korundu"),
+                    SubtitleCue(startMs = 2_900L, endMs = 5_500L, text = "Yeni Türkçe altyazı güvenli bantta")
+                )
+                val bRes = engine.renderClip(
+                    ClipRenderRequest(
+                        sourcePath = burnedSrc.absolutePath, outputFile = burnedOut,
+                        startMs = 0L, endMs = 6_000L,
+                        resolution = ResolutionPreset.FHD_1080P, aspectRatio = VideoAspectRatio.VERTICAL_9_16,
+                        outputWidth = 1080, outputHeight = 1920, targetFps = 30,
+                        cropMode = planB.resolvedMode, cropTrack = planB.track, cropTimeline = planB.timeline,
+                        subtitles = cuesTr, subtitleStyle = safeStyle
+                    )
+                )
+                assertTrue("Burned-text safe render failed: ${bRes.errorMessage}", bRes.success)
+                report.put("burnedTextGuard", org.json.JSONObject()
+                    .put("detectedZone", zone.name)
+                    .put("shiftedY", safeStyle.customVerticalY?.toDouble() ?: -1.0)
+                    .put("noteTr", shiftNote ?: "")
+                    .put("mp4", burnedOut.name))
+            }
+
+            // 2. All 5 Real CC-BY Live-Action Cinema / Dialogue / Passerby / 6-Person Panel / Walking A/B Comparisons
             var testedCount = 0
             for (c in cases) {
                 val srcFile = File(e2eDir, c.fileName)
@@ -1245,42 +1282,6 @@ class ClipEngineInstrumentedTest {
             }
 
             assertTrue("At least 3 real live-action CC-BY MP4s must be tested in real_footage_ab suite (tested=$testedCount)", testedCount >= 3)
-
-            // Real burned-text source collision guard proof (source with baked lower-third captions -> auto-shift to Y=0.66!)
-            val burnedSrc = File(e2eDir, "real_burned_sub_source.mp4")
-            if (burnedSrc.exists() && burnedSrc.length() > 50_000L) {
-                val zone = com.ravnex.clip.video.MediaInspector.detectExistingBurnedTextZone(burnedSrc.absolutePath, 6_000L)
-                val baseStyle = SubtitleStyle(enabled = true, position = SubtitlePosition.BOTTOM, customVerticalY = null)
-                    .withPreset(SubtitlePreset.HORMOZI_YELLOW)
-                val (safeStyle, shiftNote) = com.ravnex.clip.subtitle.SubtitleLayoutMath.resolveBurnedTextSafeStyle(baseStyle, zone)
-                assertEquals("Source with baked bottom subtitles must detect BurnedTextZone.BOTTOM",
-                    com.ravnex.clip.video.MediaInspector.BurnedTextZone.BOTTOM, zone)
-                assertEquals("Auto-shifted subtitle must move cleanly to Y=0.66f above lower-third",
-                    0.66f, safeStyle.customVerticalY ?: -1f, 0.01f)
-                val burnedOut = File(outDir, "real_v42_burned_text_safe.mp4")
-                val obsB = cropEngine.extractClipObservations(burnedSrc.absolutePath, 0L, 6_000L, enableFaceDetection = true, sampleFps = 3.0f)
-                val planB = cropEngine.analyzeCropPlan(burnedSrc.absolutePath, 0L, 6_000L, CropMode.SMART_AUTO, targetAspect = 9f / 16f, precomputedObservations = obsB)
-                val cuesTr = listOf(
-                    SubtitleCue(startMs = 400L, endMs = 2_800L, text = "Gömülü yazı çakışmadan korundu"),
-                    SubtitleCue(startMs = 2_900L, endMs = 5_500L, text = "Yeni Türkçe altyazı güvenli bantta")
-                )
-                val bRes = engine.renderClip(
-                    ClipRenderRequest(
-                        sourcePath = burnedSrc.absolutePath, outputFile = burnedOut,
-                        startMs = 0L, endMs = 6_000L,
-                        resolution = ResolutionPreset.FHD_1080P, aspectRatio = VideoAspectRatio.VERTICAL_9_16,
-                        outputWidth = 1080, outputHeight = 1920, targetFps = 30,
-                        cropMode = planB.resolvedMode, cropTrack = planB.track, cropTimeline = planB.timeline,
-                        subtitles = cuesTr, subtitleStyle = safeStyle
-                    )
-                )
-                assertTrue("Burned-text safe render failed: ${bRes.errorMessage}", bRes.success)
-                report.put("burnedTextGuard", org.json.JSONObject()
-                    .put("detectedZone", zone.name)
-                    .put("shiftedY", safeStyle.customVerticalY?.toDouble() ?: -1.0)
-                    .put("noteTr", shiftNote ?: "")
-                    .put("mp4", burnedOut.name))
-            }
 
             report.put("testedRealClipCount", testedCount)
             report.put("clips", resultsArr)
