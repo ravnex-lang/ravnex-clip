@@ -1156,17 +1156,27 @@ class ClipRenderEngine {
                 void main() {
                     vec4 col;
                     if (uBlurAmount > 0.5) {
-                        vec2 o = vec2(0.012, 0.012);
-                        col = texture2D(sTexture, vTexCoord) * 0.24
-                            + texture2D(sTexture, vTexCoord + vec2( o.x,  0.0)) * 0.12
-                            + texture2D(sTexture, vTexCoord + vec2(-o.x,  0.0)) * 0.12
-                            + texture2D(sTexture, vTexCoord + vec2( 0.0,  o.y)) * 0.12
-                            + texture2D(sTexture, vTexCoord + vec2( 0.0, -o.y)) * 0.12
-                            + texture2D(sTexture, vTexCoord + vec2( o.x,  o.y)) * 0.07
-                            + texture2D(sTexture, vTexCoord + vec2(-o.x,  o.y)) * 0.07
-                            + texture2D(sTexture, vTexCoord + vec2( o.x, -o.y)) * 0.07
-                            + texture2D(sTexture, vTexCoord + vec2(-o.x, -o.y)) * 0.07;
-                        col.rgb *= 0.65;
+                        vec2 uv = clamp(vTexCoord, vec2(0.004), vec2(0.996));
+                        vec2 r1 = vec2(0.0085, 0.0085);
+                        vec2 r2 = vec2(0.0205, 0.0205);
+                        col = texture2D(sTexture, uv) * 0.14
+                            + texture2D(sTexture, clamp(uv + vec2( r1.x,  0.0), vec2(0.004), vec2(0.996))) * 0.075
+                            + texture2D(sTexture, clamp(uv + vec2(-r1.x,  0.0), vec2(0.004), vec2(0.996))) * 0.075
+                            + texture2D(sTexture, clamp(uv + vec2( 0.0,  r1.y), vec2(0.004), vec2(0.996))) * 0.075
+                            + texture2D(sTexture, clamp(uv + vec2( 0.0, -r1.y), vec2(0.004), vec2(0.996))) * 0.075
+                            + texture2D(sTexture, clamp(uv + vec2( r1.x * 0.71,  r1.y * 0.71), vec2(0.004), vec2(0.996))) * 0.06
+                            + texture2D(sTexture, clamp(uv + vec2(-r1.x * 0.71,  r1.y * 0.71), vec2(0.004), vec2(0.996))) * 0.06
+                            + texture2D(sTexture, clamp(uv + vec2( r1.x * 0.71, -r1.y * 0.71), vec2(0.004), vec2(0.996))) * 0.06
+                            + texture2D(sTexture, clamp(uv + vec2(-r1.x * 0.71, -r1.y * 0.71), vec2(0.004), vec2(0.996))) * 0.06
+                            + texture2D(sTexture, clamp(uv + vec2( r2.x * 0.92,  r2.y * 0.38), vec2(0.004), vec2(0.996))) * 0.04
+                            + texture2D(sTexture, clamp(uv + vec2(-r2.x * 0.92, -r2.y * 0.38), vec2(0.004), vec2(0.996))) * 0.04
+                            + texture2D(sTexture, clamp(uv + vec2(-r2.x * 0.38,  r2.y * 0.92), vec2(0.004), vec2(0.996))) * 0.04
+                            + texture2D(sTexture, clamp(uv + vec2( r2.x * 0.38, -r2.y * 0.92), vec2(0.004), vec2(0.996))) * 0.04
+                            + texture2D(sTexture, clamp(uv + vec2( r2.x * 0.92, -r2.y * 0.38), vec2(0.004), vec2(0.996))) * 0.04
+                            + texture2D(sTexture, clamp(uv + vec2(-r2.x * 0.92,  r2.y * 0.38), vec2(0.004), vec2(0.996))) * 0.04
+                            + texture2D(sTexture, clamp(uv + vec2( r2.x * 0.38,  r2.y * 0.92), vec2(0.004), vec2(0.996))) * 0.04
+                            + texture2D(sTexture, clamp(uv + vec2(-r2.x * 0.38, -r2.y * 0.92), vec2(0.004), vec2(0.996))) * 0.04;
+                        col.rgb *= 0.52;
                     } else {
                         col = texture2D(sTexture, vTexCoord);
                         float sharp = uEnhanceParams.x;

@@ -1,25 +1,37 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+SUITE_MODE="${1:-all}"
 EVIDENCE_DIR=/tmp/ravnex-evidence
 mkdir -p "$EVIDENCE_DIR"
+echo "=== RAVNEX Clip V4.1 E2E Suite Mode: $SUITE_MODE ==="
 
 echo "=== 1. Installing RAVNEX Clip V4.1 (v41) Debug & AndroidTest APKs ==="
 adb install -r -g native-android/app/build/outputs/apk/debug/app-debug.apk
-adb install -r -g native-android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+if [ "$SUITE_MODE" != "app_flows" ]; then
+  adb install -r -g native-android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+fi
 
-echo "=== 1b. Staging Realistic V4.1 Fixtures (Multi-Scene 5-Clip, Rotated 90-Deg, Studio, Podcast, Group, Gaming, Portrait, Tutorial, 17s) ==="
-FIXTURES=(
-  ravnex-fixture.mp4
-  ravnex-podcast-2speaker.mp4
-  ravnex-group-3person.mp4
-  ravnex-gaming-hud.mp4
-  ravnex-portrait-9x16.mp4
-  ravnex-tutorial-screen.mp4
-  ravnex-short-17s.mp4
-  ravnex-multiscene-v41.mp4
-  ravnex-rotated90.mp4
-)
+echo "=== 1b. Staging Realistic V4.1 Fixtures ==="
+if [ "$SUITE_MODE" = "app_flows" ]; then
+  FIXTURES=(
+    ravnex-fixture.mp4
+    ravnex-podcast-2speaker.mp4
+    ravnex-short-17s.mp4
+  )
+else
+  FIXTURES=(
+    ravnex-fixture.mp4
+    ravnex-podcast-2speaker.mp4
+    ravnex-group-3person.mp4
+    ravnex-gaming-hud.mp4
+    ravnex-portrait-9x16.mp4
+    ravnex-tutorial-screen.mp4
+    ravnex-short-17s.mp4
+    ravnex-multiscene-v41.mp4
+    ravnex-rotated90.mp4
+  )
+fi
 for name in "${FIXTURES[@]}"; do
   adb push "/tmp/$name" "/data/local/tmp/$name"
 done
@@ -29,6 +41,7 @@ for name in "${FIXTURES[@]}"; do
 done
 adb shell "run-as com.ravnex.clip ls -lh files/e2e/"
 
+if [ "$SUITE_MODE" != "app_flows" ]; then
 echo "=== 2. Running V4.1 Instrumented Tests (Subtitles/26 Presets, All 8 Ratios+Res+FPS, & 5x3=15 Multi-Scene MP4s + V4 Legacy Comparison) ==="
 adb shell am instrument -w -r \
   -e class com.ravnex.clip.ClipEngineInstrumentedTest \
@@ -317,7 +330,7 @@ def make_comparison_sheet(clip_idx, ar_id, tag, title):
 
     sheet = Image.new("RGB", (canvas_w, canvas_h), (15, 23, 42))
     draw = ImageDraw.Draw(sheet)
-    draw.text((pad, 10), f"RAVNEX CLIP V4 vs V4.1  |  Clip {clip_idx} ({ar_id}) — {title}", fill=(248, 250, 252))
+    draw.text((pad, 10), f"RAVNEX CLIP V4 vs V4.1  |  Clip {clip_idx} ({ar_id}) - {title}", fill=(248, 250, 252))
     draw.text(
         (pad, 34),
         f"V4 Legacy: {c['v4LegacyMode']} (blur {c['v4LegacyBlurRatio']*100:.0f}%, seam={c['v4LegacySeamViolations']}, dup={c['v4LegacyDupViolations']})   vs   "
@@ -334,10 +347,10 @@ def make_comparison_sheet(clip_idx, ar_id, tag, title):
         draw.text((x, y + 4), caption, fill=color)
         sheet.paste(img.resize((tile_w, tile_h), Image.Resampling.LANCZOS), (x, y + label_h))
 
-    paste_tile(l_pre, 0, 0, f"V4 LEGACY — PRE-CUT (1.5s) [{c['v4LegacyMode']}]", (252, 165, 165))
-    paste_tile(n_pre, 1, 0, f"V4.1 FIXED — PRE-CUT (1.5s) [{pre_kf['mode']}]", (134, 239, 172))
-    paste_tile(l_post, 0, 1, f"V4 LEGACY — POST-CUT (4.5s) [{c['v4LegacyMode']}]", (252, 165, 165))
-    paste_tile(n_post, 1, 1, f"V4.1 FIXED — POST-CUT (4.5s) [{post_kf['mode']}]", (134, 239, 172))
+    paste_tile(l_pre, 0, 0, f"V4 LEGACY - PRE-CUT (1.5s) [{c['v4LegacyMode']}]", (252, 165, 165))
+    paste_tile(n_pre, 1, 0, f"V4.1 FIXED - PRE-CUT (1.5s) [{pre_kf['mode']}]", (134, 239, 172))
+    paste_tile(l_post, 0, 1, f"V4 LEGACY - POST-CUT (4.5s) [{c['v4LegacyMode']}]", (252, 165, 165))
+    paste_tile(n_post, 1, 1, f"V4.1 FIXED - POST-CUT (4.5s) [{post_kf['mode']}]", (134, 239, 172))
 
     out_png = os.path.join(v41_dir, f"compare_clip{clip_idx}_{tag}.png")
     sheet.save(out_png)
@@ -364,13 +377,19 @@ h2 = int(round(vw * im_1x1.height / float(im_1x1.width)))
 sub_sheet = Image.new("RGB", (vw * 2 + 48, max(h1, h2) + 64), (15, 23, 42))
 sd = ImageDraw.Draw(sub_sheet)
 sd.text((16, 12), "V4.1 Subtitle Legibility & Safe-Zone Comparison (Equal Phone Width: 9:16 1.18x vs 1:1 1.00x)", fill=(248, 250, 252))
-sd.text((16, 36), "9:16 (1080x1920) — aspectLegibilityMultiplier 1.18x", fill=(134, 239, 172))
-sd.text((vw + 32, 36), "1:1 (1080x1080) — aspectLegibilityMultiplier 1.00x", fill=(125, 211, 252))
+sd.text((16, 36), "9:16 (1080x1920) - aspectLegibilityMultiplier 1.18x", fill=(134, 239, 172))
+sd.text((vw + 32, 36), "1:1 (1080x1080) - aspectLegibilityMultiplier 1.00x", fill=(125, 211, 252))
 sub_sheet.paste(im_9x16.resize((vw, h1), Image.Resampling.LANCZOS), (16, 56))
 sub_sheet.paste(im_1x1.resize((vw, h2), Image.Resampling.LANCZOS), (vw + 32, 56))
 sub_sheet.save(os.path.join(v41_dir, "compare_subtitles_9x16_vs_1x1.png"))
 print("V4.1_GROUND_TRUTH_AND_CONTACT_SHEETS_VERIFIED_OK")
 PY
+
+if [ "$SUITE_MODE" = "instrumented" ]; then
+  echo "=== V4.1 INSTRUMENTED MULTI-SCENE, MULTI-FORMAT, ROTATED, CUSTOM, BITRATE & PSNR/SSIM SUITE PASSED! ==="
+  exit 0
+fi
+fi
 
 echo "=== 4. Running V4.1 Full App Multi-Clip + Re-Generation Exclude-Previous E2E (Pass 1 + Pass 2 on Spoken Turkish Studio Fixture) ==="
 adb shell am force-stop com.ravnex.clip || true

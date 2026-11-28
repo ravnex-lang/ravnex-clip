@@ -2172,8 +2172,9 @@ class SmartCropEngine {
 
             val maxSampleEdge = minOf(640, maxOf(uprightW, uprightH).coerceAtLeast(320))
 
+            val safeLastMs = (durMs - 60L).coerceAtLeast(0L)
             for (i in 0 until totalSamples) {
-                val relMs = if (i == totalSamples - 1) durMs else (i * stepMs).coerceAtMost(durMs)
+                val relMs = if (i == totalSamples - 1) safeLastMs else (i * stepMs).coerceAtMost(safeLastMs)
                 val absMs = startMs + relMs
                 val rmsAtFrame = sampleAudioRms(audioRmsEnvelope, audioWindowMs, absMs)
 
