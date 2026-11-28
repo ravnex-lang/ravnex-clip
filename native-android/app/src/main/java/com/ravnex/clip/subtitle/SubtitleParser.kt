@@ -300,8 +300,8 @@ object SubtitleParser {
         if (clipDur == 0L) return emptyList()
         val sliced = globalCues.mapNotNull { cue ->
             if (cue.endMs <= clipStartMs || cue.startMs >= clipEndMs) return@mapNotNull null
-            val relStart = (cue.startMs - clipStartMs).coerceIn(0L, clipDur)
-            val relEnd = (cue.endMs - clipStartMs).coerceIn(relStart + 120L, clipDur)
+            var relStart = (cue.startMs - clipStartMs).coerceIn(0L, clipDur)
+            var relEnd = (cue.endMs - clipStartMs).coerceIn(relStart + 120L, clipDur)
             if (relEnd <= relStart) return@mapNotNull null
             val relWords = cue.words.mapNotNull { w ->
                 if (w.endMs <= clipStartMs || w.startMs >= clipEndMs) null
@@ -311,7 +311,17 @@ object SubtitleParser {
                     endMs = (w.endMs - clipStartMs).coerceIn(0L, clipDur)
                 )
             }
-            cue.copy(startMs = relStart, endMs = relEnd, words = relWords)
+            // If clip boundary sliced mid-cue, synchronize cue text & bounds with surviving words so
+            // pagination never drops words or leaves blank trailing frames!
+            val syncedText = if (cue.words.isNotEmpty() && relWords.isNotEmpty() && relWords.size < cue.words.size) {
+                relStart = minOf(relStart, relWords.first().startMs)
+                relEnd = maxOf(relEnd, relWords.last().endMs).coerceIn(relStart + 120L, clipDur)
+                relWords.joinToString(" ") { it.text }.replace(Regex("\\s+([,.!?;:…])"), "$1").trim()
+            } else {
+                cue.text
+            }
+            if (syncedText.isBlank()) return@mapNotNull null
+            cue.copy(startMs = relStart, endMs = relEnd, text = syncedText, words = relWords)
         }
         return enforceNonOverlapping(sliced)
     }

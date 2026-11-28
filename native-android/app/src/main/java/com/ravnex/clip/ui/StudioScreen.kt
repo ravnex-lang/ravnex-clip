@@ -241,7 +241,7 @@ fun StudioScreen(
                 Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                     Text("RAVNEX", color = RavnexColors.TextPrimary, fontSize = 21.sp, fontWeight = FontWeight.Black, maxLines = 1, softWrap = false)
                     Text("CLIP", color = RavnexColors.Accent, fontSize = 21.sp, fontWeight = FontWeight.Black, maxLines = 1, softWrap = false)
-                    Text("V4", color = RavnexColors.Purple, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, softWrap = false)
+                    Text("V4.1", color = RavnexColors.Purple, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, softWrap = false)
                 }
                 Text(
                     "Çoklu Format · Filigransız · Ücretsiz",
@@ -689,10 +689,10 @@ fun StudioScreen(
                 val (minBr, maxBr) = remember(primaryOutW, primaryOutH, cfg.fps) {
                     OutputDimensionMath.manualBitrateBoundsKbps(primaryOutW, primaryOutH, cfg.fps.fps)
                 }
-                val activeBitrateBps = remember(primaryOutW, primaryOutH, cfg.fps, cfg.qualityProfile, cfg.manualBitrateKbps, state.source) {
+                val activeBitrateBps = remember(primaryOutW, primaryOutH, cfg.fps, cfg.qualityProfile, cfg.manualBitrateKbps, cfg.videoCodec, state.source) {
                     OutputDimensionMath.recommendedBitrateBps(
                         primaryOutW, primaryOutH, cfg.fps.fps, cfg.qualityProfile,
-                        state.source?.bitrateBps ?: 0L, cfg.manualBitrateKbps
+                        state.source?.bitrateBps ?: 0L, cfg.manualBitrateKbps, cfg.videoCodec
                     )
                 }
                 val est30sMb = remember(activeBitrateBps) { OutputDimensionMath.estimateFileSizeMb(activeBitrateBps, 30f) }

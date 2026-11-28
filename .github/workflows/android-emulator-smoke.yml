@@ -2,7 +2,7 @@ name: RAVNEX CLIP Android Emulator Launch Test
 on:
   workflow_dispatch:
   push:
-    branches: [develop, main, feature/ravnex-clip-v2, feature/ravnex-clip-v3, feature/ravnex-clip-v4]
+    branches: [develop, main, feature/ravnex-clip-v2, feature/ravnex-clip-v3, feature/ravnex-clip-v4, feature/ravnex-clip-v4.1]
     paths:
       - 'native-android/**'
       - '.github/workflows/android-emulator-smoke.yml'
@@ -21,6 +21,10 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.13'
+      - name: Free Runner Disk Space for Emulator AVD
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/local/lib/android/sdk/ndk /usr/share/swift || true
+          df -h /
       - name: Enable KVM access
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -34,13 +38,14 @@ jobs:
       - name: Build Debug APK
         working-directory: native-android
         run: gradle :app:assembleDebug --no-daemon
-      - name: Launch RAVNEX Clip V4 in Android emulator and capture screenshot
+      - name: Launch RAVNEX Clip V4.1 in Android emulator and capture screenshot
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 30
           target: google_apis
           arch: x86_64
           ram-size: 3072M
+          disk-size: 4000M
           disable-animations: true
           script: |
             adb install -r native-android/app/build/outputs/apk/debug/app-debug.apk
@@ -56,7 +61,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: RAVNEX-CLIP-V4-Emulator-Screenshot
+          name: RAVNEX-CLIP-V4.1-Emulator-Screenshot
           path: |
             /tmp/ravnex-clip-emulator.png
             /tmp/ravnex-logcat.txt

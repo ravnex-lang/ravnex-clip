@@ -865,6 +865,10 @@ object ClipPipelineController {
         }
         persistCp(false)
 
+        // Read-only source observations scoped strictly to this render loop (shared across 9:16/4:5/1:1 for identical clip range,
+        // ZERO cross-format mutable state leakage, ZERO redundant frame decoding across ratios!)
+        val sharedObservationsByRange = HashMap<String, com.ravnex.clip.crop.ClipObservationSet>()
+
         for (i in updatedClips.indices) {
             val clip = updatedClips[i]
             // Skip clips already rendered during a previous checkpointed run!
@@ -881,9 +885,29 @@ object ClipPipelineController {
                 updatePhase(
                     appCtx,
                     jobSeq,
-                    "Çıktı ${i + 1}/$totalClips (${clip.aspectRatio.shortLabel}): Akıllı kadraj analizi…",
+                    "Çıktı ${i + 1}/$totalClips (${clip.aspectRatio.shortLabel}): Sahne bazlı akıllı kadraj analizi…",
                     baseProgress
                 )
+
+                val needsVisualScan = clip.cropMode != com.ravnex.clip.model.CropMode.FIT &&
+                    clip.cropMode != com.ravnex.clip.model.CropMode.BLUR_BG &&
+                    clip.cropMode != com.ravnex.clip.model.CropMode.MANUAL &&
+                    !cfg.cropSettings.lockManualFraming
+                val rangeKey = "${clip.startMs}_${clip.endMs}_${clip.cropMode != com.ravnex.clip.model.CropMode.OBJECT_TRACK}"
+                val cachedObs = if (needsVisualScan) {
+                    sharedObservationsByRange[rangeKey] ?: cropEngine.extractClipObservations(
+                        sourcePath = src.localFilePath,
+                        startMs = clip.startMs,
+                        endMs = clip.endMs,
+                        enableFaceDetection = clip.cropMode != com.ravnex.clip.model.CropMode.OBJECT_TRACK,
+                        audioRmsEnvelope = sharedAudio?.rmsEnvelope,
+                        audioWindowMs = sharedAudio?.windowMs ?: 250
+                    ) { p ->
+                        val cp = 0.05f + p * 0.18f
+                        updatedClips[i] = updatedClips[i].copy(progress = cp)
+                        updateIfCurrent(jobSeq) { it.copy(clips = updatedClips.toList(), overallProgress = baseProgress + cp * clipSpan) }
+                    }.also { sharedObservationsByRange[rangeKey] = it }
+                } else null
 
                 val plan = cropEngine.analyzeCropPlan(
                     sourcePath = src.localFilePath,
@@ -897,11 +921,18 @@ object ClipPipelineController {
                     audioRmsEnvelope = sharedAudio?.rmsEnvelope,
                     audioWindowMs = sharedAudio?.windowMs ?: 250,
                     targetAspect = clipTargetAspect,
-                    cropSettings = cfg.cropSettings
+                    cropSettings = cfg.cropSettings,
+                    precomputedObservations = cachedObs
                 ) { p ->
-                    val cp = 0.05f + p * 0.20f
+                    val cp = 0.20f + p * 0.05f
                     updatedClips[i] = updatedClips[i].copy(progress = cp)
                     updateIfCurrent(jobSeq) { it.copy(clips = updatedClips.toList(), overallProgress = baseProgress + cp * clipSpan) }
+                }
+
+                plan.metrics.fallbackWarningTr?.let { warn ->
+                    updateIfCurrent(jobSeq) { s ->
+                        s.copy(warnings = (s.warnings + "Klip ${clip.index} (${clip.aspectRatio.shortLabel}): $warn").distinct())
+                    }
                 }
 
                 updatedClips[i] = updatedClips[i].copy(
@@ -915,7 +946,7 @@ object ClipPipelineController {
                 updatePhase(
                     appCtx,
                     jobSeq,
-                    "Çıktı ${i + 1}/$totalClips: ${clip.aspectRatio.shortLabel} (${clip.outputWidth}×${clip.outputHeight} · ${cfg.fps.fps} FPS · ${plan.resolvedMode.labelTr}) kodlanıyor…",
+                    "Çıktı ${i + 1}/$totalClips: ${clip.aspectRatio.shortLabel} (${clip.outputWidth}×${clip.outputHeight} · ${cfg.fps.fps} FPS · ${plan.sceneSummaryTr.take(40)}) kodlanıyor…",
                     baseProgress + clipSpan * 0.25f
                 )
 

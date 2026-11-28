@@ -396,9 +396,10 @@ private fun ClipCardItem(
                                 if (info.avSyncDriftMs <= 180L) RavnexColors.Success else RavnexColors.Warning
                             )
                         }
-                        clip.cropMetrics?.takeIf { it.totalFaceFrames > 0 }?.let { cm ->
+                        clip.cropMetrics?.takeIf { it.totalFaceFrames > 0 || it.sceneCount > 1 }?.let { cm ->
                             val pct = (cm.faceInFrameRatio * 100f).toInt().coerceIn(0, 100)
-                            StatusPill("Kadraj: %$pct", if (pct >= 85) RavnexColors.Success else RavnexColors.Warning)
+                            val sceneTag = if (cm.sceneCount > 1) " · ${cm.sceneCount} sahne" else ""
+                            StatusPill("Kadraj: %$pct$sceneTag", if (pct >= 85) RavnexColors.Success else RavnexColors.Warning)
                         }
                         if (clip.subtitles.isNotEmpty() && clip.subtitleStyle.enabled) {
                             val hasRealWords = clip.subtitles.any { it.hasRealWordTimestamps }
@@ -429,6 +430,10 @@ private fun ClipCardItem(
                         color = RavnexColors.TextSecondary,
                         fontSize = 11.sp
                     )
+                    clip.cropMetrics?.fallbackWarningTr?.let { fw ->
+                        Spacer(Modifier.height(2.dp))
+                        Text("⚠ $fw", color = RavnexColors.Warning, fontSize = 11.sp)
+                    }
                 }
 
                 if (file != null && file.exists()) {

@@ -142,17 +142,28 @@ fun ClipEditorDialog(
     }
 
     val previewCue = remember(cues, subStyle, previewW, previewH) {
-        val raw = cues.firstOrNull() ?: SubtitleCue(
+        val baseRaw = cues.firstOrNull() ?: SubtitleCue(
             startMs = 0L,
             endMs = 3000L,
             text = "Her altyazı satırı piksel genişliğine göre bağımsız ortalanır",
             translatedText = "Every subtitle line is centered by pixel width"
         )
-        SubtitleRenderer(subStyle).prepareCuesForCanvas(listOf(raw), previewW, previewH).firstOrNull() ?: raw
+        val rawWithWords = if (baseRaw.words.isEmpty()) {
+            val tokens = baseRaw.text.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+            val step = ((baseRaw.endMs - baseRaw.startMs).coerceAtLeast(600L) / tokens.size.coerceAtLeast(1)).coerceAtLeast(120L)
+            baseRaw.copy(
+                words = tokens.mapIndexed { idx, w ->
+                    com.ravnex.clip.model.SubtitleWord(w, baseRaw.startMs + idx * step, baseRaw.startMs + (idx + 1) * step)
+                }
+            )
+        } else baseRaw
+        SubtitleRenderer(subStyle).prepareCuesForCanvas(listOf(rawWithWords), previewW, previewH).firstOrNull() ?: rawWithWords
     }
 
     val previewBitmap = remember(previewCue, subStyle, previewW, previewH) {
-        SubtitleRenderer(subStyle).renderToBitmap(previewW, previewH, previewCue, previewCue.startMs + 250L)
+        val sampleMs = previewCue.words.getOrNull(previewCue.words.size / 2)?.let { (it.startMs + it.endMs) / 2L }
+            ?: (previewCue.startMs + 250L)
+        SubtitleRenderer(subStyle).renderToBitmap(previewW, previewH, previewCue, sampleMs)
     }
 
     val textColorChoices = listOf(

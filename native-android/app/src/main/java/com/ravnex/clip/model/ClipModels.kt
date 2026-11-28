@@ -142,14 +142,15 @@ object OutputDimensionMath {
         return bestW to bestH
     }
 
-    /** Area- and FPS-aware bitrate calculation supporting 360p through 4K and every aspect ratio. */
+    /** Area-, FPS-, and codec-aware bitrate calculation supporting 360p through 4K and every aspect ratio. */
     fun recommendedBitrateBps(
         width: Int,
         height: Int,
         fps: Int,
         quality: QualityProfile = QualityProfile.HIGH,
         sourceBitrateBps: Long = 0L,
-        manualBitrateKbps: Int? = null
+        manualBitrateKbps: Int? = null,
+        codec: VideoCodecPreference = VideoCodecPreference.H264_COMPATIBLE
     ): Int {
         if (manualBitrateKbps != null && manualBitrateKbps > 0) {
             val (minKbps, maxKbps) = manualBitrateBoundsKbps(width, height, fps)
@@ -162,10 +163,11 @@ object OutputDimensionMath {
             fps >= 45 -> 16_000_000.0
             else -> 12_000_000.0
         }
-        val baseForDim = (base1080 * Math.pow(areaScale, 0.84)).toLong().coerceIn(1_200_000L, 68_000_000L)
+        val codecFactor = if (codec == VideoCodecPreference.H265_HEVC_OPTIONAL) 0.74 else 1.0
+        val baseForDim = (base1080 * Math.pow(areaScale, 0.84) * codecFactor).toLong().coerceIn(900_000L, 68_000_000L)
         if (quality == QualityProfile.SOURCE_PRESERVE && sourceBitrateBps > 500_000L) {
             val fpsScale = (fps / 30f).coerceIn(0.8f, 2.0f)
-            val target = (sourceBitrateBps * 1.10f * fpsScale).toLong()
+            val target = (sourceBitrateBps * 1.10f * fpsScale * codecFactor).toLong()
             return target.coerceIn((baseForDim * 0.45).toLong().coerceAtLeast(900_000L), (baseForDim * 1.45).toLong()).toInt()
         }
         return (baseForDim * quality.multiplier).toInt().coerceIn(900_000, 72_000_000)
@@ -365,7 +367,23 @@ data class CropKeyframe(
     val secondaryZoom: Float = 1.15f,
     /** Optional detected primary face box extents (normalized) used to enforce uncut face margins! */
     val primaryFaceW: Float = 0f,
-    val primaryFaceH: Float = 0f
+    val primaryFaceH: Float = 0f,
+    /** V4.1 Per-scene concrete render mode (enables scene-by-scene switching without stuck BLUR_BG/SPLIT_SCREEN). */
+    val activeMode: CropMode? = null,
+    /** V4.1 Secondary subject face box extents (protects Speaker B / webcam from panel boundary slicing). */
+    val secondaryFaceW: Float = 0f,
+    val secondaryFaceH: Float = 0f,
+    /** V4.1 Explicit split orientation when activeMode == SPLIT_SCREEN (true = Top/Bottom; false = Left/Right). */
+    val splitStackedVertical: Boolean? = null,
+    /** V4.1 Tight safe foreground source ROI used by Smart BLUR_BG to maximize sharp area without cropping subjects. */
+    val fgLeft: Float = 0f,
+    val fgTop: Float = 0f,
+    val fgWidth: Float = 1f,
+    val fgHeight: Float = 1f,
+    /** V4.1 Scene telemetry (zero PII): scene index, confidence [0..1], and concise decision reason. */
+    val sceneId: Int = 0,
+    val confidence: Float = 1f,
+    val decisionReason: String = ""
 )
 
 data class CropQualityMetrics(
@@ -374,7 +392,14 @@ data class CropQualityMetrics(
     val speakerSwitchCount: Int = 0,
     val excessiveJumpCount: Int = 0,
     val lowConfidenceFallbackFrames: Int = 0,
-    val analysisTimeMs: Long = 0L
+    val analysisTimeMs: Long = 0L,
+    val sceneCount: Int = 1,
+    val modeSwitchCount: Int = 0,
+    val blurFrameRatio: Float = 0f,
+    val splitFrameRatio: Float = 0f,
+    val splitSeamViolationCount: Int = 0,
+    val splitDuplicateViolationCount: Int = 0,
+    val fallbackWarningTr: String? = null
 )
 
 data class NormalizedCropRect(
@@ -792,7 +817,8 @@ data class ExportedVideoInfo(
     val avSyncDriftMs: Long = 0L,
     val renderDurationMs: Long = 0L,
     val aspectRatioLabel: String = "9:16",
-    val audioModeUsed: String = ""
+    val audioModeUsed: String = "",
+    val targetBitrateKbps: Int = 0
 )
 
 data class ClipCandidate(

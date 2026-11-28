@@ -17,6 +17,7 @@ import android.opengl.GLES11Ext
 import android.opengl.GLES20
 import android.opengl.GLUtils
 import android.opengl.Matrix
+import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
 import android.util.Log
@@ -111,7 +112,8 @@ class ClipRenderEngine {
             fps = fps,
             quality = req.qualityProfile,
             sourceBitrateBps = req.sourceBitrateBps,
-            manualBitrateKbps = req.manualBitrateKbps
+            manualBitrateKbps = req.manualBitrateKbps,
+            codec = req.videoCodec
         )
 
         val attempts = mutableListOf<EncoderAttempt>()
@@ -144,7 +146,7 @@ class ClipRenderEngine {
             val res = renderWithAttempt(req, outW, outH, fps, bitrate, attempt, onProgress)
             if (res.success) {
                 val elapsed = (System.currentTimeMillis() - startedMs).coerceAtLeast(1L)
-                return res.copy(info = res.info?.copy(renderDurationMs = elapsed))
+                return res.copy(info = res.info?.copy(renderDurationMs = elapsed, targetBitrateKbps = bitrate / 1000))
             }
             errors += "${attempt.codecName ?: attempt.mimeType}(profile=${attempt.profile ?: "auto"}): ${res.errorMessage}"
             Log.w(TAG, "Attempt failed -> ${errors.last()}")
@@ -209,8 +211,22 @@ class ClipRenderEngine {
             val codedH = vFormat.getInteger(MediaFormat.KEY_HEIGHT)
             val rotation = if (vFormat.containsKey(MediaFormat.KEY_ROTATION)) vFormat.getInteger(MediaFormat.KEY_ROTATION) else 0
             val normRot = ((rotation % 360) + 360) % 360
-            val srcDisplayW = if (normRot == 90 || normRot == 270) codedH else codedW
-            val srcDisplayH = if (normRot == 90 || normRot == 270) codedW else codedH
+            val sarW = when {
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && vFormat.containsKey(MediaFormat.KEY_PIXEL_ASPECT_RATIO_WIDTH) ->
+                    vFormat.getInteger(MediaFormat.KEY_PIXEL_ASPECT_RATIO_WIDTH)
+                vFormat.containsKey("sar-width") -> vFormat.getInteger("sar-width")
+                else -> 1
+            }.coerceAtLeast(1)
+            val sarH = when {
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && vFormat.containsKey(MediaFormat.KEY_PIXEL_ASPECT_RATIO_HEIGHT) ->
+                    vFormat.getInteger(MediaFormat.KEY_PIXEL_ASPECT_RATIO_HEIGHT)
+                vFormat.containsKey("sar-height") -> vFormat.getInteger("sar-height")
+                else -> 1
+            }.coerceAtLeast(1)
+            val uprightW = if (normRot == 90 || normRot == 270) codedH else codedW
+            val uprightH = if (normRot == 90 || normRot == 270) codedW else codedH
+            val srcDisplayW = if (sarW != sarH) (uprightW.toDouble() * sarW / sarH).toInt().coerceAtLeast(16) else uprightW
+            val srcDisplayH = uprightH
 
             // Prepare audio track respecting user's AudioProcessMode (Original / Normalize+Limiter / Clarity+Denoise)
             var audioSourcePath: String? = null
@@ -274,6 +290,18 @@ class ClipRenderEngine {
             }
 
             // Configure H.264 / optional HW H.265 encoder with Surface input + BT.709 SDR color metadata
+            encoder = if (attempt.codecName != null) {
+                MediaCodec.createByCodecName(attempt.codecName)
+            } else {
+                MediaCodec.createEncoderByType(attempt.mimeType)
+            }
+            val actualEncoderName = runCatching { encoder.name }.getOrElse { attempt.codecName ?: attempt.mimeType }
+            val supportsVbr = runCatching {
+                encoder.codecInfo.getCapabilitiesForType(attempt.mimeType)
+                    ?.encoderCapabilities
+                    ?.isBitrateModeSupported(MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR) == true
+            }.getOrDefault(false)
+
             val isHevc = attempt.mimeType.equals(MediaFormat.MIMETYPE_VIDEO_HEVC, ignoreCase = true)
             val encFormat = MediaFormat.createVideoFormat(attempt.mimeType, outW, outH).apply {
                 setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
@@ -283,8 +311,12 @@ class ClipRenderEngine {
                 setInteger(MediaFormat.KEY_COLOR_STANDARD, MediaFormat.COLOR_STANDARD_BT709)
                 setInteger(MediaFormat.KEY_COLOR_TRANSFER, MediaFormat.COLOR_TRANSFER_SDR_VIDEO)
                 setInteger(MediaFormat.KEY_COLOR_RANGE, MediaFormat.COLOR_RANGE_LIMITED)
-                if (attempt.profile != null) {
+                // Offline non-realtime priority (1) prevents mobile HW encoders from dropping quality for low-latency streaming
+                setInteger(MediaFormat.KEY_PRIORITY, 1)
+                if (supportsVbr) {
                     setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR)
+                }
+                if (attempt.profile != null) {
                     setInteger(MediaFormat.KEY_PROFILE, attempt.profile)
                     val maxEdge = maxOf(outW, outH)
                     if (!isHevc) {
@@ -298,12 +330,6 @@ class ClipRenderEngine {
                 }
             }
 
-            encoder = if (attempt.codecName != null) {
-                MediaCodec.createByCodecName(attempt.codecName)
-            } else {
-                MediaCodec.createEncoderByType(attempt.mimeType)
-            }
-            val actualEncoderName = runCatching { encoder.name }.getOrElse { attempt.codecName ?: attempt.mimeType }
             encoder.configure(encFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
             val encoderInputSurface = encoder.createInputSurface()
             encoder.start()
@@ -742,7 +768,9 @@ class ClipRenderEngine {
             val contrast = if (enhancement.enabled) enhancement.contrast else 1f
             val sat = if (enhancement.enabled) enhancement.saturation else 1f
 
-            when (cropMode) {
+            val effectiveMode = kf.activeMode ?: cropMode
+
+            when (effectiveMode) {
                 CropMode.FIT -> {
                     val fgBounds = fitBounds(srcDisplayW, srcDisplayH, outW, outH)
                     drawVideoQuad(
@@ -764,66 +792,93 @@ class ClipRenderEngine {
                         quadBounds = floatArrayOf(-1f, -1f, 1f, 1f),
                         blur = 1.0f, sharp = 0f, contrast = 0.88f, sat = 0.95f
                     )
-                    // Pass 2: Crisp uncropped foreground centered on top preserving true source ratio
-                    val fgBounds = fitBounds(srcDisplayW, srcDisplayH, outW, outH)
+                    // Pass 2: Smart tight sharp foreground preserving EXACT pixel aspect ratio (minimizes dead blur!)
+                    val fgW = kf.fgWidth.coerceIn(0.30f, 1.0f)
+                    val fgH = kf.fgHeight.coerceIn(0.30f, 1.0f)
+                    val fgL = kf.fgLeft.coerceIn(0f, (1f - fgW).coerceAtLeast(0f))
+                    val fgT = kf.fgTop.coerceIn(0f, (1f - fgH).coerceAtLeast(0f))
+                    val fgPixelAspect = (srcDisplayW * fgW) / (srcDisplayH * fgH).coerceAtLeast(1f)
+                    val fgBounds = fitBoundsForAspect(fgPixelAspect, outAspect)
                     drawVideoQuad(
-                        left = 0f, bottom = 0f, width = 1f, height = 1f,
+                        left = fgL,
+                        bottom = 1f - fgT - fgH,
+                        width = fgW,
+                        height = fgH,
                         quadBounds = fgBounds,
                         blur = 0f, sharp = sharp, contrast = contrast, sat = sat
                     )
                 }
                 CropMode.SPLIT_SCREEN -> {
-                    if (outAspect < 1.0f) {
-                        // Portrait (9:16, 4:5, 3:4): Top = Speaker A, Bottom = Speaker B, crisp horizontal seam
-                        val halfAspect = outW.toFloat() / (outH * 0.498f)
-                        val topCrop = CropTrackMath.toNormalizedCropRect(
-                            srcDisplayW, srcDisplayH,
-                            focusX = kf.centerX, focusY = kf.centerY,
-                            zoom = kf.zoom.coerceIn(1.0f, 1.45f),
-                            targetAspect = halfAspect, faceSafeMargin = faceSafeMargin
+                    val stacked = kf.splitStackedVertical ?: (outAspect < 0.92f)
+                    val halfAspect = if (stacked) outW.toFloat() / (outH * 0.496f) else (outW * 0.496f) / outH.toFloat()
+                    val panelA = CropTrackMath.toNormalizedCropRect(
+                        srcDisplayW = srcDisplayW,
+                        srcDisplayH = srcDisplayH,
+                        focusX = kf.centerX,
+                        focusY = kf.centerY,
+                        zoom = kf.zoom.coerceIn(1.0f, 2.25f),
+                        targetAspect = halfAspect,
+                        faceW = kf.primaryFaceW,
+                        faceH = kf.primaryFaceH,
+                        faceSafeMargin = faceSafeMargin
+                    )
+                    val panelB = CropTrackMath.toNormalizedCropRect(
+                        srcDisplayW = srcDisplayW,
+                        srcDisplayH = srcDisplayH,
+                        focusX = kf.secondaryX,
+                        focusY = kf.secondaryY,
+                        zoom = kf.secondaryZoom.coerceIn(1.0f, 2.25f),
+                        targetAspect = halfAspect,
+                        faceW = kf.secondaryFaceW,
+                        faceH = kf.secondaryFaceH,
+                        faceSafeMargin = faceSafeMargin
+                    )
+                    // Final GPU runtime guard: NEVER render two nearly identical duplicate panels!
+                    if (CropTrackMath.rectIoU(panelA, panelB) > 0.45f) {
+                        val singleRect = CropTrackMath.toNormalizedCropRect(
+                            srcDisplayW = srcDisplayW,
+                            srcDisplayH = srcDisplayH,
+                            focusX = kf.centerX,
+                            focusY = kf.centerY,
+                            zoom = 1.0f,
+                            targetAspect = outAspect,
+                            faceW = kf.primaryFaceW,
+                            faceH = kf.primaryFaceH,
+                            faceSafeMargin = faceSafeMargin
                         )
                         drawVideoQuad(
-                            left = topCrop.left, bottom = 1f - topCrop.top - topCrop.height,
-                            width = topCrop.width, height = topCrop.height,
+                            left = singleRect.left,
+                            bottom = 1f - singleRect.top - singleRect.height,
+                            width = singleRect.width,
+                            height = singleRect.height,
+                            quadBounds = floatArrayOf(-1f, -1f, 1f, 1f),
+                            blur = 0f, sharp = sharp, contrast = contrast, sat = sat
+                        )
+                    } else if (stacked) {
+                        // Top = Speaker A, Bottom = Speaker B, crisp horizontal seam
+                        drawVideoQuad(
+                            left = panelA.left, bottom = 1f - panelA.top - panelA.height,
+                            width = panelA.width, height = panelA.height,
                             quadBounds = floatArrayOf(-1f, 0.004f, 1f, 1f),
                             blur = 0f, sharp = sharp, contrast = contrast, sat = sat
                         )
-                        val botCrop = CropTrackMath.toNormalizedCropRect(
-                            srcDisplayW, srcDisplayH,
-                            focusX = kf.secondaryX, focusY = kf.secondaryY,
-                            zoom = kf.secondaryZoom.coerceIn(1.0f, 1.45f),
-                            targetAspect = halfAspect, faceSafeMargin = faceSafeMargin
-                        )
                         drawVideoQuad(
-                            left = botCrop.left, bottom = 1f - botCrop.top - botCrop.height,
-                            width = botCrop.width, height = botCrop.height,
+                            left = panelB.left, bottom = 1f - panelB.top - panelB.height,
+                            width = panelB.width, height = panelB.height,
                             quadBounds = floatArrayOf(-1f, -1f, 1f, -0.004f),
                             blur = 0f, sharp = sharp, contrast = contrast, sat = sat
                         )
                     } else {
-                        // Square / Landscape / Ultrawide (1:1, 4:3, 16:9, 21:9): Side-by-side Left A | Right B
-                        val halfAspect = (outW * 0.498f) / outH.toFloat()
-                        val leftCrop = CropTrackMath.toNormalizedCropRect(
-                            srcDisplayW, srcDisplayH,
-                            focusX = kf.centerX, focusY = kf.centerY,
-                            zoom = kf.zoom.coerceIn(1.0f, 1.40f),
-                            targetAspect = halfAspect, faceSafeMargin = faceSafeMargin
-                        )
+                        // Side-by-side Left A | Right B, crisp vertical seam
                         drawVideoQuad(
-                            left = leftCrop.left, bottom = 1f - leftCrop.top - leftCrop.height,
-                            width = leftCrop.width, height = leftCrop.height,
+                            left = panelA.left, bottom = 1f - panelA.top - panelA.height,
+                            width = panelA.width, height = panelA.height,
                             quadBounds = floatArrayOf(-1f, -1f, -0.004f, 1f),
                             blur = 0f, sharp = sharp, contrast = contrast, sat = sat
                         )
-                        val rightCrop = CropTrackMath.toNormalizedCropRect(
-                            srcDisplayW, srcDisplayH,
-                            focusX = kf.secondaryX, focusY = kf.secondaryY,
-                            zoom = kf.secondaryZoom.coerceIn(1.0f, 1.40f),
-                            targetAspect = halfAspect, faceSafeMargin = faceSafeMargin
-                        )
                         drawVideoQuad(
-                            left = rightCrop.left, bottom = 1f - rightCrop.top - rightCrop.height,
-                            width = rightCrop.width, height = rightCrop.height,
+                            left = panelB.left, bottom = 1f - panelB.top - panelB.height,
+                            width = panelB.width, height = panelB.height,
                             quadBounds = floatArrayOf(0.004f, -1f, 1f, 1f),
                             blur = 0f, sharp = sharp, contrast = contrast, sat = sat
                         )
@@ -837,7 +892,10 @@ class ClipRenderEngine {
                             srcDisplayW, srcDisplayH,
                             focusX = kf.secondaryX, focusY = kf.secondaryY,
                             zoom = kf.secondaryZoom.coerceIn(1.1f, 2.2f),
-                            targetAspect = camAspect
+                            targetAspect = camAspect,
+                            faceW = kf.secondaryFaceW,
+                            faceH = kf.secondaryFaceH,
+                            faceSafeMargin = faceSafeMargin
                         )
                         drawVideoQuad(
                             left = camCrop.left, bottom = 1f - camCrop.top - camCrop.height,
@@ -877,7 +935,10 @@ class ClipRenderEngine {
                             srcDisplayW, srcDisplayH,
                             focusX = kf.secondaryX, focusY = kf.secondaryY,
                             zoom = kf.secondaryZoom.coerceIn(1.1f, 2.0f),
-                            targetAspect = camAspect
+                            targetAspect = camAspect,
+                            faceW = kf.secondaryFaceW,
+                            faceH = kf.secondaryFaceH,
+                            faceSafeMargin = faceSafeMargin
                         )
                         drawVideoQuad(
                             left = camCrop.left, bottom = 1f - camCrop.top - camCrop.height,
@@ -888,7 +949,7 @@ class ClipRenderEngine {
                     }
                 }
                 else -> {
-                    // Single-pane dynamic crop matching exact target outAspect + uncut V4 face margins!
+                    // Single-pane dynamic crop matching exact target outAspect + uncut V4.1 face margins!
                     val cropRect = CropTrackMath.toNormalizedCropRect(
                         srcDisplayW = srcDisplayW,
                         srcDisplayH = srcDisplayH,
@@ -982,17 +1043,20 @@ class ClipRenderEngine {
             GLES20.glDisable(GLES20.GL_BLEND)
         }
 
-        private fun fitBounds(srcW: Int, srcH: Int, dstW: Int, dstH: Int): FloatArray {
-            val srcAspect = srcW.toFloat() / srcH.toFloat().coerceAtLeast(1f)
-            val dstAspect = dstW.toFloat() / dstH.toFloat().coerceAtLeast(1f)
-            return if (srcAspect > dstAspect) {
-                val scaleY = dstAspect / srcAspect
+        private fun fitBounds(srcW: Int, srcH: Int, dstW: Int, dstH: Int): FloatArray =
+            fitBoundsForAspect(
+                srcW.toFloat() / srcH.toFloat().coerceAtLeast(1f),
+                dstW.toFloat() / dstH.toFloat().coerceAtLeast(1f)
+            )
+
+        private fun fitBoundsForAspect(srcAspect: Float, dstAspect: Float): FloatArray =
+            if (srcAspect > dstAspect) {
+                val scaleY = (dstAspect / srcAspect).coerceIn(0.1f, 1.0f)
                 floatArrayOf(-1f, -scaleY, 1f, scaleY)
             } else {
-                val scaleX = srcAspect / dstAspect
+                val scaleX = (srcAspect / dstAspect).coerceIn(0.1f, 1.0f)
                 floatArrayOf(-scaleX, -1f, scaleX, 1f)
             }
-        }
 
         private fun buildEffectiveTexMatrix(stMatrix: FloatArray, rotationDegrees: Int): FloatArray {
             if (rotationDegrees == 0) return stMatrix

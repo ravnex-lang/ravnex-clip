@@ -245,7 +245,8 @@ object JobHistoryStore {
                 .put("avDrift", inf.avSyncDriftMs)
                 .put("renderMs", inf.renderDurationMs)
                 .put("aspectLabel", inf.aspectRatioLabel)
-                .put("audioMode", inf.audioModeUsed))
+                .put("audioMode", inf.audioModeUsed)
+                .put("targetBr", inf.targetBitrateKbps))
         }
         c.cropMetrics?.let { cm ->
             put("cropMetrics", JSONObject()
@@ -254,7 +255,14 @@ object JobHistoryStore {
                 .put("switches", cm.speakerSwitchCount)
                 .put("jumps", cm.excessiveJumpCount)
                 .put("lowConf", cm.lowConfidenceFallbackFrames)
-                .put("analysisMs", cm.analysisTimeMs))
+                .put("analysisMs", cm.analysisTimeMs)
+                .put("scenes", cm.sceneCount)
+                .put("modeSwitches", cm.modeSwitchCount)
+                .put("blurRatio", cm.blurFrameRatio.toDouble())
+                .put("splitRatio", cm.splitFrameRatio.toDouble())
+                .put("seamViol", cm.splitSeamViolationCount)
+                .put("dupViol", cm.splitDuplicateViolationCount)
+                .put("fallbackWarn", cm.fallbackWarningTr ?: ""))
         }
         c.seo?.let { seo ->
             put("seo", JSONObject()
@@ -321,7 +329,8 @@ object JobHistoryStore {
                 avSyncDriftMs = it.optLong("avDrift", 0L),
                 renderDurationMs = it.optLong("renderMs", 0L),
                 aspectRatioLabel = it.optString("aspectLabel", "9:16"),
-                audioModeUsed = it.optString("audioMode", "")
+                audioModeUsed = it.optString("audioMode", ""),
+                targetBitrateKbps = it.optInt("targetBr", 0)
             )
         }
 
@@ -333,7 +342,14 @@ object JobHistoryStore {
                 speakerSwitchCount = it.optInt("switches", 0),
                 excessiveJumpCount = it.optInt("jumps", 0),
                 lowConfidenceFallbackFrames = it.optInt("lowConf", 0),
-                analysisTimeMs = it.optLong("analysisMs", 0L)
+                analysisTimeMs = it.optLong("analysisMs", 0L),
+                sceneCount = it.optInt("scenes", 1),
+                modeSwitchCount = it.optInt("modeSwitches", 0),
+                blurFrameRatio = it.optDouble("blurRatio", 0.0).toFloat(),
+                splitFrameRatio = it.optDouble("splitRatio", 0.0).toFloat(),
+                splitSeamViolationCount = it.optInt("seamViol", 0),
+                splitDuplicateViolationCount = it.optInt("dupViol", 0),
+                fallbackWarningTr = it.optString("fallbackWarn", "").ifBlank { null }
             )
         }
 

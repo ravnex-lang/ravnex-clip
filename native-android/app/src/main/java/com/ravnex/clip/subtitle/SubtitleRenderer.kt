@@ -102,10 +102,78 @@ object SubtitleLayoutMath {
 
     /**
      * Short-edge normalization so 1080×1920 (9:16), 1920×1080 (16:9), 1080×1080 (1:1), 2520×1080 (21:9)
-     * all maintain consistent crisp legible text scale (never blows up 2.3× on 21:9!).
+     * share a clean 1080px reference scale (never blows up 2.3× on 21:9!).
      */
     fun shortEdgeScale(canvasWidth: Float, canvasHeight: Float): Float =
         (minOf(canvasWidth, canvasHeight) / 1080f).coerceIn(0.25f, 3.0f)
+
+    /**
+     * V4.1 Aspect-aware perceptual legibility multiplier:
+     * On tall 9:16 (1080×1920), 58px is only 3.0% of canvas height vs 5.4% on 1:1 (1080×1080),
+     * making 9:16 captions look visibly tiny on phones. Boosting tall portrait canvases cleanly by
+     * 1.18× (9:16) and 1.06× (4:5 / 3:4) restores pro Shorts/Reels legibility while leaving 1:1 and
+     * landscape 100% unchanged, and keeping FIXED font size strictly constant across every cue!
+     */
+    fun aspectLegibilityMultiplier(canvasWidth: Float, canvasHeight: Float): Float {
+        val aspect = if (canvasHeight > 0f) canvasWidth / canvasHeight else (9f / 16f)
+        return when {
+            aspect < 0.65f -> 1.18f // Tall vertical (9:16)
+            aspect < 0.85f -> 1.06f // Medium vertical (3:4, 4:5)
+            else -> 1.00f           // Square (1:1) and landscape (4:3, 16:9, 21:9) unchanged
+        }
+    }
+
+    /** Single unified base pixel font size shared identically by WYSIWYG Preview, pagination, and GPU MP4 burn-in. */
+    fun effectiveBaseFontPx(textSizePx: Float, canvasWidth: Float, canvasHeight: Float): Float =
+        textSizePx * shortEdgeScale(canvasWidth, canvasHeight) * aspectLegibilityMultiplier(canvasWidth, canvasHeight)
+
+    data class SubtitleCoverageStats(
+        val cueCount: Int,
+        val coveredMs: Long,
+        val clipDurationMs: Long,
+        val coverageRatio: Float,
+        val gapCount: Int,
+        val maxGapMs: Long
+    )
+
+    /** Honest diagnostic measuring subtitle timeline coverage vs silence gaps (never fabricates captions). */
+    fun analyzeSubtitleCoverage(cues: List<SubtitleCue>, clipDurationMs: Long): SubtitleCoverageStats {
+        val dur = clipDurationMs.coerceAtLeast(1L)
+        if (cues.isEmpty()) return SubtitleCoverageStats(0, 0L, dur, 0f, 1, dur)
+        val sorted = cues.sortedBy { it.startMs }
+        var covered = 0L
+        var gaps = 0
+        var maxGap = 0L
+        if (sorted.first().startMs > 300L) {
+            gaps++
+            maxGap = maxOf(maxGap, sorted.first().startMs)
+        }
+        for (i in sorted.indices) {
+            val s = sorted[i].startMs.coerceIn(0L, dur)
+            val e = sorted[i].endMs.coerceIn(s, dur)
+            covered += (e - s)
+            if (i + 1 < sorted.size) {
+                val gap = (sorted[i + 1].startMs - e).coerceAtLeast(0L)
+                if (gap > 250L) {
+                    gaps++
+                    if (gap > maxGap) maxGap = gap
+                }
+            }
+        }
+        val tailGap = (dur - sorted.last().endMs).coerceAtLeast(0L)
+        if (tailGap > 300L) {
+            gaps++
+            if (tailGap > maxGap) maxGap = tailGap
+        }
+        return SubtitleCoverageStats(
+            cueCount = sorted.size,
+            coveredMs = covered.coerceAtMost(dur),
+            clipDurationMs = dur,
+            coverageRatio = (covered.toFloat() / dur.toFloat()).coerceIn(0f, 1f),
+            gapCount = gaps,
+            maxGapMs = maxGap
+        )
+    }
 
     /**
      * Computes the exact rendered font size for a cue under FIXED vs DYNAMIC mode.
@@ -258,7 +326,16 @@ object SubtitleLayoutMath {
             pages.forEachIndexed { pIdx, pageWords ->
                 val pText = pageWords.joinToString(" ") { it.text }.trim()
                 val pStart = if (pIdx == 0) cue.startMs else pageWords.first().startMs
-                val pEnd = if (pIdx == pages.lastIndex) cue.endMs else pageWords.last().endMs.coerceAtLeast(pStart + 220L)
+                var pEnd = if (pIdx == pages.lastIndex) cue.endMs else pageWords.last().endMs.coerceAtLeast(pStart + 220L)
+                // If the next page belongs to the SAME spoken sentence with only a tiny breath gap (<= 240ms),
+                // bridge pEnd smoothly to avoid blank flicker frames without modifying real SubtitleWord timestamps!
+                if (pIdx < pages.lastIndex) {
+                    val nextPageStart = pages[pIdx + 1].first().startMs
+                    val gap = nextPageStart - pEnd
+                    if (gap in 1L..240L) {
+                        pEnd = (nextPageStart - 15L).coerceAtLeast(pEnd)
+                    }
+                }
                 val pTranslated = if (trWords.isNotEmpty()) {
                     val share = ((pageWords.size.toFloat() / timedWords.size.coerceAtLeast(1)) * trWords.size).toInt().coerceAtLeast(1)
                     val endTr = if (pIdx == pages.lastIndex) trWords.size else (trCursor + share).coerceAtMost(trWords.size)
@@ -496,8 +573,7 @@ class SubtitleRenderer(var style: SubtitleStyle = SubtitleStyle()) {
         val h = canvasHeight.toFloat()
         val safe = FormatSafeArea.forCanvas(w, h)
         val safeWidth = w * safe.horizontalSafeFraction
-        val scaleFactor = SubtitleLayoutMath.shortEdgeScale(w, h)
-        val baseSize = style.textSizePx * scaleFactor
+        val baseSize = SubtitleLayoutMath.effectiveBaseFontPx(style.textSizePx, w, h)
 
         fillPaint.typeface = Typeface.create(style.fontFamily.androidFamily, style.fontFamily.styleFlags)
         fillPaint.textSize = baseSize
@@ -515,7 +591,7 @@ class SubtitleRenderer(var style: SubtitleStyle = SubtitleStyle()) {
         val h = canvasHeight.toFloat()
         val safe = FormatSafeArea.forCanvas(w, h)
         val safeWidth = w * safe.horizontalSafeFraction
-        val baseSize = style.textSizePx * SubtitleLayoutMath.shortEdgeScale(w, h)
+        val baseSize = SubtitleLayoutMath.effectiveBaseFontPx(style.textSizePx, w, h)
         val tf = Typeface.create(style.fontFamily.androidFamily, style.fontFamily.styleFlags)
         fillPaint.typeface = tf
         val (primary, _) = resolveTexts(cue)
@@ -619,7 +695,7 @@ class SubtitleRenderer(var style: SubtitleStyle = SubtitleStyle()) {
         secondaryFillPaint.typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
         secondaryStrokePaint.typeface = secondaryFillPaint.typeface
 
-        val baseSize = style.textSizePx * scaleFactor
+        val baseSize = SubtitleLayoutMath.effectiveBaseFontPx(style.textSizePx, w, h)
         val primarySize = if (primaryText.isNotBlank()) {
             SubtitleLayoutMath.resolveCueFontSizePx(
                 text = primaryText,
@@ -724,7 +800,7 @@ class SubtitleRenderer(var style: SubtitleStyle = SubtitleStyle()) {
                     val isActive = globalWordCounter == activeWordIndex
                     val ww = fillPaint.measureText(word)
                     if (isActive && style.highlightBoxActiveWord) {
-                        val wordPadX = primarySize * 0.16f
+                        val wordPadX = primarySize * 0.14f
                         val wordRect = RectF(
                             (cursorX - wordPadX).coerceAtLeast(w * 0.02f),
                             line.topY + padY * 0.55f,
@@ -734,11 +810,14 @@ class SubtitleRenderer(var style: SubtitleStyle = SubtitleStyle()) {
                         canvas.drawRoundRect(wordRect, cornerRadius * 0.85f, cornerRadius * 0.85f, activeWordBoxPaint)
                     }
                     if (isActive && karaokePop) {
-                        // Subtle, consistent 1.05x active-word emphasis (never wild jumps!)
+                        // Subtle active-word emphasis strictly bounded by available space so long words NEVER collide!
+                        val maxSafeScale = if (line.words.size > 1 && ww > 1f) {
+                            (1f + (spaceW * 0.72f) / ww).coerceIn(1.01f, 1.05f)
+                        } else 1.05f
                         canvas.save()
                         val pivotX = cursorX + ww / 2f
                         val pivotY = line.baselineY - primarySize * 0.32f
-                        canvas.scale(1.05f, 1.05f, pivotX, pivotY)
+                        canvas.scale(maxSafeScale, maxSafeScale, pivotX, pivotY)
                         if (strokeW > 0f) canvas.drawText(word, cursorX, line.baselineY, strokePaint)
                         canvas.drawText(word, cursorX, line.baselineY, highlightPaint)
                         canvas.restore()

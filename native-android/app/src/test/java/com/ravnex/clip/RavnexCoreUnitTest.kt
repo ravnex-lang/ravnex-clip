@@ -1274,4 +1274,380 @@ class RavnexCoreUnitTest {
         assertTrue("Landscape YouTube SEO should include #YouTube tag", seo.hashtags.any { it.equals("#YouTube", ignoreCase = true) })
         assertTrue("SEO retention label must stay transparently marked as estimate", seo.estimatedRetentionLabel.contains("tahmini", ignoreCase = true))
     }
+
+    // =========================================================================
+    // V4.1 SMART CROP & MULTI-FORMAT QUALITY FIX ACCEPTANCE TESTS (#34 - #41)
+    // =========================================================================
+
+    // 34. Scenario A (4855-4857 & 4864-4869): Solo Close-Up -> 3+ Wide Group -> Solo Opposite Side
+    @Test
+    fun v41ScenarioAPerSceneSwitchesOutOfBlurImmediatelyOnSoloCloseUpBeatingV4Legacy() {
+        val soloLeft = listOf(DetectedFaceSample(0.26f, 0.42f, 0.16f, 0.28f, trackingId = 10))
+        val group3 = listOf(
+            DetectedFaceSample(0.18f, 0.44f, 0.11f, 0.20f, trackingId = 21),
+            DetectedFaceSample(0.50f, 0.43f, 0.11f, 0.20f, trackingId = 22),
+            DetectedFaceSample(0.82f, 0.44f, 0.11f, 0.20f, trackingId = 23)
+        )
+        val soloRight = listOf(DetectedFaceSample(0.78f, 0.42f, 0.16f, 0.28f, trackingId = 30))
+
+        val obs = mutableListOf<com.ravnex.clip.crop.FrameObservation>()
+        // Scene 0 (0..2800ms): 1-person close-up on left
+        for (i in 0..7) obs += com.ravnex.clip.crop.FrameObservation(i * 400L, soloLeft, null, null, null, isSceneCut = false, audioRms = 0.6f)
+        // Scene 1 (3200..6000ms): HARD CUT to 3-person wide group
+        for (i in 0..7) obs += com.ravnex.clip.crop.FrameObservation(3200L + i * 400L, group3, null, null, null, isSceneCut = i == 0, audioRms = 0.6f)
+        // Scene 2 (6400..9200ms): HARD CUT to 1-person close-up on right
+        for (i in 0..7) obs += com.ravnex.clip.crop.FrameObservation(6400L + i * 400L, soloRight, null, null, null, isSceneCut = i == 0, audioRms = 0.6f)
+
+        val obsSet = com.ravnex.clip.crop.ClipObservationSet(
+            sourcePath = "test_scenario_a.mp4", startMs = 0L, endMs = 9200L,
+            srcDisplayW = 1920, srcDisplayH = 1080, observations = obs, motionFrameRatio = 0.2f, analysisTimeMs = 10L
+        )
+
+        // Compare V4 Legacy vs V4.1 on 9:16
+        val v4Legacy = CropTrackMath.planV4LegacySingleMode(obsSet, targetAspect = 9f / 16f)
+        val v41Plan = CropTrackMath.planPerSceneCrop(obsSet, CropMode.SMART_AUTO, targetAspect = 9f / 16f)
+
+        assertEquals("V4 legacy bug locked entire clip to BLUR_BG", CropMode.BLUR_BG, v4Legacy.resolvedMode)
+        assertEquals(1.0f, v4Legacy.metrics.blurFrameRatio, 0.01f)
+
+        assertEquals("V4.1 must segment into 3 distinct scenes", 3, v41Plan.sceneLogs.size)
+        assertEquals("Scene 0 solo close-up MUST be crisp FACE_TRACK (no blur!)", CropMode.FACE_TRACK, v41Plan.sceneLogs[0].mode)
+        assertEquals("Scene 1 wide 3-person group on 9:16 uses safe BLUR_BG", CropMode.BLUR_BG, v41Plan.sceneLogs[1].mode)
+        assertEquals("Scene 2 solo close-up MUST exit blur back to crisp FACE_TRACK!", CropMode.FACE_TRACK, v41Plan.sceneLogs[2].mode)
+        assertTrue("V4.1 blurFrameRatio (${v41Plan.metrics.blurFrameRatio}) must drop below 0.45 vs V4 1.00", v41Plan.metrics.blurFrameRatio < 0.45f)
+        assertTrue("V4.1 must preserve faceInFrameRatio >= 0.95", v41Plan.metrics.faceInFrameRatio >= 0.95f)
+
+        // Verify instant hard-cut snap on Scene 2 first frame (no stale ROI left at 0.26!)
+        val kfScene2Start = CropTrackMath.evaluateAt(v41Plan.track, 6400L)
+        assertEquals(CropMode.FACE_TRACK, kfScene2Start.activeMode)
+        assertTrue("Post-cut solo right must snap immediately near 0.78 (got ${kfScene2Start.centerX})", kotlin.math.abs(kfScene2Start.centerX - 0.78f) <= 0.04f)
+    }
+
+    // 35. Scenario B (4861-4862): 2-Speaker Split -> One Exits Fallback + Negative Duplicate Panel Rejection
+    @Test
+    fun v41ScenarioBSplitScreenValidatesDisjointPanelsFallsBackOnExitAndRejectsDuplicates() {
+        val man = DetectedFaceSample(0.20f, 0.44f, 0.12f, 0.21f, trackingId = 101)
+        val woman = DetectedFaceSample(0.80f, 0.44f, 0.12f, 0.21f, trackingId = 202)
+
+        // Positive: 2 well-separated speakers on 9:16, 4:5, and 1:1 MUST produce disjoint valid panels (IoU <= 0.16!)
+        for ((label, ar) in listOf("9:16" to (9f / 16f), "4:5" to (4f / 5f), "1:1" to 1f)) {
+            val sol = CropTrackMath.validateSplitScreenPanels(man, woman, listOf(man, woman), 1920, 1080, ar)
+            assertTrue("2 well-separated speakers must pass 5-gate split on $label (reject=${sol.rejectReason})", sol.valid)
+            assertTrue("Split panels on $label must be disjoint (IoU=${sol.overlapIoU})", sol.overlapIoU <= 0.16f)
+            assertTrue("Face A must stay strictly safe inside rectA on $label", CropTrackMath.isFaceStrictlySafeInRect(man, sol.rectA))
+            assertTrue("Face B must stay strictly safe inside rectB on $label", CropTrackMath.isFaceStrictlySafeInRect(woman, sol.rectB))
+        }
+
+        // NEGATIVE TEST 1: Duplicate trackingId (same person twice) MUST BE REJECTED!
+        val dupId = CropTrackMath.validateSplitScreenPanels(man, man.copy(normX = 0.78f), listOf(man), 1920, 1080, 9f / 16f)
+        assertFalse("Duplicate trackingId MUST fail split validation", dupId.valid)
+        assertEquals("duplicate_tracking_id", dupId.rejectReason)
+
+        // NEGATIVE TEST 2: Same/overlapping position MUST BE REJECTED!
+        val tooClose = CropTrackMath.validateSplitScreenPanels(
+            DetectedFaceSample(0.46f, 0.44f, 0.14f, 0.24f, trackingId = 1),
+            DetectedFaceSample(0.56f, 0.44f, 0.14f, 0.24f, trackingId = 2),
+            emptyList(), 1920, 1080, 4f / 5f
+        )
+        assertFalse("Too-close faces MUST fail split validation (never duplicate same view!)", tooClose.valid)
+
+        // Dynamic exit without hard cut: 0..2800ms = both speakers; 3200..6000ms = Woman exits, only Man remains!
+        val obs = mutableListOf<com.ravnex.clip.crop.FrameObservation>()
+        for (i in 0..7) obs += com.ravnex.clip.crop.FrameObservation(i * 400L, listOf(man, woman), null, null, null, false, audioRms = 0.5f)
+        for (i in 0..7) obs += com.ravnex.clip.crop.FrameObservation(3200L + i * 400L, listOf(man), null, null, null, false, audioRms = 0.5f)
+        val obsSet = com.ravnex.clip.crop.ClipObservationSet(
+            sourcePath = "podcast_exit.mp4", startMs = 0L, endMs = 6000L,
+            srcDisplayW = 1920, srcDisplayH = 1080, observations = obs, motionFrameRatio = 0.2f, analysisTimeMs = 10L
+        )
+        val plan = CropTrackMath.planPerSceneCrop(obsSet, CropMode.SMART_AUTO, targetAspect = 9f / 16f, contentType = VideoContentType.PODCAST_INTERVIEW)
+        assertTrue("Sustained speaker exit must split into >= 2 segments (got ${plan.sceneLogs.size})", plan.sceneLogs.size >= 2)
+        assertEquals("First segment with both speakers -> SPLIT_SCREEN", CropMode.SPLIT_SCREEN, plan.sceneLogs.first().mode)
+        assertEquals("Second segment after Woman exits -> single-pane FACE_TRACK!", CropMode.FACE_TRACK, plan.sceneLogs.last().mode)
+        assertEquals("Zero duplicate split panel violations allowed", 0, plan.metrics.splitDuplicateViolationCount)
+        assertEquals("Zero seam face-slicing violations allowed", 0, plan.metrics.splitSeamViolationCount)
+    }
+
+    // 36. Scenario C (4858-4860): Floor/Door Saliency Suppression + Same-Brightness Indoor Cut Detection
+    @Test
+    fun v41ScenarioCSuppressesFloorDoorSaliencyDetectsIndoorCutsAndResetsStaleRoi() {
+        val gw = 48
+        val gh = 27
+        // Create frame with noisy high-contrast floor (y >= 22) + door edge stripes (x <= 2) + warm center subject
+        val rgbA = ByteArray(gw * gh * 3)
+        for (y in 0 until gh) {
+            for (x in 0 until gw) {
+                val base = (y * gw + x) * 3
+                val (r, g, b) = when {
+                    y >= 22 -> if ((x + y) % 2 == 0) Triple(250, 250, 250) else Triple(10, 10, 10) // High-contrast tiled floor!
+                    x <= 2 -> if (y % 2 == 0) Triple(240, 240, 240) else Triple(20, 20, 20)        // High-contrast left door frame!
+                    x in 20..28 && y in 8..16 -> Triple(210, 155, 125)                              // Warm skin-like central subject
+                    else -> Triple(90, 95, 105)
+                }
+                rgbA[base] = r.toByte(); rgbA[base + 1] = g.toByte(); rgbA[base + 2] = b.toByte()
+            }
+        }
+        val (_, salPos, _) = CropTrackMath.computeSubjectSaliencyRgb(rgbA, null, gw, gh, isSceneCut = false)
+        org.junit.Assert.assertNotNull("Saliency must detect central subject", salPos)
+        assertTrue("Saliency X (${salPos!!.first}) must NOT drift left onto door frame", salPos.first in 0.35f..0.65f)
+        assertTrue("Saliency Y (${salPos.second}) must NOT drift down onto tiled floor", salPos.second <= 0.56f)
+
+        // Indoor room-angle cut with similar average brightness (left blue wall + right warm wall -> flipped!)
+        val room1 = ByteArray(gw * gh * 3)
+        val room2 = ByteArray(gw * gh * 3)
+        for (y in 0 until gh) {
+            for (x in 0 until gw) {
+                val base = (y * gw + x) * 3
+                if (x < gw / 2) {
+                    room1[base] = 55.toByte(); room1[base + 1] = 115.toByte(); room1[base + 2] = 190.toByte()
+                    room2[base] = 195.toByte(); room2[base + 1] = 110.toByte(); room2[base + 2] = 50.toByte()
+                } else {
+                    room1[base] = 195.toByte(); room1[base + 1] = 110.toByte(); room1[base + 2] = 50.toByte()
+                    room2[base] = 55.toByte(); room2[base + 1] = 115.toByte(); room2[base + 2] = 190.toByte()
+                }
+            }
+        }
+        val (isCut, score) = CropTrackMath.detectSceneCutRgb(room1, room2, gw, gh)
+        assertTrue("Same-brightness camera angle cut MUST trigger detectSceneCutRgb (score=$score)", isCut)
+    }
+
+    // 37. Scenario D (4863): Square 1:1 Seam Face-Slicing Guard + Compact Group Single-Pane Fit (Zero Blur / Zero Seam!)
+    @Test
+    fun v41ScenarioDSquareSplitForbidsFaceSlicingAndCompactDuoFitsSingleCleanFrame() {
+        // 1. 3-person group with a person in center (x=0.50) on 1:1 -> MUST reject split so seam never cuts center face!
+        val left = DetectedFaceSample(0.20f, 0.45f, 0.13f, 0.22f, trackingId = 1)
+        val mid = DetectedFaceSample(0.50f, 0.45f, 0.13f, 0.22f, trackingId = 2)
+        val right = DetectedFaceSample(0.80f, 0.45f, 0.13f, 0.22f, trackingId = 3)
+        val groupSplit = CropTrackMath.validateSplitScreenPanels(left, right, listOf(left, mid, right), 1920, 1080, 1.0f)
+        // Even if side-by-side panels avoid mid, on a 3-person scene SMART_AUTO must NEVER use 2-panel split!
+        val groupObs = List(6) { i -> com.ravnex.clip.crop.FrameObservation(i * 400L, listOf(left, mid, right), null, null, null, false) }
+        val groupPlan = CropTrackMath.planPerSceneCrop(
+            com.ravnex.clip.crop.ClipObservationSet(
+                sourcePath = "g3.mp4", startMs = 0L, endMs = 2000L, srcDisplayW = 1920, srcDisplayH = 1080,
+                observations = groupObs, motionFrameRatio = 0.1f, analysisTimeMs = 5L
+            ),
+            CropMode.SMART_AUTO, targetAspect = 1.0f
+        )
+        assertNotEquals("3-person wide group MUST NEVER use 2-panel SPLIT_SCREEN", CropMode.SPLIT_SCREEN, groupPlan.resolvedMode)
+        assertEquals("Zero seam slicing violations on 3-person square", 0, groupPlan.metrics.splitSeamViolationCount)
+
+        // 2. Wide close-up face (normW = 0.26) on 1:1 side-by-side -> MUST fail panel safety rather than slice face at divider!
+        val wideA = DetectedFaceSample(0.26f, 0.45f, 0.26f, 0.42f, trackingId = 11)
+        val wideB = DetectedFaceSample(0.74f, 0.45f, 0.26f, 0.42f, trackingId = 12)
+        val wideSideOnly = CropTrackMath.validateSplitScreenPanels(wideA, wideB, listOf(wideA, wideB), 1920, 1080, 1.0f, forceStacked = false)
+        assertFalse("Wide face clipped by 1:1 vertical split divider MUST be rejected!", wideSideOnly.valid)
+
+        // 3. Close duo (x=0.39, 0.61) on 1:1 (baseW = 0.5625) -> fits cleanly in ONE sharp unsplit 1:1 crop (ZERO blur, ZERO seam!)
+        val closeDuo = listOf(
+            DetectedFaceSample(0.39f, 0.45f, 0.10f, 0.18f, trackingId = 51),
+            DetectedFaceSample(0.61f, 0.45f, 0.10f, 0.18f, trackingId = 52)
+        )
+        val duoObs = List(6) { i -> com.ravnex.clip.crop.FrameObservation(i * 400L, closeDuo, null, null, null, false) }
+        val duoPlan = CropTrackMath.planPerSceneCrop(
+            com.ravnex.clip.crop.ClipObservationSet(
+                sourcePath = "duo_close.mp4", startMs = 0L, endMs = 2000L, srcDisplayW = 1920, srcDisplayH = 1080,
+                observations = duoObs, motionFrameRatio = 0.1f, analysisTimeMs = 5L
+            ),
+            CropMode.SMART_AUTO, targetAspect = 1.0f
+        )
+        assertEquals("Compact duo fitting inside 1:1 MUST use single crisp FACE_TRACK (zero blur, zero split!)", CropMode.FACE_TRACK, duoPlan.resolvedMode)
+        assertEquals(0f, duoPlan.metrics.blurFrameRatio, 0.001f)
+        assertEquals(0f, duoPlan.metrics.splitFrameRatio, 0.001f)
+        assertTrue("Both faces must stay 100% uncut in single 1:1 frame", duoPlan.metrics.faceInFrameRatio >= 0.99f)
+        if (groupSplit.valid) {
+            assertFalse(CropTrackMath.isAnyFaceSlicedByRect(listOf(left, mid, right), groupSplit.rectA))
+            assertFalse(CropTrackMath.isAnyFaceSlicedByRect(listOf(left, mid, right), groupSplit.rectB))
+        }
+    }
+
+    // 38. Scenario D2: Strict Gaming Facecam Anti-Confusion + Manual Split Safe Fallback Warning
+    @Test
+    fun v41GamingFacecamRejectsMultiPersonRoomAndManualSplitEmitsHonestFallbackWarning() {
+        // Stationary corner webcam + gameplay motion -> GAMING_FACECAM
+        val gameObs = List(8) { i ->
+            com.ravnex.clip.crop.FrameObservation(
+                relMs = i * 400L,
+                faces = listOf(DetectedFaceSample(0.87f, 0.19f, 0.11f, 0.18f, trackingId = 77)),
+                motionPos = 0.48f to 0.55f, saliencyPos = null, salientBox = null, isSceneCut = false
+            )
+        }
+        assertTrue(CropTrackMath.isStrictGamingCornerWebcam(gameObs, motionFrameRatio = 0.65f, contentType = VideoContentType.AUTO))
+
+        // 3-person room video where 1 person happens to stand near top-right corner -> MUST NOT be mistaken for gaming!
+        val roomGroupObs = List(8) { i ->
+            com.ravnex.clip.crop.FrameObservation(
+                relMs = i * 400L,
+                faces = listOf(
+                    DetectedFaceSample(0.28f, 0.46f, 0.12f, 0.22f, trackingId = 1),
+                    DetectedFaceSample(0.55f, 0.45f, 0.12f, 0.22f, trackingId = 2),
+                    DetectedFaceSample(0.84f, 0.26f, 0.11f, 0.19f, trackingId = 3)
+                ),
+                motionPos = 0.50f to 0.50f, saliencyPos = null, salientBox = null, isSceneCut = false
+            )
+        }
+        assertFalse("3-person room video MUST NEVER be misclassified as GAMING_FACECAM!",
+            CropTrackMath.isStrictGamingCornerWebcam(roomGroupObs, motionFrameRatio = 0.65f, contentType = VideoContentType.AUTO))
+
+        // Manual SPLIT_SCREEN forced on a 1-person solo video -> safe single-pane fallback + honest Turkish warning!
+        val soloObs = List(6) { i ->
+            com.ravnex.clip.crop.FrameObservation(i * 400L, listOf(DetectedFaceSample(0.50f, 0.42f, 0.16f, 0.28f, trackingId = 9)), null, null, null, false)
+        }
+        val manualSplitOnSolo = CropTrackMath.planPerSceneCrop(
+            com.ravnex.clip.crop.ClipObservationSet(
+                sourcePath = "solo.mp4", startMs = 0L, endMs = 2000L, srcDisplayW = 1920, srcDisplayH = 1080,
+                observations = soloObs, motionFrameRatio = 0.1f, analysisTimeMs = 5L
+            ),
+            requestedMode = CropMode.SPLIT_SCREEN, targetAspect = 9f / 16f
+        )
+        assertEquals("Manual SPLIT_SCREEN on 1 person must fall back safely to FACE_TRACK (zero duplicated person!)",
+            CropMode.FACE_TRACK, manualSplitOnSolo.resolvedMode)
+        org.junit.Assert.assertNotNull("Safe fallback MUST emit an explanatory Turkish warning", manualSplitOnSolo.metrics.fallbackWarningTr)
+    }
+
+    // 39. Scenario E: Multi-Format Order Independence & Zero State Leakage Across [9:16, 4:5, 1:1]
+    @Test
+    fun v41MultiFormatPlanningIsStrictlyOrderIndependentWithZeroCrossFormatLeakage() {
+        val solo = listOf(DetectedFaceSample(0.28f, 0.44f, 0.14f, 0.24f, trackingId = 1))
+        val duo = listOf(
+            DetectedFaceSample(0.20f, 0.44f, 0.12f, 0.20f, trackingId = 2),
+            DetectedFaceSample(0.80f, 0.44f, 0.12f, 0.20f, trackingId = 3)
+        )
+        val obs = (0..4).map { i -> com.ravnex.clip.crop.FrameObservation(i * 400L, solo, null, null, null, false) } +
+            (0..4).map { i -> com.ravnex.clip.crop.FrameObservation(2000L + i * 400L, duo, null, null, null, i == 0) }
+        val shared = com.ravnex.clip.crop.ClipObservationSet(
+            sourcePath = "shared.mp4", startMs = 0L, endMs = 3600L, srcDisplayW = 1920, srcDisplayH = 1080,
+            observations = obs, motionFrameRatio = 0.2f, analysisTimeMs = 10L
+        )
+
+        val forward = listOf(9f / 16f, 4f / 5f, 1f).associateWith { ar ->
+            CropTrackMath.planPerSceneCrop(shared, CropMode.SMART_AUTO, targetAspect = ar, contentType = VideoContentType.PODCAST_INTERVIEW)
+        }
+        val reverse = listOf(1f, 4f / 5f, 9f / 16f).associateWith { ar ->
+            CropTrackMath.planPerSceneCrop(shared, CropMode.SMART_AUTO, targetAspect = ar, contentType = VideoContentType.PODCAST_INTERVIEW)
+        }
+        for (ar in listOf(9f / 16f, 4f / 5f, 1f)) {
+            val f = forward[ar]!!
+            val r = reverse[ar]!!
+            assertEquals("Resolved mode must be identical regardless of export order ($ar)", f.resolvedMode, r.resolvedMode)
+            assertEquals("Track length must match ($ar)", f.track.size, r.track.size)
+            for (k in f.track.indices) {
+                assertEquals(f.track[k].activeMode, r.track[k].activeMode)
+                assertEquals(f.track[k].centerX, r.track[k].centerX, 0.0001f)
+                assertEquals(f.track[k].centerY, r.track[k].centerY, 0.0001f)
+                assertEquals(f.track[k].zoom, r.track[k].zoom, 0.0001f)
+                assertEquals(f.track[k].splitStackedVertical, r.track[k].splitStackedVertical)
+            }
+        }
+    }
+
+    // 40. Scenario F: V4.1 9:16 Subtitle Legibility Boost (1:1 Unchanged), Mid-Cue Slice Sync & Intra-Sentence Gap Bridge
+    @Test
+    fun v41SubtitleLegibilityBoosts9x16Preserves1x1SyncsMidCueSlicesAndBridgesMicroGaps() {
+        val base9x16 = SubtitleLayoutMath.effectiveBaseFontPx(58f, 1080f, 1920f)
+        val base4x5 = SubtitleLayoutMath.effectiveBaseFontPx(58f, 1080f, 1350f)
+        val base1x1 = SubtitleLayoutMath.effectiveBaseFontPx(58f, 1080f, 1080f)
+        val base16x9 = SubtitleLayoutMath.effectiveBaseFontPx(58f, 1920f, 1080f)
+
+        assertTrue("9:16 base font ($base9x16) must be boosted vs 1:1 ($base1x1) for Shorts legibility", base9x16 > base1x1 * 1.15f)
+        assertTrue("4:5 base font ($base4x5) sits smoothly between 1:1 and 9:16", base4x5 > base1x1 && base4x5 < base9x16)
+        assertEquals("1:1 font size must stay 100% unchanged", 58f, base1x1, 0.01f)
+        assertEquals("16:9 font size must stay 100% unchanged", 58f, base16x9, 0.01f)
+
+        // Mid-cue clip slicing must synchronize text & surviving words cleanly!
+        val fullCue = SubtitleCue(
+            startMs = 1000L, endMs = 4000L,
+            text = "Birinci ikinci üçüncü dördüncü beşinci",
+            words = listOf(
+                SubtitleWord("Birinci", 1000L, 1500L),
+                SubtitleWord("ikinci", 1550L, 2000L),
+                SubtitleWord("üçüncü", 2050L, 2600L),
+                SubtitleWord("dördüncü", 2650L, 3300L),
+                SubtitleWord("beşinci", 3350L, 4000L)
+            ),
+            hasRealWordTimestamps = true
+        )
+        val sliced = SubtitleParser.sliceForClip(listOf(fullCue), clipStartMs = 2000L, clipEndMs = 5000L)
+        assertEquals(1, sliced.size)
+        assertEquals("üçüncü dördüncü beşinci", sliced[0].text)
+        assertEquals(3, sliced[0].words.size)
+        assertTrue(sliced[0].hasRealWordTimestamps)
+
+        // Intra-sentence micro-gap bridge (<= 240ms bridged cleanly; real 600ms silence preserved honestly!)
+        val measureAt: (String) -> Float = { it.length * 40f }
+        val longWithBreath = SubtitleCue(
+            startMs = 0L, endMs = 4200L,
+            text = "Merhaba arkadaşlar bugün çok önemli sahne kadrajını birlikte test ediyoruz",
+            words = listOf(
+                SubtitleWord("Merhaba", 0L, 300L),
+                SubtitleWord("arkadaşlar", 320L, 700L),
+                SubtitleWord("bugün", 720L, 1000L),
+                SubtitleWord("çok", 1020L, 1200L),
+                SubtitleWord("önemli", 1220L, 1500L),
+                // 180ms intra-sentence breath gap right across page boundary!
+                SubtitleWord("sahne", 1680L, 2000L),
+                SubtitleWord("kadrajını", 2050L, 2600L),
+                SubtitleWord("birlikte", 2650L, 3100L),
+                SubtitleWord("test", 3150L, 3550L),
+                SubtitleWord("ediyoruz", 3600L, 4200L)
+            ),
+            hasRealWordTimestamps = true
+        )
+        val pages = SubtitleLayoutMath.paginateCuesByPixelWidth(listOf(longWithBreath), safeWidth = 700f, maxLines = 2, measureWidth = measureAt)
+        assertTrue("Long sentence must split into >= 2 pages", pages.size >= 2)
+        val seamGap = pages[1].startMs - pages[0].endMs
+        assertTrue("Intra-sentence breath gap must be bridged cleanly (got ${seamGap}ms)", seamGap in 0L..40L)
+
+        // Coverage diagnostic honestly reports real silence gap
+        val cov = SubtitleLayoutMath.analyzeSubtitleCoverage(
+            listOf(
+                SubtitleCue(startMs = 0L, endMs = 2000L, text = "Birinci cümle"),
+                SubtitleCue(startMs = 3500L, endMs = 5000L, text = "İkinci cümle")
+            ),
+            clipDurationMs = 5000L
+        )
+        assertEquals(0.70f, cov.coverageRatio, 0.02f)
+        assertEquals(1, cov.gapCount)
+        assertEquals(1500L, cov.maxGapMs)
+    }
+
+    // 41. Scenario G: Codec-Aware Quality Profile Bitrate Progression & V4.1 Telemetry JSON Roundtrip
+    @Test
+    fun v41BitrateProfilesProgressHonestlyByQualityAndCodecAndRoundtripV41Metrics() {
+        val brBalanced = com.ravnex.clip.model.OutputDimensionMath.recommendedBitrateBps(1080, 1920, 30, com.ravnex.clip.model.QualityProfile.BALANCED)
+        val brHigh = com.ravnex.clip.model.OutputDimensionMath.recommendedBitrateBps(1080, 1920, 30, com.ravnex.clip.model.QualityProfile.HIGH)
+        val brMax = com.ravnex.clip.model.OutputDimensionMath.recommendedBitrateBps(1080, 1920, 30, com.ravnex.clip.model.QualityProfile.MAXIMUM)
+        val brHevcHigh = com.ravnex.clip.model.OutputDimensionMath.recommendedBitrateBps(
+            1080, 1920, 30, com.ravnex.clip.model.QualityProfile.HIGH,
+            codec = com.ravnex.clip.model.VideoCodecPreference.H265_HEVC_OPTIONAL
+        )
+        assertTrue("BALANCED ($brBalanced) < HIGH ($brHigh) < MAXIMUM ($brMax)", brBalanced < brHigh && brHigh < brMax)
+        assertTrue("HEVC HIGH ($brHevcHigh) must scale below H.264 HIGH ($brHigh)", brHevcHigh < brHigh)
+
+        val clipV41 = ClipCandidate(
+            id = "v41_telemetry_roundtrip",
+            index = 1,
+            title = "V4.1 Telemetry",
+            startMs = 0L,
+            endMs = 12_000L,
+            score = 90f,
+            reason = "Multi-scene test",
+            selectionSource = "Local",
+            cropMetrics = com.ravnex.clip.model.CropQualityMetrics(
+                faceInFrameRatio = 0.98f, totalFaceFrames = 24,
+                sceneCount = 3, modeSwitchCount = 2, blurFrameRatio = 0.25f,
+                splitFrameRatio = 0.30f, splitSeamViolationCount = 0, splitDuplicateViolationCount = 0,
+                fallbackWarningTr = "Güvenli tek panel yedeği"
+            ),
+            exportInfo = com.ravnex.clip.model.ExportedVideoInfo(
+                width = 1080, height = 1350, fps = 30f, durationMs = 12_000L, fileSizeBytes = 9_000_000L,
+                bitrateKbps = 6000, hasAudio = true, videoCodec = "avc", encoderUsed = "hw", targetBitrateKbps = 9500
+            )
+        )
+        val rt = JobHistoryStore.clipFromJson(JobHistoryStore.clipToJson(clipV41))
+        assertEquals(3, rt.cropMetrics?.sceneCount)
+        assertEquals(2, rt.cropMetrics?.modeSwitchCount)
+        assertEquals(0.25f, rt.cropMetrics?.blurFrameRatio ?: -1f, 0.001f)
+        assertEquals(0, rt.cropMetrics?.splitSeamViolationCount)
+        assertEquals("Güvenli tek panel yedeği", rt.cropMetrics?.fallbackWarningTr)
+        assertEquals(9500, rt.exportInfo?.targetBitrateKbps)
+    }
 }

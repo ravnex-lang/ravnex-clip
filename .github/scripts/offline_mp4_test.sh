@@ -4,11 +4,11 @@ set -euo pipefail
 EVIDENCE_DIR=/tmp/ravnex-evidence
 mkdir -p "$EVIDENCE_DIR"
 
-echo "=== 1. Installing RAVNEX Clip V4 (v40) Debug & AndroidTest APKs ==="
+echo "=== 1. Installing RAVNEX Clip V4.1 (v41) Debug & AndroidTest APKs ==="
 adb install -r -g native-android/app/build/outputs/apk/debug/app-debug.apk
 adb install -r -g native-android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
 
-echo "=== 1b. Staging Realistic V4 Fixtures (Studio, 2-Speaker Podcast, 3-Person Group, Gaming HUD, Portrait 9:16, Tutorial, 17s) ==="
+echo "=== 1b. Staging Realistic V4.1 Fixtures (Multi-Scene 5-Clip, Rotated 90-Deg, Studio, Podcast, Group, Gaming, Portrait, Tutorial, 17s) ==="
 FIXTURES=(
   ravnex-fixture.mp4
   ravnex-podcast-2speaker.mp4
@@ -17,17 +17,19 @@ FIXTURES=(
   ravnex-portrait-9x16.mp4
   ravnex-tutorial-screen.mp4
   ravnex-short-17s.mp4
+  ravnex-multiscene-v41.mp4
+  ravnex-rotated90.mp4
 )
 for name in "${FIXTURES[@]}"; do
   adb push "/tmp/$name" "/data/local/tmp/$name"
 done
-adb shell "run-as com.ravnex.clip sh -c 'rm -rf files/ravnex_jobs files/RAVNEX_CLIP files/e2e_instrumented files/e2e && mkdir -p files/e2e'"
+adb shell "run-as com.ravnex.clip sh -c 'rm -rf files/ravnex_jobs files/RAVNEX_CLIP files/e2e_instrumented files/e2e_v41 files/e2e && mkdir -p files/e2e'"
 for name in "${FIXTURES[@]}"; do
   adb shell "cat /data/local/tmp/$name | run-as com.ravnex.clip sh -c 'cat > files/e2e/$name'"
 done
 adb shell "run-as com.ravnex.clip ls -lh files/e2e/"
 
-echo "=== 2. Running V4 Instrumented Tests (Fixed-Size Subtitles, All 26 Presets, All 8 Aspect Ratios, 360p-1080p, 24-60 FPS, Multi-Scene Smart Crop & Multi-Ratio Covers) ==="
+echo "=== 2. Running V4.1 Instrumented Tests (Subtitles/26 Presets, All 8 Ratios+Res+FPS, & 5x3=15 Multi-Scene MP4s + V4 Legacy Comparison) ==="
 adb shell am instrument -w -r \
   -e class com.ravnex.clip.ClipEngineInstrumentedTest \
   com.ravnex.clip.test/androidx.test.runner.AndroidJUnitRunner | tee "$EVIDENCE_DIR/instrumented-test.log"
@@ -135,7 +137,242 @@ assert ssim >= 0.90, f"SSIM too low ({ssim:.4f}) — unexpected video distortion
 assert psnr >= 28.0, f"PSNR too low ({psnr:.2f} dB) — excessive compression artifacting!"
 PY
 
-echo "=== 4. Running V4 Full App Multi-Clip + Re-Generation Exclude-Previous E2E (Pass 1 + Pass 2 on Spoken Turkish Studio Fixture) ==="
+echo "=== 3c. Pulling & Verifying V4.1 15 Multi-Scene MP4s (5 Clips x 3 Ratios), Custom 960x1200, Rotated 90-Deg, Bitrate Profiles, V4 vs V4.1 Contact Sheets & Independent Ground-Truth Checks ==="
+mkdir -p "$EVIDENCE_DIR/v41"
+adb exec-out "run-as com.ravnex.clip cat files/e2e_v41/v41_crop_debug_trace.json" > "$EVIDENCE_DIR/v41_crop_debug_trace.json"
+test -s "$EVIDENCE_DIR/v41_crop_debug_trace.json"
+
+pull_and_probe_v41() {
+  local fname="$1"
+  local exp_w="$2"
+  local exp_h="$3"
+  local local_mp4="$EVIDENCE_DIR/v41/$fname"
+  adb exec-out "run-as com.ravnex.clip cat files/e2e_v41/$fname" > "$local_mp4"
+  test -s "$local_mp4"
+  local vcodec acodec dims avg_fps bitrate
+  vcodec=$(ffprobe -v error -select_streams v:0 -show_entries stream=codec_name -of csv=p=0 "$local_mp4")
+  acodec=$(ffprobe -v error -select_streams a:0 -show_entries stream=codec_name -of csv=p=0 "$local_mp4")
+  dims=$(ffprobe -v error -select_streams v:0 -show_entries stream=width,height -of csv=p=0 "$local_mp4")
+  avg_fps=$(ffprobe -v error -select_streams v:0 -show_entries stream=avg_frame_rate -of csv=p=0 "$local_mp4")
+  bitrate=$(ffprobe -v error -show_entries format=bit_rate -of csv=p=0 "$local_mp4")
+  echo "[V4.1 ffprobe] $fname -> ${vcodec}/${acodec} ${dims} fps=${avg_fps} bitrate=${bitrate}bps"
+  test "$vcodec" = "h264"
+  test "$acodec" = "aac"
+  test "$dims" = "${exp_w},${exp_h}"
+}
+
+# Pull & probe all 15 V4.1 multi-scene MP4s (5 clips x 9:16, 4:5, 1:1)
+for idx in 1 2 3 4 5; do
+  pull_and_probe_v41 "v41_clip${idx}_9x16.mp4" 1080 1920
+  pull_and_probe_v41 "v41_clip${idx}_4x5.mp4" 1080 1350
+  pull_and_probe_v41 "v41_clip${idx}_1x1.mp4" 1080 1080
+  for tag in 9x16 4x5 1x1; do
+    ffmpeg -hide_banner -loglevel error -y -ss 1.5 -i "$EVIDENCE_DIR/v41/v41_clip${idx}_${tag}.mp4" -frames:v 1 "$EVIDENCE_DIR/v41/v41_clip${idx}_${tag}_pre.png"
+    ffmpeg -hide_banner -loglevel error -y -ss 4.5 -i "$EVIDENCE_DIR/v41/v41_clip${idx}_${tag}.mp4" -frames:v 1 "$EVIDENCE_DIR/v41/v41_clip${idx}_${tag}_post.png"
+  done
+done
+
+# Pull & probe Custom 960x1200, Rotated 90-deg upright, and BALANCED vs HIGH quality profile MP4s
+pull_and_probe_v41 "v41_custom_960x1200.mp4" 960 1200
+pull_and_probe_v41 "v41_rotated90_upright.mp4" 1080 1920
+pull_and_probe_v41 "v41_quality_balanced.mp4" 1080 1920
+pull_and_probe_v41 "v41_quality_high.mp4" 1080 1920
+ffmpeg -hide_banner -loglevel error -y -ss 1.5 -i "$EVIDENCE_DIR/v41/v41_custom_960x1200.mp4" -frames:v 1 "$EVIDENCE_DIR/v41/frame_v41_custom_960x1200.png"
+ffmpeg -hide_banner -loglevel error -y -ss 1.5 -i "$EVIDENCE_DIR/v41/v41_rotated90_upright.mp4" -frames:v 1 "$EVIDENCE_DIR/v41/frame_v41_rotated90_upright.png"
+
+# Pull all 7 V4 Legacy showcase comparison MP4s & extract PRE/POST frames
+LEGACY_PAIRS=(
+  "v4legacy_clip1_9x16.mp4:1080:1920"
+  "v4legacy_clip1_1x1.mp4:1080:1080"
+  "v4legacy_clip2_9x16.mp4:1080:1920"
+  "v4legacy_clip3_4x5.mp4:1080:1350"
+  "v4legacy_clip3_1x1.mp4:1080:1080"
+  "v4legacy_clip4_1x1.mp4:1080:1080"
+  "v4legacy_clip5_9x16.mp4:1080:1920"
+)
+for spec in "${LEGACY_PAIRS[@]}"; do
+  IFS=':' read -r lfile lw lh <<< "$spec"
+  pull_and_probe_v41 "$lfile" "$lw" "$lh"
+  base="${lfile%.mp4}"
+  ffmpeg -hide_banner -loglevel error -y -ss 1.5 -i "$EVIDENCE_DIR/v41/$lfile" -frames:v 1 "$EVIDENCE_DIR/v41/${base}_pre.png"
+  ffmpeg -hide_banner -loglevel error -y -ss 4.5 -i "$EVIDENCE_DIR/v41/$lfile" -frames:v 1 "$EVIDENCE_DIR/v41/${base}_post.png"
+done
+
+python3 - "$EVIDENCE_DIR/v41_crop_debug_trace.json" "$EVIDENCE_DIR/v41" "$EVIDENCE_DIR/v41_summary_table.txt" <<'PY'
+import json, os, subprocess, sys
+from PIL import Image, ImageDraw
+
+trace_path, v41_dir, summary_path = sys.argv[1], sys.argv[2], sys.argv[3]
+trace = json.load(open(trace_path, encoding="utf-8"))
+
+assert trace["totalV41MultiSceneMp4s"] == 15, f"Expected 15 V4.1 MP4s, got {trace['totalV41MultiSceneMp4s']}"
+assert trace.get("orderIndependenceVerified") is True, "Order independence check did not pass!"
+
+qc = trace["qualityProfileCheck"]
+print(f"Quality Profile Reachability: BALANCED target={qc['balancedTargetKbps']}kbps actual={qc['balancedActualKbps']}kbps | HIGH target={qc['highTargetKbps']}kbps actual={qc['highActualKbps']}kbps")
+assert qc["highTargetKbps"] > qc["balancedTargetKbps"], f"HIGH target bitrate must exceed BALANCED: {qc}"
+
+def kf_at(kfs, t_ms):
+    return min(kfs, key=lambda k: abs(k["tMs"] - t_ms))
+
+def crop_half_w(src_ar, target_ar, zoom):
+    base_w = min(1.0, target_ar / src_ar) if src_ar > target_ar else 1.0
+    return (base_w / max(1.0, zoom)) / 2.0
+
+def probe_mp4_metrics(path):
+    out = subprocess.check_output([
+        "ffprobe", "-v", "error",
+        "-select_streams", "v:0",
+        "-show_entries", "stream=width,height,avg_frame_rate:format=bit_rate,duration",
+        "-of", "json", path
+    ], text=True)
+    d = json.loads(out)
+    st = d["streams"][0]
+    fmt = d["format"]
+    num, den = st["avg_frame_rate"].split("/")
+    fps = float(num) / float(den) if float(den) else 0.0
+    br_kbps = int(round(int(fmt["bit_rate"]) / 1000.0)) if fmt.get("bit_rate") else 0
+    return st["width"], st["height"], fps, br_kbps, float(fmt.get("duration", 0.0))
+
+# Independent ground-truth overlay centers in ravnex-multiscene-v41.mp4 (1280x720)
+SRC_AR = 1280.0 / 720.0
+GT_SOLO_X = {
+    (1, "post"): 410.0 / 1280.0,   # s1b woman solo (0.320)
+    (2, "pre"):  1030.0 / 1280.0,  # s2a man right (0.805) vs left door/floor
+    (2, "post"): 250.0 / 1280.0,   # s2b person3 left (0.195) vs right door
+    (3, "post"): 250.0 / 1280.0,   # s3b man solo after woman exits (0.195)
+    (5, "post"): 870.0 / 1280.0,   # s5b person3 solo right (0.680)
+}
+
+rows = []
+rows.append("File | Dims | FPS | Actual/Target kbps | V4.1 Scenes/Sw | V4.1 Blur% | V4.1 Seam/Dup | V4 Legacy Mode (Blur%)")
+rows.append("--- | --- | --- | --- | --- | --- | --- | ---")
+
+by_key = {}
+for c in trace["clips"]:
+    idx = c["clipIndex"]
+    ar_id = c["aspectRatio"]
+    mp4_path = os.path.join(v41_dir, c["file"])
+    w, h, fps, br_kbps, dur = probe_mp4_metrics(mp4_path)
+    target_ar = w / float(h)
+    assert c["v41SeamViolations"] == 0, f"Seam violation on {c['file']}: {c}"
+    assert c["v41DupViolations"] == 0, f"Duplicate violation on {c['file']}: {c}"
+    assert abs(fps - 30.0) <= 2.2, f"FPS drift on {c['file']}: {fps:.2f}"
+
+    pre_kf = kf_at(c["keyframes"], 1500)
+    post_kf = kf_at(c["keyframes"], 4500)
+
+    # Independent Ground-Truth face containment check against known FFmpeg overlay positions!
+    for phase, kf in (("pre", pre_kf), ("post", post_kf)):
+        if (idx, phase) in GT_SOLO_X:
+            gt_x = GT_SOLO_X[(idx, phase)]
+            assert kf["mode"] == "FACE_TRACK", f"GT FAIL {c['file']} {phase}: expected FACE_TRACK, got {kf['mode']}"
+            hw = crop_half_w(SRC_AR, target_ar, kf["zoom"])
+            clamped_cx = min(max(kf["cx"], hw), 1.0 - hw)
+            left, right = clamped_cx - hw, clamped_cx + hw
+            assert left + 0.03 <= gt_x <= right - 0.03, (
+                f"GT FACE OUTSIDE CROP {c['file']} {phase}: gt_x={gt_x:.3f}, crop=[{left:.3f}..{right:.3f}] (cx={kf['cx']:.3f}, zoom={kf['zoom']:.2f})"
+            )
+
+    if idx == 3:
+        # Pre-cut duo split: verify distinct left & right speakers + zero overlap
+        assert pre_kf["mode"] == "SPLIT_SCREEN", f"GT FAIL {c['file']} pre: expected SPLIT_SCREEN, got {pre_kf['mode']}"
+        assert abs(pre_kf["secX"] - pre_kf["cx"]) >= 0.35, f"GT SPLIT DUPLICATE SPEAKERS on {c['file']}: cx={pre_kf['cx']}, secX={pre_kf['secX']}"
+
+    if idx == 4 and ar_id == "1:1":
+        # Close duo in center (0.402 & 0.598) must fit inside ONE crisp 1:1 FACE_TRACK frame!
+        assert pre_kf["mode"] == "FACE_TRACK", f"GT FAIL {c['file']} pre: expected unsplit FACE_TRACK, got {pre_kf['mode']}"
+        hw = crop_half_w(SRC_AR, target_ar, pre_kf["zoom"])
+        clamped_cx = min(max(pre_kf["cx"], hw), 1.0 - hw)
+        assert (clamped_cx - hw) <= 0.34 and (clamped_cx + hw) >= 0.66, (
+            f"GT CLOSE DUO CLIPPED on {c['file']}: crop=[{clamped_cx-hw:.3f}..{clamped_cx+hw:.3f}]"
+        )
+
+    rows.append(
+        f"{c['file']} | {w}x{h} | {fps:.2f} | {br_kbps}/{c['targetBitrateKbps']} | "
+        f"{c['v41SceneCount']}/{c['v41ModeSwitches']} | {c['v41BlurRatio']*100:.0f}% | "
+        f"{c['v41SeamViolations']}/{c['v41DupViolations']} | {c['v4LegacyMode']} ({c['v4LegacyBlurRatio']*100:.0f}%)"
+    )
+    by_key[(idx, ar_id)] = c
+
+with open(summary_path, "w", encoding="utf-8") as f:
+    f.write("\n".join(rows) + "\n")
+print("\n".join(rows))
+
+# Generate 7 Labeled Side-by-Side V4 Legacy vs V4.1 Contact Sheets (PRE-CUT 1.5s top row, POST-CUT 4.5s bottom row)
+def make_comparison_sheet(clip_idx, ar_id, tag, title):
+    c = by_key[(clip_idx, ar_id)]
+    l_pre = Image.open(os.path.join(v41_dir, f"v4legacy_clip{clip_idx}_{tag}_pre.png")).convert("RGB")
+    l_post = Image.open(os.path.join(v41_dir, f"v4legacy_clip{clip_idx}_{tag}_post.png")).convert("RGB")
+    n_pre = Image.open(os.path.join(v41_dir, f"v41_clip{clip_idx}_{tag}_pre.png")).convert("RGB")
+    n_post = Image.open(os.path.join(v41_dir, f"v41_clip{clip_idx}_{tag}_post.png")).convert("RGB")
+
+    tile_w = 460
+    tile_h = int(round(tile_w * (n_pre.height / float(n_pre.width))))
+    pad = 16
+    header_h = 62
+    label_h = 26
+    canvas_w = pad * 3 + tile_w * 2
+    canvas_h = header_h + (label_h + tile_h + pad) * 2 + pad
+
+    sheet = Image.new("RGB", (canvas_w, canvas_h), (15, 23, 42))
+    draw = ImageDraw.Draw(sheet)
+    draw.text((pad, 10), f"RAVNEX CLIP V4 vs V4.1  |  Clip {clip_idx} ({ar_id}) — {title}", fill=(248, 250, 252))
+    draw.text(
+        (pad, 34),
+        f"V4 Legacy: {c['v4LegacyMode']} (blur {c['v4LegacyBlurRatio']*100:.0f}%, seam={c['v4LegacySeamViolations']}, dup={c['v4LegacyDupViolations']})   vs   "
+        f"V4.1: {c['v41SceneCount']} scenes, {c['v41ModeSwitches']} switches (blur {c['v41BlurRatio']*100:.0f}%, seam=0, dup=0)",
+        fill=(125, 211, 252)
+    )
+
+    pre_kf = kf_at(c["keyframes"], 1500)
+    post_kf = kf_at(c["keyframes"], 4500)
+
+    def paste_tile(img, col, row, caption, color):
+        x = pad + col * (tile_w + pad)
+        y = header_h + row * (label_h + tile_h + pad)
+        draw.text((x, y + 4), caption, fill=color)
+        sheet.paste(img.resize((tile_w, tile_h), Image.Resampling.LANCZOS), (x, y + label_h))
+
+    paste_tile(l_pre, 0, 0, f"V4 LEGACY — PRE-CUT (1.5s) [{c['v4LegacyMode']}]", (252, 165, 165))
+    paste_tile(n_pre, 1, 0, f"V4.1 FIXED — PRE-CUT (1.5s) [{pre_kf['mode']}]", (134, 239, 172))
+    paste_tile(l_post, 0, 1, f"V4 LEGACY — POST-CUT (4.5s) [{c['v4LegacyMode']}]", (252, 165, 165))
+    paste_tile(n_post, 1, 1, f"V4.1 FIXED — POST-CUT (4.5s) [{post_kf['mode']}]", (134, 239, 172))
+
+    out_png = os.path.join(v41_dir, f"compare_clip{clip_idx}_{tag}.png")
+    sheet.save(out_png)
+    print(f"Generated contact sheet: {out_png}")
+
+sheets = [
+    (1, "9:16", "9x16", "3-Person Group -> Solo Close-Up (4855/4864 Blur Lock Fix)"),
+    (1, "1:1",  "1x1",  "3-Person Group -> Solo Close-Up (4857/4869 Square Blur Fix)"),
+    (2, "9:16", "9x16", "Right Speaker -> Hard Cut Left Speaker (4858 Door/Floor Fix)"),
+    (3, "4:5",  "4x5",  "2-Speaker Split -> Solo Exit (4862 Duplicate Panel Fix)"),
+    (3, "1:1",  "1x1",  "2-Speaker Split -> Solo Exit (4863 Face-Slicing Seam Fix)"),
+    (4, "1:1",  "1x1",  "Close Duo -> 3-Person Group (Group-Fit Unsplit 1:1 Fix)"),
+    (5, "9:16", "9x16", "Wide 3-Person Group -> Right Close-Up (Smart Blur + Exit Fix)"),
+]
+for args in sheets:
+    make_comparison_sheet(*args)
+
+# Generate Subtitle Legibility Side-by-Side (9:16 vs 1:1 normalized to identical phone viewport width!)
+im_9x16 = Image.open(os.path.join(v41_dir, "v41_clip1_9x16_post.png")).convert("RGB")
+im_1x1 = Image.open(os.path.join(v41_dir, "v41_clip1_1x1_post.png")).convert("RGB")
+vw = 500
+h1 = int(round(vw * im_9x16.height / float(im_9x16.width)))
+h2 = int(round(vw * im_1x1.height / float(im_1x1.width)))
+sub_sheet = Image.new("RGB", (vw * 2 + 48, max(h1, h2) + 64), (15, 23, 42))
+sd = ImageDraw.Draw(sub_sheet)
+sd.text((16, 12), "V4.1 Subtitle Legibility & Safe-Zone Comparison (Equal Phone Width: 9:16 1.18x vs 1:1 1.00x)", fill=(248, 250, 252))
+sd.text((16, 36), "9:16 (1080x1920) — aspectLegibilityMultiplier 1.18x", fill=(134, 239, 172))
+sd.text((vw + 32, 36), "1:1 (1080x1080) — aspectLegibilityMultiplier 1.00x", fill=(125, 211, 252))
+sub_sheet.paste(im_9x16.resize((vw, h1), Image.Resampling.LANCZOS), (16, 56))
+sub_sheet.paste(im_1x1.resize((vw, h2), Image.Resampling.LANCZOS), (vw + 32, 56))
+sub_sheet.save(os.path.join(v41_dir, "compare_subtitles_9x16_vs_1x1.png"))
+print("V4.1_GROUND_TRUTH_AND_CONTACT_SHEETS_VERIFIED_OK")
+PY
+
+echo "=== 4. Running V4.1 Full App Multi-Clip + Re-Generation Exclude-Previous E2E (Pass 1 + Pass 2 on Spoken Turkish Studio Fixture) ==="
 adb shell am force-stop com.ravnex.clip || true
 adb logcat -c
 adb shell am start -W -n com.ravnex.clip/.MainActivity \
@@ -174,7 +411,7 @@ test "$found_mp" -eq 1
 adb exec-out "run-as com.ravnex.clip cat files/e2e/e2e_v4_multipass.json" > "$EVIDENCE_DIR/e2e_v4_multipass.json"
 cat "$EVIDENCE_DIR/e2e_v4_multipass.json"
 
-echo "=== 5. Pulling & Verifying V4 Pass 1 (3 Clips + SRT/VTT + Fixed-Size + CropMetrics) & Pass 2 (Re-Gen History Preserved) ==="
+echo "=== 5. Pulling & Verifying V4.1 Pass 1 (3 Clips + SRT/VTT + Fixed-Size + CropMetrics) & Pass 2 (Re-Gen History Preserved) ==="
 python3 - "$EVIDENCE_DIR/e2e_v4_multipass.json" "$EVIDENCE_DIR" <<'PY'
 import json, subprocess, sys, os
 
@@ -182,7 +419,7 @@ report_path, out_dir = sys.argv[1], sys.argv[2]
 with open(report_path, encoding="utf-8") as f:
     data = json.load(f)
 
-assert data["versionCode"] == 40, f"Expected versionCode=40, got {data.get('versionCode')}"
+assert data["versionCode"] == 41, f"Expected versionCode=41, got {data.get('versionCode')}"
 p1 = data["pass1"]
 p2 = data["pass2"]
 assert len(p1) == 3, f"Expected 3 clips in pass1, got {len(p1)}"
@@ -426,32 +663,32 @@ assert len(d["pass1"]) == 0, f"17s video with 30-60s strict guard MUST produce 0
 print("SHORT_17S_STRICT_30S_REJECTION_VERIFIED_OK")
 PY
 
-echo "=== 9. Real 2-Version In-Place Emulator Upgrade Proof (v40 -> v41 Preserving Multi-Format History & V4 Subtitle Styles) ==="
+echo "=== 9. Real 2-Version In-Place Emulator Upgrade Proof (v41 -> v42 Preserving Multi-Format History & V4.1 Subtitle/Crop Data) ==="
 adb shell am force-stop com.ravnex.clip || true
 adb shell am start -W -n com.ravnex.clip/.MainActivity \
   --ez ravnex_upgrade_probe true \
   --es probe_phase "seed"
 sleep 4
-adb exec-out "run-as com.ravnex.clip cat files/e2e/upgrade_probe_seed.json" > "$EVIDENCE_DIR/upgrade_probe_v40_seed.json"
-cat "$EVIDENCE_DIR/upgrade_probe_v40_seed.json"
+adb exec-out "run-as com.ravnex.clip cat files/e2e/upgrade_probe_seed.json" > "$EVIDENCE_DIR/upgrade_probe_v41_seed.json"
+cat "$EVIDENCE_DIR/upgrade_probe_v41_seed.json"
 
-# Install v41 IN-PLACE without uninstalling v40!
-adb install -r /tmp/app-debug-v41.apk
+# Install v42 IN-PLACE without uninstalling v41!
+adb install -r /tmp/app-debug-v42.apk
 adb shell am force-stop com.ravnex.clip || true
 adb shell am start -W -n com.ravnex.clip/.MainActivity \
   --ez ravnex_upgrade_probe true \
   --es probe_phase "verify"
 sleep 4
-adb exec-out "run-as com.ravnex.clip cat files/e2e/upgrade_probe_verify.json" > "$EVIDENCE_DIR/upgrade_probe_v41_verify.json"
-cat "$EVIDENCE_DIR/upgrade_probe_v41_verify.json"
+adb exec-out "run-as com.ravnex.clip cat files/e2e/upgrade_probe_verify.json" > "$EVIDENCE_DIR/upgrade_probe_v42_verify.json"
+cat "$EVIDENCE_DIR/upgrade_probe_v42_verify.json"
 
-python3 - "$EVIDENCE_DIR/upgrade_probe_v40_seed.json" "$EVIDENCE_DIR/upgrade_probe_v41_verify.json" <<'PY'
+python3 - "$EVIDENCE_DIR/upgrade_probe_v41_seed.json" "$EVIDENCE_DIR/upgrade_probe_v42_verify.json" <<'PY'
 import json, sys
-v40 = json.load(open(sys.argv[1], encoding="utf-8"))
-v41 = json.load(open(sys.argv[2], encoding="utf-8"))
-assert v40["versionCode"] == 40 and v40["foundSentinelJob"] and v40["foundSentinelStyle"], f"Seed failed: {v40}"
-assert v41["versionCode"] == 41 and v41["foundSentinelJob"] and v41["foundSentinelStyle"] and v41["preservedAspectRatio"] and v41["preservedV4SubtitleStyle"], f"In-place upgrade lost V4 data: {v41}"
-print("EMULATOR_IN_PLACE_UPGRADE_V40_TO_V41_DATA_PRESERVED_OK")
+v41 = json.load(open(sys.argv[1], encoding="utf-8"))
+v42 = json.load(open(sys.argv[2], encoding="utf-8"))
+assert v41["versionCode"] == 41 and v41["foundSentinelJob"] and v41["foundSentinelStyle"], f"Seed failed: {v41}"
+assert v42["versionCode"] == 42 and v42["foundSentinelJob"] and v42["foundSentinelStyle"] and v42["preservedAspectRatio"] and v42["preservedV4SubtitleStyle"], f"In-place upgrade lost V4.1 data: {v42}"
+print("EMULATOR_IN_PLACE_UPGRADE_V41_TO_V42_DATA_PRESERVED_OK")
 PY
 
-echo "=== ALL V4 MULTI-FORMAT ANDROID E2E MP4, PODCAST, GROUP, GAMING, TUTORIAL, PSNR/SSIM & UPGRADE TESTS PASSED! ==="
+echo "=== ALL V4.1 SMART CROP & MULTI-FORMAT ANDROID E2E MP4, V4 VS V4.1, ROTATED, CUSTOM, PSNR/SSIM & v41->v42 UPGRADE TESTS PASSED! ==="

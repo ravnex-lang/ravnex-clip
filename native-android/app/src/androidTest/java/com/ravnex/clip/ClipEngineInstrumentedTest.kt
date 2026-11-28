@@ -63,26 +63,32 @@ class ClipEngineInstrumentedTest {
             )
         val renderer = SubtitleRenderer(style)
 
-        // 1. Verify Fixed-Size pagination keeps IDENTICAL rendered pixel font height for short vs long Turkish cues!
+        // 1. Verify Fixed-Size pagination keeps IDENTICAL rendered pixel font height for short vs long Turkish cues
+        //    AND verify V4.1 9:16 legibility boost vs 1:1 stability (preview == burn-in metrics)!
         val shortCue = SubtitleCue(startMs = 0L, endMs = 1500L, text = "Harika!")
         val longCue = SubtitleCue(
             startMs = 1600L,
             endMs = 6000L,
-            text = "RAVNEX Clip V4 sabit yazı boyutuyla uzun Türkçe cümleleri asla küçültmeden doğal parçalara ayırır ve ortalar."
+            text = "RAVNEX Clip V4.1 sabit yazı boyutuyla uzun Türkçe cümleleri asla küçültmeden doğal parçalara ayırır ve ortalar."
         )
         val prepared = renderer.prepareCuesForCanvas(listOf(shortCue, longCue), 1080, 1920)
         assertTrue("Long Turkish cue must paginate into >= 2 natural sub-cues", prepared.size >= 3)
-        val shortFontPx = renderer.measureRenderedFontSizePx(1080, 1920, prepared[0])
+        val shortFont9x16 = renderer.measureRenderedFontSizePx(1080, 1920, prepared[0])
+        val shortFont1x1 = renderer.measureRenderedFontSizePx(1080, 1080, shortCue)
+        assertTrue("9:16 font ($shortFont9x16) must be visibly larger than 1:1 ($shortFont1x1) for mobile legibility", shortFont9x16 > shortFont1x1 * 1.15f)
         for (i in 1 until prepared.size) {
             val subFontPx = renderer.measureRenderedFontSizePx(1080, 1920, prepared[i])
-            assertEquals("Fixed-Size mode must NOT jump/shrink between cues!", shortFontPx, subFontPx, 0.01f)
+            assertEquals("Fixed-Size mode must NOT jump/shrink between cues!", shortFont9x16, subFontPx, 0.01f)
         }
+        // Preview (360x640) vs Burn-In (1080x1920) exact 1:3 proportional metric parity!
+        val previewFont = renderer.measureRenderedFontSizePx(360, 640, prepared[0])
+        assertEquals("Preview & MP4 burn-in must scale identically (1:3)", shortFont9x16 / 3f, previewFont, 0.25f)
 
-        // 2. Verify independent per-line horizontal centering on 2 balanced lines
+        // 2. Verify independent per-line horizontal centering on 2 balanced lines at boosted 9:16 legibility size
         val twoLineCue = SubtitleCue(
             startMs = 0L,
             endMs = 4000L,
-            text = "Kısa giriş ve daha uzun Türkçe ikinci satır burada dengeli ortalanır"
+            text = "Kısa giriş ve uzun Türkçe ikinci satır"
         )
         val bmp = renderer.renderToBitmap(1080, 1920, twoLineCue, 500L)
         try {
@@ -394,6 +400,332 @@ class ClipEngineInstrumentedTest {
             val vttFile = File(outDir, "verify_subtitles.vtt").apply { writeText(SubtitleParser.toVtt(sampleSubs), Charsets.UTF_8) }
             assertTrue(srtFile.readText(Charsets.UTF_8).contains("00:00:00,000 -->"))
             assertTrue(vttFile.readText(Charsets.UTF_8).startsWith("WEBVTT"))
+        } finally {
+            cropEngine.close()
+        }
+    }
+
+    /**
+     * V4.1 Acceptance Suite (Section 9A-G):
+     *  - 5 multi-scene clips x 3 ratios (9:16, 4:5, 1:1) = 15 REAL 1080p MP4s mirroring real POCO X8 Pro failure modes
+     *  - Direct V4 Legacy vs V4.1 comparison renders on identical source & time ranges
+     *  - Order-independence verification ([9:16,4:5,1:1] == [1:1,4:5,9:16])
+     *  - Rotated 90-degree source video + Custom even resolution (960x1200)
+     *  - BALANCED vs HIGH real encoder bitrate progression check
+     *  - Emits timestamped ROI/mode/confidence/fallback debug trace JSON (zero PII/secrets)
+     */
+    @Test
+    fun v41FiveMultiSceneClipsThreeRatiosRotatedCustomAndLegacyComparison() = runBlocking {
+        val ctx = InstrumentationRegistry.getInstrumentation().targetContext
+        fun findFixture(name: String): File? = listOf(
+            File(ctx.filesDir, "e2e/$name"),
+            File(ctx.getExternalFilesDir(Environment.DIRECTORY_MOVIES), name)
+        ).firstOrNull { it.exists() }
+
+        val multiScene = findFixture("ravnex-multiscene-v41.mp4") ?: return@runBlocking
+        val rotatedFixture = findFixture("ravnex-rotated90.mp4")
+        val outDir = File(ctx.filesDir, "e2e_v41").apply { mkdirs() }
+        val engine = ClipRenderEngine()
+        val cropEngine = SmartCropEngine()
+
+        val debugRoot = org.json.JSONObject()
+        val clipsJson = org.json.JSONArray()
+
+        try {
+            // 1. Custom ratio (960x1200) + Rotated 90-degree source + BALANCED vs HIGH real encoder check
+            val customOut = File(outDir, "v41_custom_960x1200.mp4")
+            val customPlan = cropEngine.analyzeCropPlan(multiScene.absolutePath, 3000L, 6000L, CropMode.SMART_AUTO, targetAspect = 960f / 1200f)
+            val customRes = engine.renderClip(
+                ClipRenderRequest(
+                    sourcePath = multiScene.absolutePath, outputFile = customOut,
+                    startMs = 3000L, endMs = 6000L,
+                    aspectRatio = VideoAspectRatio.CUSTOM, outputWidth = 960, outputHeight = 1200,
+                    targetFps = 30, qualityProfile = QualityProfile.HIGH,
+                    cropMode = customPlan.resolvedMode, cropTrack = customPlan.track,
+                    subtitles = listOf(SubtitleCue(startMs = 200L, endMs = 2600L, text = "Özel 960×1200 boyut doğrulaması")),
+                    subtitleStyle = SubtitleStyle().withPreset(SubtitlePreset.WORD_PILL_ACCENT)
+                )
+            )
+            assertTrue("Custom 960x1200 render failed: ${customRes.errorMessage}", customRes.success)
+            assertEquals(960, customRes.info!!.width)
+            assertEquals(1200, customRes.info!!.height)
+
+            if (rotatedFixture != null) {
+                val rotOut = File(outDir, "v41_rotated90_upright.mp4")
+                val rotPlan = cropEngine.analyzeCropPlan(rotatedFixture.absolutePath, 0L, 3000L, CropMode.SMART_AUTO, targetAspect = 9f / 16f)
+                assertEquals("Rotated 90-deg portrait source -> 9:16 must select FIT upright", CropMode.FIT, rotPlan.resolvedMode)
+                val rotRes = engine.renderClip(
+                    ClipRenderRequest(
+                        sourcePath = rotatedFixture.absolutePath, outputFile = rotOut,
+                        startMs = 0L, endMs = 3000L,
+                        aspectRatio = VideoAspectRatio.VERTICAL_9_16, outputWidth = 1080, outputHeight = 1920,
+                        targetFps = 30, qualityProfile = QualityProfile.HIGH,
+                        cropMode = rotPlan.resolvedMode, cropTrack = rotPlan.track,
+                        subtitles = listOf(SubtitleCue(startMs = 200L, endMs = 2600L, text = "Döndürülmüş 90° kaynak dikey doğrulama")),
+                        subtitleStyle = SubtitleStyle().withPreset(SubtitlePreset.MODERN_BOLD)
+                    )
+                )
+                assertTrue("Rotated 90-deg render failed: ${rotRes.errorMessage}", rotRes.success)
+                assertEquals(1080, rotRes.info!!.width)
+                assertEquals(1920, rotRes.info!!.height)
+            }
+
+            // Quality Profile reachability: BALANCED vs HIGH on identical 3s close-up scene
+            val brBalOut = File(outDir, "v41_quality_balanced.mp4")
+            val brHighOut = File(outDir, "v41_quality_high.mp4")
+            val soloPlan = cropEngine.analyzeCropPlan(multiScene.absolutePath, 3000L, 6000L, CropMode.SMART_AUTO, targetAspect = 9f / 16f)
+            val balRes = engine.renderClip(
+                ClipRenderRequest(
+                    sourcePath = multiScene.absolutePath, outputFile = brBalOut,
+                    startMs = 3000L, endMs = 6000L,
+                    aspectRatio = VideoAspectRatio.VERTICAL_9_16, outputWidth = 1080, outputHeight = 1920,
+                    targetFps = 30, qualityProfile = QualityProfile.BALANCED,
+                    cropMode = soloPlan.resolvedMode, cropTrack = soloPlan.track
+                )
+            )
+            val highRes = engine.renderClip(
+                ClipRenderRequest(
+                    sourcePath = multiScene.absolutePath, outputFile = brHighOut,
+                    startMs = 3000L, endMs = 6000L,
+                    aspectRatio = VideoAspectRatio.VERTICAL_9_16, outputWidth = 1080, outputHeight = 1920,
+                    targetFps = 30, qualityProfile = QualityProfile.HIGH,
+                    cropMode = soloPlan.resolvedMode, cropTrack = soloPlan.track
+                )
+            )
+            assertTrue("BALANCED render failed", balRes.success)
+            assertTrue("HIGH render failed", highRes.success)
+            assertTrue("Target bitrate HIGH (${highRes.info!!.targetBitrateKbps}) must exceed BALANCED (${balRes.info!!.targetBitrateKbps})",
+                highRes.info!!.targetBitrateKbps > balRes.info!!.targetBitrateKbps)
+            debugRoot.put("qualityProfileCheck", org.json.JSONObject()
+                .put("balancedTargetKbps", balRes.info!!.targetBitrateKbps)
+                .put("balancedActualKbps", balRes.info!!.bitrateKbps)
+                .put("highTargetKbps", highRes.info!!.targetBitrateKbps)
+                .put("highActualKbps", highRes.info!!.bitrateKbps))
+
+            // 2. 5 Multi-Scene Clips x 3 Ratios (9:16, 4:5, 1:1) = 15 REAL 1080p MP4s!
+            data class ClipSpec(
+                val idx: Int,
+                val startMs: Long,
+                val endMs: Long,
+                val contentType: VideoContentType,
+                val label: String,
+                val compareLegacyRatios: Set<VideoAspectRatio>
+            )
+            val specs = listOf(
+                ClipSpec(1, 0L, 6000L, VideoContentType.ENTERTAINMENT_MULTI, "group3_to_solo", setOf(VideoAspectRatio.VERTICAL_9_16, VideoAspectRatio.SQUARE_1_1)),
+                ClipSpec(2, 6000L, 12000L, VideoContentType.VLOG, "right_to_left_hardcut", setOf(VideoAspectRatio.VERTICAL_9_16)),
+                ClipSpec(3, 12000L, 18000L, VideoContentType.PODCAST_INTERVIEW, "duo_split_to_solo_exit", setOf(VideoAspectRatio.PORTRAIT_4_5, VideoAspectRatio.SQUARE_1_1)),
+                ClipSpec(4, 18000L, 24000L, VideoContentType.ENTERTAINMENT_MULTI, "close_duo_to_group3", setOf(VideoAspectRatio.SQUARE_1_1)),
+                ClipSpec(5, 24000L, 30000L, VideoContentType.ENTERTAINMENT_MULTI, "wide_group3_to_closeup", setOf(VideoAspectRatio.VERTICAL_9_16))
+            )
+            val targetRatios = listOf(
+                Triple(VideoAspectRatio.VERTICAL_9_16, 1080, 1920),
+                Triple(VideoAspectRatio.PORTRAIT_4_5, 1080, 1350),
+                Triple(VideoAspectRatio.SQUARE_1_1, 1080, 1080)
+            )
+            val turkishClipCues = listOf(
+                SubtitleCue(startMs = 150L, endMs = 1600L, text = "Kısa!"),
+                SubtitleCue(startMs = 1750L, endMs = 3600L, text = "Sahne değiştiğinde kadraj anında net konuşmacıya geçer."),
+                SubtitleCue(startMs = 3750L, endMs = 5700L, text = "V4.1 sabit punto ve temiz bölünmüş ekran koruması.")
+            )
+
+            for (spec in specs) {
+                // Extract immutable source observations ONCE per clip (shared cleanly across 9:16, 4:5, 1:1!)
+                val sharedObs = cropEngine.extractClipObservations(
+                    sourcePath = multiScene.absolutePath,
+                    startMs = spec.startMs,
+                    endMs = spec.endMs,
+                    enableFaceDetection = true,
+                    sampleFps = 2.5f
+                )
+
+                // On Clip 3, also assert strict order independence: [9:16, 4:5, 1:1] == [1:1, 4:5, 9:16]!
+                if (spec.idx == 3) {
+                    val fwd = targetRatios.associate { (r, w, h) ->
+                        r to com.ravnex.clip.crop.CropTrackMath.planPerSceneCrop(sharedObs, CropMode.SMART_AUTO, w.toFloat() / h, spec.contentType)
+                    }
+                    val rev = targetRatios.reversed().associate { (r, w, h) ->
+                        r to com.ravnex.clip.crop.CropTrackMath.planPerSceneCrop(sharedObs, CropMode.SMART_AUTO, w.toFloat() / h, spec.contentType)
+                    }
+                    for ((r, _, _) in targetRatios) {
+                        assertEquals("Order independence mode mismatch on ${r.id}", fwd[r]!!.resolvedMode, rev[r]!!.resolvedMode)
+                        assertEquals("Order independence track size mismatch on ${r.id}", fwd[r]!!.track.size, rev[r]!!.track.size)
+                        for (k in fwd[r]!!.track.indices) {
+                            assertEquals(fwd[r]!!.track[k].activeMode, rev[r]!!.track[k].activeMode)
+                            assertEquals(fwd[r]!!.track[k].centerX, rev[r]!!.track[k].centerX, 0.0001f)
+                        }
+                    }
+                    debugRoot.put("orderIndependenceVerified", true)
+                }
+
+                for ((ratio, outW, outH) in targetRatios) {
+                    val ar = outW.toFloat() / outH.toFloat()
+                    val v41Plan = cropEngine.analyzeCropPlan(
+                        sourcePath = multiScene.absolutePath,
+                        startMs = spec.startMs,
+                        endMs = spec.endMs,
+                        mode = CropMode.SMART_AUTO,
+                        contentType = spec.contentType,
+                        targetAspect = ar,
+                        precomputedObservations = sharedObs
+                    )
+                    val v4LegacyPlan = com.ravnex.clip.crop.CropTrackMath.planV4LegacySingleMode(
+                        obsSet = sharedObs,
+                        targetAspect = ar,
+                        contentType = spec.contentType
+                    )
+
+                    // Strict V4.1 Acceptance Assertions per clip scenario!
+                    assertEquals("Zero split seam face-slicing violations allowed (clip${spec.idx} ${ratio.id})", 0, v41Plan.metrics.splitSeamViolationCount)
+                    assertEquals("Zero split duplicate panel violations allowed (clip${spec.idx} ${ratio.id})", 0, v41Plan.metrics.splitDuplicateViolationCount)
+
+                    when (spec.idx) {
+                        1, 5 -> {
+                            // 3-person group (0..3s) -> solo close-up (3..6s): MUST exit blur cleanly after cut!
+                            val postCutKf = com.ravnex.clip.crop.CropTrackMath.evaluateAt(v41Plan.track, 4500L)
+                            assertEquals("Clip ${spec.idx} (${ratio.id}) solo close-up after cut MUST be FACE_TRACK (not stuck blur!)",
+                                CropMode.FACE_TRACK, postCutKf.activeMode)
+                            assertTrue("Clip ${spec.idx} (${ratio.id}) must have >= 2 scenes (got ${v41Plan.sceneLogs.size})", v41Plan.sceneLogs.size >= 2)
+                            assertTrue("Clip ${spec.idx} (${ratio.id}) blurFrameRatio (${v41Plan.metrics.blurFrameRatio}) must be < 0.65", v41Plan.metrics.blurFrameRatio < 0.65f)
+                        }
+                        2 -> {
+                            // Right speaker (0..3s) -> Left speaker (3..6s): MUST snap left after cut (never stuck on empty right door!)
+                            val preCutKf = com.ravnex.clip.crop.CropTrackMath.evaluateAt(v41Plan.track, 1500L)
+                            val postCutKf = com.ravnex.clip.crop.CropTrackMath.evaluateAt(v41Plan.track, 4500L)
+                            assertTrue("Clip 2 (${ratio.id}) pre-cut must focus right speaker (>0.58, got ${preCutKf.centerX})", preCutKf.centerX >= 0.58f)
+                            assertTrue("Clip 2 (${ratio.id}) post-cut must snap to left speaker (<0.42, got ${postCutKf.centerX})", postCutKf.centerX <= 0.42f)
+                        }
+                        3 -> {
+                            // 2-speaker podcast (0..3s) -> Woman exits, Man solo (3..6s): split during duo, FACE_TRACK after exit!
+                            val preExitKf = com.ravnex.clip.crop.CropTrackMath.evaluateAt(v41Plan.track, 1500L)
+                            val postExitKf = com.ravnex.clip.crop.CropTrackMath.evaluateAt(v41Plan.track, 4800L)
+                            assertEquals("Clip 3 (${ratio.id}) duo section must be valid SPLIT_SCREEN", CropMode.SPLIT_SCREEN, preExitKf.activeMode)
+                            assertEquals("Clip 3 (${ratio.id}) after speaker exits MUST exit split to FACE_TRACK", CropMode.FACE_TRACK, postExitKf.activeMode)
+                        }
+                        4 -> {
+                            // Close duo in center (0..3s) -> 3-person group (3..6s): on 1:1 close duo fits single crisp frame (zero blur/seam)!
+                            if (ratio == VideoAspectRatio.SQUARE_1_1) {
+                                val duoKf = com.ravnex.clip.crop.CropTrackMath.evaluateAt(v41Plan.track, 1500L)
+                                assertEquals("Clip 4 (1:1) close duo must use crisp unsplit FACE_TRACK (no seam/blur)", CropMode.FACE_TRACK, duoKf.activeMode)
+                            }
+                        }
+                    }
+
+                    val outFile = File(outDir, "v41_clip${spec.idx}_${ratio.fileTag}.mp4")
+                    val res = engine.renderClip(
+                        ClipRenderRequest(
+                            sourcePath = multiScene.absolutePath,
+                            outputFile = outFile,
+                            startMs = spec.startMs,
+                            endMs = spec.endMs,
+                            resolution = ResolutionPreset.FHD_1080P,
+                            aspectRatio = ratio,
+                            outputWidth = outW,
+                            outputHeight = outH,
+                            targetFps = 30,
+                            qualityProfile = QualityProfile.HIGH,
+                            cropMode = v41Plan.resolvedMode,
+                            cropTrack = v41Plan.track,
+                            subtitles = turkishClipCues,
+                            subtitleStyle = SubtitleStyle().withPreset(SubtitlePreset.HORMOZI_YELLOW)
+                        )
+                    )
+                    assertTrue("V4.1 render failed for clip${spec.idx}_${ratio.fileTag}: ${res.errorMessage}", res.success)
+                    assertEquals(outW, res.info!!.width)
+                    assertEquals(outH, res.info!!.height)
+                    assertTrue("Health check failed on clip${spec.idx}_${ratio.fileTag}", res.info!!.healthCheckPassed)
+
+                    // Render matching V4 Legacy baseline MP4 on showcase comparison pairs for side-by-side contact sheets!
+                    var legacyFileName = ""
+                    if (ratio in spec.compareLegacyRatios) {
+                        val legacyFile = File(outDir, "v4legacy_clip${spec.idx}_${ratio.fileTag}.mp4")
+                        val legRes = engine.renderClip(
+                            ClipRenderRequest(
+                                sourcePath = multiScene.absolutePath,
+                                outputFile = legacyFile,
+                                startMs = spec.startMs,
+                                endMs = spec.endMs,
+                                resolution = ResolutionPreset.FHD_1080P,
+                                aspectRatio = ratio,
+                                outputWidth = outW,
+                                outputHeight = outH,
+                                targetFps = 30,
+                                qualityProfile = QualityProfile.HIGH,
+                                cropMode = v4LegacyPlan.resolvedMode,
+                                cropTrack = v4LegacyPlan.track,
+                                subtitles = turkishClipCues,
+                                subtitleStyle = SubtitleStyle().withPreset(SubtitlePreset.HORMOZI_YELLOW)
+                            )
+                        )
+                        assertTrue("V4 legacy compare render failed for clip${spec.idx}_${ratio.fileTag}", legRes.success)
+                        legacyFileName = legacyFile.name
+                    }
+
+                    // Emit full timestamped debug telemetry (ROI/mode/confidence/fallback — zero PII/secrets)
+                    val scenesArr = org.json.JSONArray()
+                    v41Plan.sceneLogs.forEach { sl ->
+                        scenesArr.put(org.json.JSONObject()
+                            .put("sceneId", sl.sceneId)
+                            .put("startMs", sl.startMs)
+                            .put("endMs", sl.endMs)
+                            .put("mode", sl.mode.name)
+                            .put("reason", sl.reason)
+                            .put("avgConfidence", sl.avgConfidence.toDouble())
+                            .put("avgFaceCount", sl.avgFaceCount.toDouble())
+                            .put("splitStackedVertical", sl.splitStackedVertical ?: org.json.JSONObject.NULL)
+                            .put("blurFgWidth", sl.blurForegroundBox?.width?.toDouble() ?: 1.0)
+                            .put("fallbackApplied", sl.fallbackApplied))
+                    }
+                    val kfArr = org.json.JSONArray()
+                    v41Plan.track.forEach { kf ->
+                        kfArr.put(org.json.JSONObject()
+                            .put("tMs", kf.timeMs)
+                            .put("mode", (kf.activeMode ?: v41Plan.resolvedMode).name)
+                            .put("cx", kf.centerX.toDouble())
+                            .put("cy", kf.centerY.toDouble())
+                            .put("zoom", kf.zoom.toDouble())
+                            .put("secX", kf.secondaryX.toDouble())
+                            .put("secY", kf.secondaryY.toDouble())
+                            .put("secZoom", kf.secondaryZoom.toDouble())
+                            .put("fgL", kf.fgLeft.toDouble())
+                            .put("fgW", kf.fgWidth.toDouble())
+                            .put("cut", kf.isSceneCut)
+                            .put("conf", kf.confidence.toDouble())
+                            .put("sceneId", kf.sceneId))
+                    }
+                    clipsJson.put(org.json.JSONObject()
+                        .put("clipIndex", spec.idx)
+                        .put("scenario", spec.label)
+                        .put("aspectRatio", ratio.id)
+                        .put("file", outFile.name)
+                        .put("legacyCompareFile", legacyFileName)
+                        .put("startMs", spec.startMs)
+                        .put("endMs", spec.endMs)
+                        .put("width", res.info!!.width)
+                        .put("height", res.info!!.height)
+                        .put("bitrateKbps", res.info!!.bitrateKbps)
+                        .put("targetBitrateKbps", res.info!!.targetBitrateKbps)
+                        .put("v41ResolvedMode", v41Plan.resolvedMode.name)
+                        .put("v41SceneCount", v41Plan.metrics.sceneCount)
+                        .put("v41ModeSwitches", v41Plan.metrics.modeSwitchCount)
+                        .put("v41BlurRatio", v41Plan.metrics.blurFrameRatio.toDouble())
+                        .put("v41SplitRatio", v41Plan.metrics.splitFrameRatio.toDouble())
+                        .put("v41FaceInFrameRatio", v41Plan.metrics.faceInFrameRatio.toDouble())
+                        .put("v41SeamViolations", v41Plan.metrics.splitSeamViolationCount)
+                        .put("v41DupViolations", v41Plan.metrics.splitDuplicateViolationCount)
+                        .put("v4LegacyMode", v4LegacyPlan.resolvedMode.name)
+                        .put("v4LegacyBlurRatio", v4LegacyPlan.metrics.blurFrameRatio.toDouble())
+                        .put("v4LegacySeamViolations", v4LegacyPlan.metrics.splitSeamViolationCount)
+                        .put("v4LegacyDupViolations", v4LegacyPlan.metrics.splitDuplicateViolationCount)
+                        .put("scenes", scenesArr)
+                        .put("keyframes", kfArr))
+                }
+            }
+
+            debugRoot.put("totalV41MultiSceneMp4s", clipsJson.length())
+            debugRoot.put("clips", clipsJson)
+            File(outDir, "v41_crop_debug_trace.json").writeText(debugRoot.toString(2), Charsets.UTF_8)
+            assertEquals("Must generate all 5 clips x 3 ratios = 15 real MP4s", 15, clipsJson.length())
         } finally {
             cropEngine.close()
         }
