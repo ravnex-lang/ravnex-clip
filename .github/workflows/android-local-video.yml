@@ -12,9 +12,22 @@ permissions:
   contents: read
 jobs:
   mp4:
-    name: V4.2 AI Director (Shot Accuracy, ±3-Frame Cuts, V4.1 vs V4.2 A/B, VFR/SAR), Multi-Scene & PSNR/SSIM
+    name: "V4.2 E2E — ${{ matrix.label }}"
     runs-on: ubuntu-latest
     timeout-minutes: 55
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - suite: director
+            label: "AI Director (Shot P/R, ±3-Frame Cuts, V4.1 vs V4.2 A/B, VFR/SAR) & 26 Subtitles"
+            artifact: RAVNEX-CLIP-V4.2-Director-AB-Evidence
+          - suite: v41_multiscene
+            label: "5x3 Multi-Scene 15 MP4s, Rotated 90-Deg, Custom Ratio & Legacy Sheets"
+            artifact: RAVNEX-CLIP-V4.2-MultiScene-15MP4-Evidence
+          - suite: formats_psnr
+            label: "All 8 Ratios, 360p-1080p, 24/30/45/60 FPS, Gaming/Group/Tutorial & PSNR/SSIM"
+            artifact: RAVNEX-CLIP-V4.2-Formats-PSNR-Evidence
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -334,7 +347,7 @@ jobs:
         run: |
           gradle :app:assembleDebug :app:assembleDebugAndroidTest -PravnexVersionCode=42 -PravnexVersionName=4.2.0 --no-daemon --stacktrace
           df -h /
-      - name: Run V4.2 AI Director, V4.1 vs V4.2 A/B, ±3-Frame Cuts, VFR/SAR, Multi-Scene & PSNR/SSIM Suite
+      - name: "Run V4.2 Instrumented Suite (${{ matrix.suite }})"
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 30
@@ -344,12 +357,12 @@ jobs:
           disk-size: 4000M
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
-          script: bash .github/scripts/offline_mp4_test.sh instrumented
-      - name: Upload V4.2 AI Director A/B MP4s, ±3-Frame Cut Strips, PTS Telemetry JSON, Multi-Scene & PSNR/SSIM
+          script: bash .github/scripts/offline_mp4_test.sh ${{ matrix.suite }}
+      - name: "Upload ${{ matrix.artifact }}"
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: RAVNEX-CLIP-V4.2-Director-AB-Evidence
+          name: ${{ matrix.artifact }}
           path: |
             /tmp/ravnex-evidence/
           if-no-files-found: warn

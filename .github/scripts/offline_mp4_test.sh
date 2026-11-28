@@ -13,28 +13,36 @@ if [ "$SUITE_MODE" != "app_flows" ]; then
 fi
 
 echo "=== 1b. Staging Realistic V4.2 Director, VFR, SAR & Regression Fixtures ==="
-if [ "$SUITE_MODE" = "app_flows" ]; then
-  FIXTURES=(
-    ravnex-fixture.mp4
-    ravnex-podcast-2speaker.mp4
-    ravnex-short-17s.mp4
-  )
-else
-  FIXTURES=(
-    ravnex-fixture.mp4
-    ravnex-podcast-2speaker.mp4
-    ravnex-group-3person.mp4
-    ravnex-gaming-hud.mp4
-    ravnex-portrait-9x16.mp4
-    ravnex-tutorial-screen.mp4
-    ravnex-short-17s.mp4
-    ravnex-multiscene-v41.mp4
-    ravnex-rotated90.mp4
-    ravnex-director-v42.mp4
-    ravnex-vfr-cut-v42.mp4
-    ravnex-sar-anamorphic-v42.mp4
-  )
-fi
+case "$SUITE_MODE" in
+  app_flows)
+    FIXTURES=(ravnex-fixture.mp4 ravnex-podcast-2speaker.mp4 ravnex-short-17s.mp4)
+    ;;
+  director)
+    FIXTURES=(ravnex-director-v42.mp4 ravnex-vfr-cut-v42.mp4 ravnex-sar-anamorphic-v42.mp4)
+    ;;
+  v41_multiscene)
+    FIXTURES=(ravnex-multiscene-v41.mp4 ravnex-rotated90.mp4)
+    ;;
+  formats_psnr)
+    FIXTURES=(ravnex-fixture.mp4 ravnex-podcast-2speaker.mp4 ravnex-group-3person.mp4 ravnex-gaming-hud.mp4 ravnex-portrait-9x16.mp4 ravnex-tutorial-screen.mp4 ravnex-short-17s.mp4)
+    ;;
+  *)
+    FIXTURES=(
+      ravnex-fixture.mp4
+      ravnex-podcast-2speaker.mp4
+      ravnex-group-3person.mp4
+      ravnex-gaming-hud.mp4
+      ravnex-portrait-9x16.mp4
+      ravnex-tutorial-screen.mp4
+      ravnex-short-17s.mp4
+      ravnex-multiscene-v41.mp4
+      ravnex-rotated90.mp4
+      ravnex-director-v42.mp4
+      ravnex-vfr-cut-v42.mp4
+      ravnex-sar-anamorphic-v42.mp4
+    )
+    ;;
+esac
 for name in "${FIXTURES[@]}"; do
   adb push "/tmp/$name" "/data/local/tmp/$name"
 done
@@ -45,9 +53,21 @@ done
 adb shell "run-as com.ravnex.clip ls -lh files/e2e/"
 
 if [ "$SUITE_MODE" != "app_flows" ]; then
-echo "=== 2. Running V4.1 Instrumented Tests (Subtitles/26 Presets, All 8 Ratios+Res+FPS, & 5x3=15 Multi-Scene MP4s + V4 Legacy Comparison) ==="
+INSTR_CLASS="com.ravnex.clip.ClipEngineInstrumentedTest"
+case "$SUITE_MODE" in
+  director)
+    INSTR_CLASS="com.ravnex.clip.ClipEngineInstrumentedTest#v42DirectorShotAccuracyPtsSyncCfrVfrSarAndV41VsV42AbComparison,com.ravnex.clip.ClipEngineInstrumentedTest#subtitleRendererCentersEveryTurkishLineIndependentlyKeepsFixedFontSizeAndRendersAll26Presets"
+    ;;
+  v41_multiscene)
+    INSTR_CLASS="com.ravnex.clip.ClipEngineInstrumentedTest#v41FiveMultiSceneClipsThreeRatiosRotatedCustomAndLegacyComparison"
+    ;;
+  formats_psnr)
+    INSTR_CLASS="com.ravnex.clip.ClipEngineInstrumentedTest#renderEngineExportsAllMandatoryFormatsResolutionsFpsScenesAndMultiRatioCovers"
+    ;;
+esac
+echo "=== 2. Running Instrumented Suite ($SUITE_MODE): $INSTR_CLASS ==="
 adb shell am instrument -w -r \
-  -e class com.ravnex.clip.ClipEngineInstrumentedTest \
+  -e class "$INSTR_CLASS" \
   com.ravnex.clip.test/androidx.test.runner.AndroidJUnitRunner | tee "$EVIDENCE_DIR/instrumented-test.log"
 
 if grep -q 'FAILURES!!!' "$EVIDENCE_DIR/instrumented-test.log" || ! grep -q 'OK (' "$EVIDENCE_DIR/instrumented-test.log"; then
@@ -57,6 +77,7 @@ if grep -q 'FAILURES!!!' "$EVIDENCE_DIR/instrumented-test.log" || ! grep -q 'OK 
   exit 1
 fi
 
+if [ "$SUITE_MODE" = "formats_psnr" ] || [ "$SUITE_MODE" = "instrumented" ] || [ "$SUITE_MODE" = "all" ]; then
 echo "=== 3. Pulling & Verifying EVERY Mandatory Format, Resolution & FPS MP4 with ffprobe + Extracting Visual Inspection Frames ==="
 verify_mp4() {
   local tag="$1"
@@ -152,7 +173,9 @@ print(f"OBJECTIVE VIDEO FIDELITY: SSIM={ssim:.4f}, PSNR={psnr:.2f} dB")
 assert ssim >= 0.90, f"SSIM too low ({ssim:.4f}) — unexpected video distortion/blur!"
 assert psnr >= 28.0, f"PSNR too low ({psnr:.2f} dB) — excessive compression artifacting!"
 PY
+fi
 
+if [ "$SUITE_MODE" = "v41_multiscene" ] || [ "$SUITE_MODE" = "instrumented" ] || [ "$SUITE_MODE" = "all" ]; then
 echo "=== 3c. Pulling & Verifying V4.1 15 Multi-Scene MP4s (5 Clips x 3 Ratios), Custom 960x1200, Rotated 90-Deg, Bitrate Profiles, V4 vs V4.1 Contact Sheets & Independent Ground-Truth Checks ==="
 mkdir -p "$EVIDENCE_DIR/v41"
 adb exec-out "run-as com.ravnex.clip cat files/e2e_v41/v41_crop_debug_trace.json" > "$EVIDENCE_DIR/v41_crop_debug_trace.json"
@@ -387,7 +410,9 @@ sub_sheet.paste(im_1x1.resize((vw, h2), Image.Resampling.LANCZOS), (vw + 32, 56)
 sub_sheet.save(os.path.join(v41_dir, "compare_subtitles_9x16_vs_1x1.png"))
 print("V4.1_GROUND_TRUTH_AND_CONTACT_SHEETS_VERIFIED_OK")
 PY
+fi
 
+if [ "$SUITE_MODE" = "director" ] || [ "$SUITE_MODE" = "instrumented" ] || [ "$SUITE_MODE" = "all" ]; then
 echo "=== 3d. Pulling & Verifying V4.2 AI Director Telemetry, Shot P/R, ±3-Frame Cut Strips, VFR/SAR & Side-by-Side V4.1 vs V4.2 A/B MP4s ==="
 mkdir -p "$EVIDENCE_DIR/v42"
 adb exec-out "run-as com.ravnex.clip cat files/e2e_v42/v42_director_telemetry.json" > "$EVIDENCE_DIR/v42_director_telemetry.json"
@@ -560,9 +585,10 @@ extract_exact_frame(os.path.join(v42_dir, "v42_sar_anamorphic_9x16.mp4"), 30, os
 extract_exact_frame(os.path.join(v42_dir, "v42_sar_anamorphic_9x16.mp4"), 90, os.path.join(v42_dir, "v42_sar_post_frame.png"))
 print("V4.2_DIRECTOR_TELEMETRY_CUTSTRIPS_AND_AB_MP4S_VERIFIED_OK")
 PY
+fi
 
-if [ "$SUITE_MODE" = "instrumented" ]; then
-  echo "=== V4.2 AI DIRECTOR, V4.1 VS V4.2 A/B, ±3-FRAME CUTS, VFR/SAR, MULTI-SCENE & PSNR/SSIM SUITE PASSED! ==="
+if [ "$SUITE_MODE" = "instrumented" ] || [ "$SUITE_MODE" = "director" ] || [ "$SUITE_MODE" = "v41_multiscene" ] || [ "$SUITE_MODE" = "formats_psnr" ]; then
+  echo "=== V4.2 INSTRUMENTED SUITE ($SUITE_MODE) PASSED! ==="
   exit 0
 fi
 fi
