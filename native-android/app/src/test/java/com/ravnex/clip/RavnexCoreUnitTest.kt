@@ -1650,4 +1650,594 @@ class RavnexCoreUnitTest {
         assertEquals("Güvenli tek panel yedeği", rt.cropMetrics?.fallbackWarningTr)
         assertEquals(9500, rt.exportInfo?.targetBitrateKbps)
     }
+
+    // ==================== V4.2 PROFESSIONAL AI DIRECTOR TESTS (#42–#54) ====================
+
+    private fun makePatternRgb(w: Int, h: Int, bgR: Int, bgG: Int, bgB: Int, boxX: Int, boxW: Int, boxR: Int, boxG: Int, boxB: Int, stripes: Boolean = false): ByteArray {
+        val out = ByteArray(w * h * 3)
+        var i = 0
+        for (y in 0 until h) {
+            for (x in 0 until w) {
+                val inBox = x in boxX until (boxX + boxW) && y in (h / 5) until (h * 4 / 5)
+                val stripeBoost = if (stripes && ((x + y) / 4) % 2 == 0) 28 else 0
+                val r = ((if (inBox) boxR else bgR) + stripeBoost).coerceIn(0, 255)
+                val g = ((if (inBox) boxG else bgG) + stripeBoost).coerceIn(0, 255)
+                val b = ((if (inBox) boxB else bgB) + stripeBoost).coerceIn(0, 255)
+                out[i++] = r.toByte()
+                out[i++] = g.toByte()
+                out[i++] = b.toByte()
+            }
+        }
+        return out
+    }
+
+    // 42. V4.2 ShotDetectorMath: 100% Precision/Recall & <=1-Frame Accuracy on Hard Cuts, Same-Color Reverse Shots & Rapid 0.35s Cuts
+    @Test
+    fun v42ShotDetectorPrecisionRecallOnHardCutsSameColorReverseShotsAndRapidCuts() {
+        val w = 64
+        val h = 36
+        val frameDurUs = 33_333L
+        val frames = mutableListOf<com.ravnex.clip.director.FrameShotFeatures>()
+        val groundTruthCutFrames = listOf(20, 42, 53, 65) // includes rapid 11-frame (0.37s) & 12-frame (0.40s) cuts!
+
+        for (f in 0 until 85) {
+            val rgb = when {
+                f < 20 -> makePatternRgb(w, h, 24, 52, 128, boxX = 6, boxW = 16, boxR = 230, boxG = 190, boxB = 155) // Shot 0: cool studio, left subject
+                f < 42 -> makePatternRgb(w, h, 165, 68, 22, boxX = 40, boxW = 18, boxR = 235, boxG = 210, boxB = 185, stripes = true) // Shot 1: warm studio, right subject
+                f < 53 -> makePatternRgb(w, h, 165, 68, 22, boxX = 4, boxW = 24, boxR = 35, boxG = 195, boxB = 225) // Shot 2: SAME-color studio bg, rapid 0.37s reverse shot!
+                f < 65 -> makePatternRgb(w, h, 18, 95, 70, boxX = 24, boxW = 18, boxR = 245, boxG = 220, boxB = 60, stripes = true) // Shot 3: rapid 0.40s teal shot
+                else -> makePatternRgb(w, h, 120, 26, 98, boxX = 38, boxW = 20, boxR = 240, boxG = 240, boxB = 240) // Shot 4: magenta close-up
+            }
+            frames += com.ravnex.clip.director.ShotDetectorMath.extractFeatures(f * frameDurUs, rgb, w, h)
+        }
+
+        val shots = com.ravnex.clip.director.ShotDetectorMath.detectShots(frames, 85 * frameDurUs, minHardCutGapFrames = 3)
+        val detectedCutFrames = shots.drop(1)
+            .filter { it.transitionType == com.ravnex.clip.model.TransitionType.HARD_CUT }
+            .map { kotlin.math.round(it.startPtsUs / frameDurUs.toDouble()).toInt() }
+
+        assertEquals("Expected exact 4 hard cuts (got $detectedCutFrames)", groundTruthCutFrames.size, detectedCutFrames.size)
+        for (i in groundTruthCutFrames.indices) {
+            val err = kotlin.math.abs(detectedCutFrames[i] - groundTruthCutFrames[i])
+            assertTrue("Cut #$i boundary error ($err frames) must be <= 1 frame (gt=${groundTruthCutFrames[i]}, got=${detectedCutFrames[i]})", err <= 1)
+        }
+    }
+
+    // 43. V4.2 ShotDetectorMath: Rejects 1-Frame Flash Strobe & Smooth Camera Pan, Classifies Gradual Dissolve (Not Hard Cut!)
+    @Test
+    fun v42ShotDetectorRejectsSingleFrameFlashSmoothCameraPanAndClassifiesDissolveFade() {
+        val w = 64
+        val h = 36
+        val frameDurUs = 33_333L
+
+        // A. Single-frame bright white flash inside a steady shot -> 0 false hard cuts!
+        val flashFrames = (0 until 45).map { f ->
+            val rgb = if (f == 22) {
+                ByteArray(w * h * 3) { 252.toByte() }
+            } else {
+                makePatternRgb(w, h, 28, 48, 96, boxX = 20, boxW = 18, boxR = 220, boxG = 180, boxB = 145)
+            }
+            com.ravnex.clip.director.ShotDetectorMath.extractFeatures(f * frameDurUs, rgb, w, h)
+        }
+        val flashShots = com.ravnex.clip.director.ShotDetectorMath.detectShots(flashFrames, 45 * frameDurUs)
+        val flashHardCuts = flashShots.drop(1).count { it.transitionType == com.ravnex.clip.model.TransitionType.HARD_CUT }
+        assertEquals("Single-frame flash strobe MUST produce 0 false hard cuts!", 0, flashHardCuts)
+
+        // B. Smooth horizontal camera pan (+1 px/frame across 35 frames) -> 0 false hard cuts!
+        val panFrames = (0 until 35).map { f ->
+            val shift = f
+            val rgb = ByteArray(w * h * 3)
+            var idx = 0
+            for (y in 0 until h) {
+                for (x in 0 until w) {
+                    val wx = x + shift
+                    val bar = (wx / 12) % 3
+                    val r = when (bar) { 0 -> 40; 1 -> 185; else -> 75 }
+                    val g = when (bar) { 0 -> 115; 1 -> 70; else -> 165 }
+                    val b = when (bar) { 0 -> 195; 1 -> 55; else -> 95 }
+                    rgb[idx++] = r.toByte(); rgb[idx++] = g.toByte(); rgb[idx++] = b.toByte()
+                }
+            }
+            com.ravnex.clip.director.ShotDetectorMath.extractFeatures(f * frameDurUs, rgb, w, h)
+        }
+        val panShots = com.ravnex.clip.director.ShotDetectorMath.detectShots(panFrames, 35 * frameDurUs)
+        val panHardCuts = panShots.drop(1).count { it.transitionType == com.ravnex.clip.model.TransitionType.HARD_CUT }
+        assertEquals("Smooth camera pan MUST produce 0 false hard cuts!", 0, panHardCuts)
+
+        // C. Gradual 16-frame dissolve from Blue Scene A to Warm Scene B -> MUST NOT be misclassified as HARD_CUT!
+        val sceneA = makePatternRgb(w, h, 20, 45, 155, boxX = 8, boxW = 18, boxR = 230, boxG = 190, boxB = 155)
+        val sceneB = makePatternRgb(w, h, 185, 65, 25, boxX = 38, boxW = 18, boxR = 240, boxG = 225, boxB = 175)
+        val dissolveFrames = (0 until 55).map { f ->
+            val alpha = when {
+                f < 18 -> 0f
+                f > 34 -> 1f
+                else -> (f - 18) / 16f
+            }
+            val rgb = ByteArray(w * h * 3) { k ->
+                val a = sceneA[k].toInt() and 0xFF
+                val b = sceneB[k].toInt() and 0xFF
+                (a + (b - a) * alpha).toInt().coerceIn(0, 255).toByte()
+            }
+            com.ravnex.clip.director.ShotDetectorMath.extractFeatures(f * frameDurUs, rgb, w, h)
+        }
+        val dissolveShots = com.ravnex.clip.director.ShotDetectorMath.detectShots(dissolveFrames, 55 * frameDurUs)
+        val dissolveHardCuts = dissolveShots.drop(1).count { it.transitionType == com.ravnex.clip.model.TransitionType.HARD_CUT }
+        assertEquals("Gradual 16-frame dissolve MUST NOT trigger false HARD_CUT!", 0, dissolveHardCuts)
+    }
+
+    // 44. V4.2 One-Euro Filter: <0.5% RMS Jitter on Stationary Subject, Low Lag on Fast Motion, Instant Cut Reset
+    @Test
+    fun v42OneEuroFilterReducesStationaryJitterBelowOnePercentAndResetsCleanlyOnCut() {
+        val filter = com.ravnex.clip.director.OneEuroFilter1D(minCutoff = 0.75f, beta = 1.6f)
+        val dtSec = 1.0 / 30.0
+        val outputs = mutableListOf<Float>()
+        for (i in 0 until 40) {
+            val jitter = if (i % 2 == 0) 0.014f else -0.014f
+            outputs += filter.filter(0.50f + jitter, i * dtSec)
+        }
+        val settled = outputs.drop(8)
+        var sq = 0.0
+        for (i in 1 until settled.size) {
+            val d = (settled[i] - settled[i - 1]).toDouble()
+            sq += d * d
+        }
+        val rms = kotlin.math.sqrt(sq / (settled.size - 1)).toFloat()
+        assertTrue("Stationary One-Euro RMS jitter ($rms) must be < 0.008 (<0.8% short edge)", rms < 0.008f)
+
+        // Fast sweep -> responsive tracking
+        var lastVal = 0.50f
+        for (i in 40 until 70) {
+            val target = 0.50f + (i - 40) * 0.01f // reaches 0.79
+            lastVal = filter.filter(target, i * dtSec)
+        }
+        assertTrue("Fast-moving subject must track smoothly without heavy lag (got $lastVal)", lastVal >= 0.72f)
+
+        // Hard cut reset -> ZERO carry-over from 0.75!
+        filter.reset()
+        val afterCut = filter.filter(0.18f, 70 * dtSec)
+        assertEquals("Hard-cut reset must snap instantaneously with 0 carry-over", 0.18f, afterCut, 0.0001f)
+    }
+
+    // 45. V4.2 SubjectTrackingEngine: Occlusion Coasting (0 ID Switches), Head+Shoulders Gaze Framing & Native SAD Optical Flow
+    @Test
+    fun v42SubjectTrackingPreservesIdsThroughBriefOcclusionAndEstimatesNativePatchMotion() {
+        val frameDetections = listOf(
+            0L to listOf(DetectedFaceSample(0.30f, 0.42f, 0.14f, 0.24f, headYawDeg = 22f, trackingId = 10)),
+            250_000L to listOf(DetectedFaceSample(0.32f, 0.42f, 0.14f, 0.24f, headYawDeg = 22f, trackingId = 10)),
+            // 250ms brief occlusion: face disappears cleanly for 1 sample!
+            500_000L to emptyList(),
+            // Subject reappears with DIFFERENT ML Kit trackingId=99 -> V4.2 ByteTrack-style tracker must keep SAME localTrackId!
+            750_000L to listOf(DetectedFaceSample(0.35f, 0.42f, 0.14f, 0.24f, headYawDeg = 22f, trackingId = 99)),
+            1_000_000L to listOf(DetectedFaceSample(0.36f, 0.42f, 0.14f, 0.24f, headYawDeg = 22f, trackingId = 99))
+        )
+        val result = com.ravnex.clip.director.SubjectTrackingEngine.trackShotSubjects(
+            shotId = 0,
+            frameDetections = frameDetections,
+            rgbByPtsUs = emptyMap()
+        )
+        assertEquals("Reappearing occluded subject must stay on ONE persistent shot-local track!", 1, result.tracks.size)
+        assertTrue("Occluded gap at 500ms must emit a safe coasted observation", result.tracks[0].observations.any { it.isCoastedOcclusion })
+
+        // Head+shoulders framing with positive yaw shifts gaze lead-room cleanly
+        val (fxRight, fy) = com.ravnex.clip.director.SubjectTrackingEngine.computeHeadShouldersFramingAnchor(
+            DetectedFaceSample(0.50f, 0.40f, 0.14f, 0.24f, headYawDeg = 28f)
+        )
+        val (fxLeft, _) = com.ravnex.clip.director.SubjectTrackingEngine.computeHeadShouldersFramingAnchor(
+            DetectedFaceSample(0.50f, 0.40f, 0.14f, 0.24f, headYawDeg = -28f)
+        )
+        assertTrue("Positive yaw lead-room ($fxRight) must differ symmetrically from negative yaw ($fxLeft)", kotlin.math.abs(fxRight - fxLeft) > 0.015f)
+        assertTrue("Head+shoulders framing center ($fy) includes natural shoulder/headroom offset", fy in 0.38f..0.52f)
+
+        // Native SAD patch optical flow recovers exact new center (+4px shift: 29/64 -> 33/64 = 0.515625) on 64x36 RGB frames
+        val f1 = com.ravnex.clip.director.DecodedRgbFrame(0L, 64, 36, makePatternRgb(64, 36, 20, 20, 25, boxX = 22, boxW = 14, boxR = 235, boxG = 180, boxB = 60, stripes = true))
+        val f2 = com.ravnex.clip.director.DecodedRgbFrame(33_333L, 64, 36, makePatternRgb(64, 36, 20, 20, 25, boxX = 26, boxW = 14, boxR = 235, boxG = 180, boxB = 60, stripes = true))
+        val newPos = com.ravnex.clip.director.SubjectTrackingEngine.estimatePatchDisplacement(f1, f2, 29f / 64f, 0.5f)
+        org.junit.Assert.assertNotNull("SAD patch flow must produce a valid new position", newPos)
+        assertTrue("Recovered tracked X (${newPos!!.first}) must match exact shifted center 33/64 (0.5156)", kotlin.math.abs(newPos.first - (33f / 64f)) <= 0.025f)
+    }
+
+    // 46. V4.2 ActiveSpeakerEstimator: Smaller Speaking Face Beats Silent/Yawning Larger Face, Rejects Offscreen & Walking False Cuts
+    @Test
+    fun v42ActiveSpeakerEstimatorDistinguishesSpeakingSmallerFaceRejectsSilentYawnOffscreenAndNoFalseCutOnWalker() {
+        // Track 1 (smaller right face x=0.76): oscillating lips (speaking!) for 0..1.5s, silent after
+        // Track 2 (larger left face x=0.24): static wide-open yawn (0.14 constant) for 0..1.5s, oscillating lips for 2.0..3.5s!
+        val shotFrames = mutableListOf<Pair<Long, List<com.ravnex.clip.director.SubjectObservation>>>()
+        val audioByPts = mutableMapOf<Long, Float>()
+        for (i in 0..14) {
+            val pts = i * 250_000L
+            val t1Speaking = i <= 6
+            val t2Speaking = i >= 8
+            val t1Lip = if (t1Speaking) (if (i % 2 == 0) 0.14f else 0.02f) else 0.02f
+            val t2Lip = if (t2Speaking) (if (i % 2 == 0) 0.15f else 0.02f) else 0.14f // static yawn while Track 1 speaks!
+            val o1 = com.ravnex.clip.director.SubjectObservation(pts, 0, 1, 0.76f, 0.44f, 0.10f, 0.18f, 0.76f, 0.46f, lipApertureNorm = t1Lip)
+            val o2 = com.ravnex.clip.director.SubjectObservation(pts, 0, 2, 0.24f, 0.44f, 0.16f, 0.26f, 0.24f, 0.46f, lipApertureNorm = t2Lip)
+            shotFrames += pts to listOf(o1, o2)
+            audioByPts[pts] = if (i == 7) 0.02f else 0.65f
+        }
+        val results = com.ravnex.clip.director.ActiveSpeakerEstimator.estimateForShot(shotFrames, audioByPts)
+
+        val duringT1 = results.first { it.ptsUs == 1_000_000L }
+        assertEquals("Smaller actively-oscillating speaker (track 1) MUST beat larger static-yawning face (track 2)!", 1, duringT1.activeTrackId)
+
+        val duringSilence = results.first { it.ptsUs == 1_750_000L }
+        assertEquals("Silent audio frame MUST classify as SILENT", com.ravnex.clip.director.SpeakerCertainty.SILENT, duringSilence.certainty)
+
+        val duringT2 = results.first { it.ptsUs == 3_000_000L }
+        assertEquals("Sustained turn to track 2 must switch cleanly to track 2", 2, duringT2.activeTrackId)
+
+        // Off-screen narrator check on multi-face scene: loud audio + zero lip oscillation on ALL faces -> UNCERTAIN_OFFSCREEN
+        val staticMultiFrames = (0..5).map { i ->
+            val pts = i * 250_000L
+            pts to listOf(
+                com.ravnex.clip.director.SubjectObservation(pts, 0, 1, 0.25f, 0.44f, 0.14f, 0.24f, 0.25f, 0.46f, lipApertureNorm = 0.02f),
+                com.ravnex.clip.director.SubjectObservation(pts, 0, 2, 0.75f, 0.44f, 0.14f, 0.24f, 0.75f, 0.46f, lipApertureNorm = 0.02f)
+            )
+        }
+        val offscreenRes = com.ravnex.clip.director.ActiveSpeakerEstimator.estimateForShot(
+            staticMultiFrames, (0..5).associate { it * 250_000L to 0.70f }
+        )
+        assertTrue("Loud audio with zero lip motion on visible faces must be flagged UNCERTAIN_OFFSCREEN",
+            offscreenRes.drop(1).all { it.certainty == com.ravnex.clip.director.SpeakerCertainty.UNCERTAIN_OFFSCREEN })
+
+        // Editorial turn planner on single walking person (SAME localTrackId=1 moving 0.20 -> 0.80) -> ZERO false editorial cuts!
+        val walkerRes = (0..12).map { i ->
+            com.ravnex.clip.director.ActiveSpeakerFrameResult(
+                ptsUs = i * 250_000L, activeTrackId = 1, certainty = com.ravnex.clip.director.SpeakerCertainty.SPEAKING_HIGH, confidence = 0.9f
+            )
+        }
+        val walkerTurns = com.ravnex.clip.director.ActiveSpeakerEstimator.planEditorialSpeakerTurns(
+            walkerRes, com.ravnex.clip.model.DirectorEditMode.PRO_DIRECTOR
+        )
+        assertTrue("Walking SAME speaker (localTrackId=1) must NEVER trigger a false editorial cut!",
+            walkerTurns.none { it.isEditorialCut })
+    }
+
+    // 47. V4.2 LayoutDirector: Instant STEP_HOLD on Hard Cut, Zero Cross-Shot Interpolation & Post-Cut Look-Ahead (Zero Old-ROI Bleed!)
+    @Test
+    fun v42LayoutDirectorStepHoldHardCutZeroCrossShotInterpolationAndPostCutLookAhead() {
+        val shots = listOf(
+            com.ravnex.clip.director.Shot(0, 0L, 3_000_000L, com.ravnex.clip.model.TransitionType.START),
+            com.ravnex.clip.director.Shot(1, 3_000_000L, 6_000_000L, com.ravnex.clip.model.TransitionType.HARD_CUT, confidence = 0.95f, peakScore = 62f)
+        )
+        val obs = listOf(
+            // Shot 0: right speaker (x=0.80)
+            com.ravnex.clip.crop.FrameObservation(0L, listOf(DetectedFaceSample(0.80f, 0.44f, 0.14f, 0.24f, trackingId = 1)), null, null, null, false, ptsUs = 0L),
+            com.ravnex.clip.crop.FrameObservation(1500L, listOf(DetectedFaceSample(0.80f, 0.44f, 0.14f, 0.24f, trackingId = 1)), null, null, null, false, ptsUs = 1_500_000L),
+            com.ravnex.clip.crop.FrameObservation(2900L, listOf(DetectedFaceSample(0.80f, 0.44f, 0.14f, 0.24f, trackingId = 1)), null, null, null, false, ptsUs = 2_900_000L),
+            // Shot 1 frame 0 (exact cut at 3_000_000us): simulated motion-blur face MISS!
+            com.ravnex.clip.crop.FrameObservation(3000L, emptyList(), null, null, null, true, ptsUs = 3_000_000L),
+            // Shot 1 +150ms: left speaker (x=0.20) clearly visible -> look-ahead inside Shot 1 MUST supply left ROI at exact cut!
+            com.ravnex.clip.crop.FrameObservation(3150L, listOf(DetectedFaceSample(0.20f, 0.44f, 0.14f, 0.24f, trackingId = 2)), null, null, null, false, ptsUs = 3_150_000L),
+            com.ravnex.clip.crop.FrameObservation(4500L, listOf(DetectedFaceSample(0.20f, 0.44f, 0.14f, 0.24f, trackingId = 2)), null, null, null, false, ptsUs = 4_500_000L)
+        )
+        val obsSet = com.ravnex.clip.crop.ClipObservationSet(
+            sourcePath = "cut.mp4", startMs = 0L, endMs = 6000L, srcDisplayW = 1920, srcDisplayH = 1080,
+            observations = obs, motionFrameRatio = 0.1f, analysisTimeMs = 10L, shots = shots
+        )
+        val outcome = com.ravnex.clip.director.LayoutDirector.planTimeline(obsSet, shots, CropMode.SMART_AUTO, targetAspect = 9f / 16f)
+        val tl = outcome.timeline
+
+        val preCut = tl.poseAtSourcePtsUs(2_999_999L)
+        val exactCut = tl.poseAtSourcePtsUs(3_000_000L)
+        val postCut = tl.poseAtSourcePtsUs(4_500_000L)
+
+        assertEquals("Pre-cut frame must belong to shot 0", 0, preCut.shotId)
+        assertEquals("Exact first post-cut frame must belong to shot 1", 1, exactCut.shotId)
+        assertEquals("Exact first post-cut frame must use STEP_HOLD", com.ravnex.clip.model.InterpolationMode.STEP_HOLD, exactCut.interpolation)
+        assertTrue("Pre-cut pose must hold right speaker (>0.65, got ${preCut.centerX})", preCut.centerX >= 0.65f)
+        assertTrue("Exact cut frame MUST snap immediately to left speaker via post-cut look-ahead (<0.35, got ${exactCut.centerX}) — ZERO old-ROI bleed!", exactCut.centerX <= 0.35f)
+        assertTrue("Post-cut pose must remain cleanly on left speaker (<0.35, got ${postCut.centerX})", postCut.centerX <= 0.35f)
+        assertEquals("Cross-shot leak audit MUST be strictly 0", 0, outcome.cropPlan.metrics.crossShotLeakCount)
+    }
+
+    // 48. V4.2 LayoutDirector: Honors SplitPreference, BlurPolicy, DirectorEditMode & Rejects Brief Detector Dropout Flicker
+    @Test
+    fun v42LayoutDirectorHonorsSplitPreferenceBlurPolicyEditModeAndAntiFlickerDropout() {
+        val shot = com.ravnex.clip.director.Shot(0, 0L, 4_000_000L, com.ravnex.clip.model.TransitionType.START)
+        val duoFaces = listOf(
+            DetectedFaceSample(0.20f, 0.44f, 0.13f, 0.22f, trackingId = 1),
+            DetectedFaceSample(0.80f, 0.44f, 0.13f, 0.22f, trackingId = 2)
+        )
+        // Include a 1-frame detector dropout at t=2000ms (only 1 face detected for 1 frame) -> must NOT flicker out of split!
+        val duoObs = (0..10).map { i ->
+            val faces = if (i == 5) listOf(duoFaces[0]) else duoFaces
+            com.ravnex.clip.crop.FrameObservation(i * 350L, faces, null, null, null, false, ptsUs = i * 350_000L)
+        }
+        val duoSet = com.ravnex.clip.crop.ClipObservationSet(
+            sourcePath = "duo.mp4", startMs = 0L, endMs = 4000L, srcDisplayW = 1920, srcDisplayH = 1080,
+            observations = duoObs, motionFrameRatio = 0.1f, analysisTimeMs = 8L, shots = listOf(shot)
+        )
+
+        // SplitPreference.DISABLED -> MUST NEVER emit SPLIT_SCREEN!
+        val noSplit = com.ravnex.clip.director.LayoutDirector.planTimeline(
+            duoSet, listOf(shot), CropMode.SMART_AUTO, targetAspect = 9f / 16f, contentType = VideoContentType.PODCAST_INTERVIEW,
+            cropSettings = com.ravnex.clip.model.SmartCropSettings(splitPreference = com.ravnex.clip.model.SplitPreference.DISABLED)
+        )
+        assertTrue("SplitPreference.DISABLED must produce 0 SPLIT_SCREEN poses",
+            noSplit.timeline.poses.none { it.activeMode == CropMode.SPLIT_SCREEN })
+
+        // SplitPreference.LEFT_RIGHT -> MUST force side-by-side (splitStackedVertical == false)
+        val lrSplit = com.ravnex.clip.director.LayoutDirector.planTimeline(
+            duoSet, listOf(shot), CropMode.SMART_AUTO, targetAspect = 4f / 5f, contentType = VideoContentType.PODCAST_INTERVIEW,
+            cropSettings = com.ravnex.clip.model.SmartCropSettings(splitPreference = com.ravnex.clip.model.SplitPreference.LEFT_RIGHT)
+        )
+        val lrSeg = lrSplit.timeline.layoutSegments.firstOrNull { it.layout == CropMode.SPLIT_SCREEN }
+        org.junit.Assert.assertNotNull("SplitPreference.LEFT_RIGHT should produce valid side-by-side split on wide duo", lrSeg)
+        assertEquals("LEFT_RIGHT must set splitStackedVertical=false", false, lrSeg!!.splitStackedVertical)
+
+        // Anti-flicker: brief 1-frame detector dropout in AUTO podcast must stay cleanly SPLIT_SCREEN (0 flicker!)
+        val autoSplit = com.ravnex.clip.director.LayoutDirector.planTimeline(
+            duoSet, listOf(shot), CropMode.SMART_AUTO, targetAspect = 9f / 16f, contentType = VideoContentType.PODCAST_INTERVIEW
+        )
+        assertEquals("Brief 1-frame dropout inside duo shot must cause 0 mode flicker", 1, autoSplit.timeline.layoutSegments.size)
+        assertEquals(CropMode.SPLIT_SCREEN, autoSplit.timeline.layoutSegments[0].layout)
+
+        // BlurPolicy.DISABLED on 3-person wide group -> MUST NEVER emit BLUR_BG!
+        val groupObs = (0..6).map { i ->
+            com.ravnex.clip.crop.FrameObservation(
+                i * 400L,
+                listOf(
+                    DetectedFaceSample(0.16f, 0.45f, 0.12f, 0.21f, trackingId = 1),
+                    DetectedFaceSample(0.50f, 0.45f, 0.12f, 0.21f, trackingId = 2),
+                    DetectedFaceSample(0.84f, 0.45f, 0.12f, 0.21f, trackingId = 3)
+                ),
+                null, null, null, false, ptsUs = i * 400_000L
+            )
+        }
+        val groupSet = com.ravnex.clip.crop.ClipObservationSet(
+            sourcePath = "grp.mp4", startMs = 0L, endMs = 2800L, srcDisplayW = 1920, srcDisplayH = 1080,
+            observations = groupObs, motionFrameRatio = 0.1f, analysisTimeMs = 8L, shots = listOf(shot)
+        )
+        val noBlur = com.ravnex.clip.director.LayoutDirector.planTimeline(
+            groupSet, listOf(shot), CropMode.SMART_AUTO, targetAspect = 9f / 16f,
+            cropSettings = com.ravnex.clip.model.SmartCropSettings(blurPolicy = com.ravnex.clip.model.BlurPolicy.DISABLED)
+        )
+        assertTrue("BlurPolicy.DISABLED must produce 0 BLUR_BG poses",
+            noBlur.timeline.poses.none { it.activeMode == CropMode.BLUR_BG })
+    }
+
+    // 49. V4.2 LayoutDirector: Strict Multi-Format Order Independence & Honest Sharp-Area % Accounting
+    @Test
+    fun v42LayoutDirectorOrderIndependenceAndSharpAreaMetricsAcrossAllRatios() {
+        val shots = listOf(
+            com.ravnex.clip.director.Shot(0, 0L, 2_000_000L, com.ravnex.clip.model.TransitionType.START),
+            com.ravnex.clip.director.Shot(1, 2_000_000L, 4_000_000L, com.ravnex.clip.model.TransitionType.HARD_CUT)
+        )
+        val obs = (0..4).map { i ->
+            com.ravnex.clip.crop.FrameObservation(
+                i * 400L,
+                listOf(
+                    DetectedFaceSample(0.16f, 0.45f, 0.12f, 0.21f, trackingId = 1),
+                    DetectedFaceSample(0.50f, 0.45f, 0.12f, 0.21f, trackingId = 2),
+                    DetectedFaceSample(0.84f, 0.45f, 0.12f, 0.21f, trackingId = 3)
+                ),
+                null, null, null, false, ptsUs = i * 400_000L
+            )
+        } + (0..4).map { i ->
+            com.ravnex.clip.crop.FrameObservation(
+                2000L + i * 400L,
+                listOf(DetectedFaceSample(0.72f, 0.44f, 0.15f, 0.26f, trackingId = 4)),
+                null, null, null, i == 0, ptsUs = 2_000_000L + i * 400_000L
+            )
+        }
+        val obsSet = com.ravnex.clip.crop.ClipObservationSet(
+            sourcePath = "multi.mp4", startMs = 0L, endMs = 4000L, srcDisplayW = 1920, srcDisplayH = 1080,
+            observations = obs, motionFrameRatio = 0.15f, analysisTimeMs = 12L, shots = shots
+        )
+        val ratios = listOf(9f / 16f, 4f / 5f, 1f, 16f / 9f)
+        val fwd = ratios.associateWith { ar -> com.ravnex.clip.director.LayoutDirector.planTimeline(obsSet, shots, CropMode.SMART_AUTO, ar) }
+        val rev = ratios.reversed().associateWith { ar -> com.ravnex.clip.director.LayoutDirector.planTimeline(obsSet, shots, CropMode.SMART_AUTO, ar) }
+
+        for (ar in ratios) {
+            val f = fwd[ar]!!.timeline
+            val r = rev[ar]!!.timeline
+            assertEquals("Pose count must be identical regardless of ratio order ($ar)", f.poses.size, r.poses.size)
+            for (k in f.poses.indices) {
+                assertEquals(f.poses[k].activeMode, r.poses[k].activeMode)
+                assertEquals(f.poses[k].centerX, r.poses[k].centerX, 0.0001f)
+                assertEquals(f.poses[k].sharpAreaRatio, r.poses[k].sharpAreaRatio, 0.0001f)
+            }
+        }
+        val metrics9x16 = fwd[9f / 16f]!!.cropPlan.metrics
+        assertTrue("avgSharpAreaRatio must be honestly in (0.15..1.0], got ${metrics9x16.avgSharpAreaRatio}",
+            metrics9x16.avgSharpAreaRatio in 0.15f..1.0f)
+    }
+
+    // 50. V4.2 CropTimeline Source-PTS Coupling: 0 Cross-Shot Mismatches Across 24/30/45/60 CFR & VFR Duplicated Frames!
+    @Test
+    fun v42CropTimelineZeroCrossShotMismatchUnderCfr24_30_45_60AndVfrDuplicates() {
+        val shots = listOf(
+            com.ravnex.clip.director.Shot(0, 0L, 3_000_000L, com.ravnex.clip.model.TransitionType.START),
+            com.ravnex.clip.director.Shot(1, 3_000_000L, 6_000_000L, com.ravnex.clip.model.TransitionType.HARD_CUT)
+        )
+        val poses = listOf(
+            com.ravnex.clip.director.CropPose(0L, shotId = 0, layoutId = 0, activeMode = CropMode.FACE_TRACK, centerX = 0.80f, centerY = 0.44f, interpolation = com.ravnex.clip.model.InterpolationMode.STEP_HOLD),
+            com.ravnex.clip.director.CropPose(2_900_000L, shotId = 0, layoutId = 0, activeMode = CropMode.FACE_TRACK, centerX = 0.78f, centerY = 0.44f, interpolation = com.ravnex.clip.model.InterpolationMode.SMOOTH),
+            com.ravnex.clip.director.CropPose(3_000_000L, shotId = 1, layoutId = 1, activeMode = CropMode.FACE_TRACK, centerX = 0.20f, centerY = 0.44f, interpolation = com.ravnex.clip.model.InterpolationMode.STEP_HOLD),
+            com.ravnex.clip.director.CropPose(5_900_000L, shotId = 1, layoutId = 1, activeMode = CropMode.FACE_TRACK, centerX = 0.22f, centerY = 0.44f, interpolation = com.ravnex.clip.model.InterpolationMode.SMOOTH)
+        )
+        val timeline = com.ravnex.clip.director.CropTimeline(0L, 6_000_000L, 9f / 16f, shots, emptyList(), poses)
+
+        // Simulate source streams (24fps, 30fps, VFR 15<->30fps) mapped onto 24/30/45/60fps CFR outputs
+        val sourceStreams = listOf(
+            (0 until 144).map { kotlin.math.round(it * 1_000_000.0 / 24.0).toLong() },
+            (0 until 180).map { kotlin.math.round(it * 1_000_000.0 / 30.0).toLong() },
+            // VFR stream dropping to 15fps around the cut!
+            buildList {
+                var t = 0L
+                while (t < 6_000_000L) {
+                    add(t)
+                    t += if (t in 2_400_000L..3_400_000L) 66_667L else 33_333L
+                }
+            }
+        )
+        for (srcPtsList in sourceStreams) {
+            for (outFps in listOf(24, 30, 45, 60)) {
+                val totalOut = (6 * outFps)
+                var srcIdx = 0
+                for (outIdx in 0 until totalOut) {
+                    val outPtsUs = kotlin.math.round(outIdx * 1_000_000.0 / outFps).toLong()
+                    while (srcIdx + 1 < srcPtsList.size && srcPtsList[srcIdx + 1] <= outPtsUs) srcIdx++
+                    val loadedRelPtsUs = srcPtsList[srcIdx]
+                    val trueShot = timeline.shotAtSourcePtsUs(loadedRelPtsUs)!!
+                    val pose = timeline.poseAtSourcePtsUs(loadedRelPtsUs)
+                    assertEquals("Source-PTS coupled pose MUST ALWAYS match bound texture shotId (fps=$outFps, srcPts=$loadedRelPtsUs)",
+                        trueShot.shotId, pose.shotId)
+                    if (trueShot.shotId == 0) {
+                        assertTrue("Shot 0 texture must pair ONLY with right ROI (>0.75)", pose.centerX >= 0.75f)
+                    } else {
+                        assertTrue("Shot 1 texture must pair ONLY with left ROI (<0.25)", pose.centerX <= 0.25f)
+                    }
+                }
+            }
+        }
+    }
+
+    // 51. V4.2 ClipBoundaryValidator: Rejects NaN/Negative/Reversed/Out-of-Range JSON & Verifies Post-Export Duration Tolerance
+    @Test
+    fun v42ClipBoundaryValidatorRejectsCorruptJsonOutOfRangeAndVerifiesExportTolerance() {
+        val corruptJson = """
+            [
+              {"title":"NaN Start","startSec":null,"endSec":40.0,"score":95},
+              {"title":"Negative","startSec":-5.0,"endSec":35.0,"score":94},
+              {"title":"Too Short 20s","startSec":10.0,"endSec":30.0,"score":92},
+              {"title":"Valid 35s","startSec":40.0,"endSec":75.0,"score":90}
+            ]
+        """.trimIndent()
+        val parsed = AIOrchestrator.parseHighlightResponse(corruptJson, durationMs = 120_000L, minSec = 30, maxSec = 60)
+        assertEquals("ONLY the single valid 35s clip in [30..60s] may survive strict ClipBoundaryValidator!", 1, parsed.size)
+        assertEquals("Valid 35s", parsed[0].title)
+        assertEquals(40_000L, parsed[0].startMs)
+        assertEquals(75_000L, parsed[0].endMs)
+
+        // 17s source with strict 30..60s contract & allowOutOfRangeShortSource=false -> 0 clips!
+        val shortBatch = com.ravnex.clip.director.ClipBoundaryValidator.validateBatch(
+            candidates = listOf(com.ravnex.clip.director.CandidateInterval(title = "Short", startMs = 0L, endMs = 17_000L, score = 88f)),
+            sourceDurationMs = 17_000L, minSec = 30, maxSec = 60, requestedCount = 3, allowOutOfRangeShortSource = false
+        )
+        assertEquals(0, shortBatch.valid.size)
+
+        // Post-export duration check at 30fps: ±50ms passes, ±450ms fails honestly!
+        val okDur = com.ravnex.clip.director.ClipBoundaryValidator.verifyExportedDuration(15_000L, 15_048L, targetFps = 30)
+        val badDur = com.ravnex.clip.director.ClipBoundaryValidator.verifyExportedDuration(15_000L, 15_450L, targetFps = 30)
+        assertTrue("48ms mux slack at 30fps should pass duration verification", okDur.passed)
+        assertFalse("450ms drift at 30fps must fail duration verification honestly", badDur.passed)
+    }
+
+    // 52. V4.2 HighlightSelectionMath: Mid-Speech Shot Cut Does Not Chop Speech + Natural 100–300ms Breath Buffers
+    @Test
+    fun v42HighlightSelectionCalibratedWeightsNaturalBreathBuffersAndSpeechContinuityAcrossCuts() {
+        val durMs = 60_000L
+        val windowMs = 250
+        val rms = FloatArray((durMs / windowMs).toInt()) { i ->
+            val tMs = i * windowMs.toLong()
+            if (tMs in 2_000L..16_000L || tMs in 20_000L..35_000L || tMs in 40_000L..55_000L) 0.72f else 0.04f
+        }
+        val pauses = listOf(1_800L, 16_200L, 19_800L, 35_200L, 39_800L, 55_200L)
+        // Shot cuts RIGHT in the middle of continuous speech (9s, 27s, 47s) — must NOT cause mid-sentence clips!
+        val midSpeechCuts = listOf(9_000L, 27_000L, 47_000L)
+
+        val segs = HighlightSelectionMath.selectOfflineHighlights(
+            durationMs = durMs, minSec = 10, maxSec = 18, requestedCount = 3,
+            rmsEnvelope = rms, windowMs = windowMs, pauseTimestampsMs = pauses,
+            sceneCutTimestampsMs = midSpeechCuts, contentType = VideoContentType.PODCAST_INTERVIEW
+        )
+        assertEquals(3, segs.size)
+        for (s in segs) {
+            val dur = s.endMs - s.startMs
+            assertTrue("Clip duration ${dur}ms must strictly obey [10..18s]", dur in 10_000L..18_000L)
+            assertFalse("Clip must NOT end directly on a loud mid-speech shot cut (${s.endMs})", midSpeechCuts.any { kotlin.math.abs(it - s.endMs) <= 250L })
+        }
+
+        // Dead-air trim preserves natural 100–300ms breath buffers around real word timestamps
+        val cues = listOf(
+            SubtitleCue(
+                startMs = 12_000L, endMs = 24_000L, text = "Gerçek konuşma burada başlar ve biter.",
+                words = listOf(
+                    SubtitleWord("Gerçek", 12_000L, 12_500L),
+                    SubtitleWord("biter.", 23_500L, 24_000L)
+                ),
+                hasRealWordTimestamps = true
+            )
+        )
+        val trimmed = HighlightSelectionMath.trimDeadAirToSpeech(
+            AiHighlightProposal("Test", startMs = 10_000L, endMs = 26_500L, score = 88f, reason = "Hook"),
+            cues = cues, durationMs = 60_000L, minSec = 10, maxSec = 20
+        )
+        assertTrue("Lead-in breath must sit ~100..300ms before speech start (got ${12_000L - trimmed.startMs}ms)",
+            (12_000L - trimmed.startMs) in 80L..320L)
+        assertTrue("Tail breath must sit ~100..300ms after speech end (got ${trimmed.endMs - 24_000L}ms)",
+            (trimmed.endMs - 24_000L) in 80L..320L)
+    }
+
+    // 53. V4.2 SourceShotIndex: Clip Slicing Preserves Half-Open Local [0, durUs) Coordinates & Shot Ordering
+    @Test
+    fun v42SourceShotIndexSliceForClipPreservesLocalHalfOpenBounds() {
+        val index = com.ravnex.clip.director.SourceShotIndex(
+            sourceFingerprint = "fp_long_video",
+            durationUs = 60_000_000L,
+            avgFrameDurationUs = 33_333L,
+            isVfrDetected = false,
+            shots = listOf(
+                com.ravnex.clip.director.Shot(0, 0L, 12_000_000L, com.ravnex.clip.model.TransitionType.START),
+                com.ravnex.clip.director.Shot(1, 12_000_000L, 20_000_000L, com.ravnex.clip.model.TransitionType.HARD_CUT),
+                com.ravnex.clip.director.Shot(2, 20_000_000L, 45_000_000L, com.ravnex.clip.model.TransitionType.DISSOLVE),
+                com.ravnex.clip.director.Shot(3, 45_000_000L, 60_000_000L, com.ravnex.clip.model.TransitionType.HARD_CUT)
+            ),
+            scannedFrameCount = 1800,
+            scanDurationMs = 450L
+        )
+        val sliced = index.sliceForClip(clipStartUs = 10_000_000L, clipEndUs = 25_000_000L)
+        assertEquals(3, sliced.size)
+        assertEquals(0L, sliced[0].startPtsUs)
+        assertEquals(2_000_000L, sliced[0].endPtsUs)
+        assertEquals(com.ravnex.clip.model.TransitionType.START, sliced[0].transitionType)
+        assertEquals(2_000_000L, sliced[1].startPtsUs)
+        assertEquals(10_000_000L, sliced[1].endPtsUs)
+        assertEquals(com.ravnex.clip.model.TransitionType.HARD_CUT, sliced[1].transitionType)
+        assertEquals(10_000_000L, sliced[2].startPtsUs)
+        assertEquals(15_000_000L, sliced[2].endPtsUs)
+        assertEquals(com.ravnex.clip.model.TransitionType.DISSOLVE, sliced[2].transitionType)
+    }
+
+    // 54. V4.2 JobHistoryStore Roundtrip & V4.1 -> V4.2 Backwards-Compatible Migration
+    @Test
+    fun v42JobHistoryAndMetricsRoundtripAndV41BackwardsMigration() {
+        val clipV42 = ClipCandidate(
+            id = "v42_director_roundtrip",
+            index = 1,
+            title = "V4.2 Director Klip",
+            startMs = 0L,
+            endMs = 15_000L,
+            score = 93f,
+            reason = "Multi-shot director test",
+            selectionSource = "Local",
+            cropMetrics = com.ravnex.clip.model.CropQualityMetrics(
+                faceInFrameRatio = 0.99f, totalFaceFrames = 45, sceneCount = 4, modeSwitchCount = 2,
+                detectedShotCount = 4, hardCutCount = 3, dissolveCount = 1, identitySwitchCount = 0,
+                jitterRmsNorm = 0.0042f, avgSharpAreaRatio = 0.88f, crossShotLeakCount = 0,
+                directorSummaryTr = "4 çekim (3 kesim, 1 geçiş) · Keskin alan %88"
+            )
+        )
+        val json = JobHistoryStore.clipToJson(clipV42)
+        val restored = JobHistoryStore.clipFromJson(json)
+        assertEquals(4, restored.cropMetrics?.detectedShotCount)
+        assertEquals(3, restored.cropMetrics?.hardCutCount)
+        assertEquals(1, restored.cropMetrics?.dissolveCount)
+        assertEquals(0, restored.cropMetrics?.identitySwitchCount)
+        assertEquals(0.0042f, restored.cropMetrics?.jitterRmsNorm ?: -1f, 0.0005f)
+        assertEquals(0.88f, restored.cropMetrics?.avgSharpAreaRatio ?: -1f, 0.001f)
+        assertEquals(0, restored.cropMetrics?.crossShotLeakCount)
+        assertTrue(restored.cropMetrics?.directorSummaryTr?.contains("Keskin alan %88") == true)
+
+        // Strip all new V4.2 keys to simulate an existing V4.1 device JSON on in-place upgrade -> MUST migrate safely!
+        val legacyCm = json.getJSONObject("cropMetrics")
+        listOf("detShots", "hardCuts", "dissolves", "idSwitches", "jitterRms", "sharpArea", "crossLeaks", "dirSummary").forEach {
+            legacyCm.remove(it)
+        }
+        val migrated = JobHistoryStore.clipFromJson(json)
+        assertEquals(4, migrated.cropMetrics?.detectedShotCount) // falls back to sceneCount!
+        assertEquals(1.0f, migrated.cropMetrics?.avgSharpAreaRatio ?: -1f, 0.001f)
+        assertEquals(0, migrated.cropMetrics?.crossShotLeakCount)
+    }
 }

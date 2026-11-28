@@ -4,15 +4,15 @@ set -euo pipefail
 SUITE_MODE="${1:-all}"
 EVIDENCE_DIR=/tmp/ravnex-evidence
 mkdir -p "$EVIDENCE_DIR"
-echo "=== RAVNEX Clip V4.1 E2E Suite Mode: $SUITE_MODE ==="
+echo "=== RAVNEX Clip V4.2 AI Director E2E Suite Mode: $SUITE_MODE ==="
 
-echo "=== 1. Installing RAVNEX Clip V4.1 (v41) Debug & AndroidTest APKs ==="
+echo "=== 1. Installing RAVNEX Clip V4.2 (v42) Debug & AndroidTest APKs ==="
 adb install -r -g native-android/app/build/outputs/apk/debug/app-debug.apk
 if [ "$SUITE_MODE" != "app_flows" ]; then
   adb install -r -g native-android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
 fi
 
-echo "=== 1b. Staging Realistic V4.1 Fixtures ==="
+echo "=== 1b. Staging Realistic V4.2 Director, VFR, SAR & Regression Fixtures ==="
 if [ "$SUITE_MODE" = "app_flows" ]; then
   FIXTURES=(
     ravnex-fixture.mp4
@@ -30,12 +30,15 @@ else
     ravnex-short-17s.mp4
     ravnex-multiscene-v41.mp4
     ravnex-rotated90.mp4
+    ravnex-director-v42.mp4
+    ravnex-vfr-cut-v42.mp4
+    ravnex-sar-anamorphic-v42.mp4
   )
 fi
 for name in "${FIXTURES[@]}"; do
   adb push "/tmp/$name" "/data/local/tmp/$name"
 done
-adb shell "run-as com.ravnex.clip sh -c 'rm -rf files/ravnex_jobs files/RAVNEX_CLIP files/e2e_instrumented files/e2e_v41 files/e2e && mkdir -p files/e2e'"
+adb shell "run-as com.ravnex.clip sh -c 'rm -rf files/ravnex_jobs files/RAVNEX_CLIP files/e2e_instrumented files/e2e_v41 files/e2e_v42 files/e2e && mkdir -p files/e2e'"
 for name in "${FIXTURES[@]}"; do
   adb shell "cat /data/local/tmp/$name | run-as com.ravnex.clip sh -c 'cat > files/e2e/$name'"
 done
@@ -385,8 +388,181 @@ sub_sheet.save(os.path.join(v41_dir, "compare_subtitles_9x16_vs_1x1.png"))
 print("V4.1_GROUND_TRUTH_AND_CONTACT_SHEETS_VERIFIED_OK")
 PY
 
+echo "=== 3d. Pulling & Verifying V4.2 AI Director Telemetry, Shot P/R, ±3-Frame Cut Strips, VFR/SAR & Side-by-Side V4.1 vs V4.2 A/B MP4s ==="
+mkdir -p "$EVIDENCE_DIR/v42"
+adb exec-out "run-as com.ravnex.clip cat files/e2e_v42/v42_director_telemetry.json" > "$EVIDENCE_DIR/v42_director_telemetry.json"
+test -s "$EVIDENCE_DIR/v42_director_telemetry.json"
+
+pull_and_probe_v42() {
+  local fname="$1"
+  local exp_w="$2"
+  local exp_h="$3"
+  local local_mp4="$EVIDENCE_DIR/v42/$fname"
+  adb exec-out "run-as com.ravnex.clip cat files/e2e_v42/$fname" > "$local_mp4"
+  test -s "$local_mp4"
+  local vcodec acodec dims avg_fps bitrate dur
+  vcodec=$(ffprobe -v error -select_streams v:0 -show_entries stream=codec_name -of csv=p=0 "$local_mp4")
+  acodec=$(ffprobe -v error -select_streams a:0 -show_entries stream=codec_name -of csv=p=0 "$local_mp4")
+  dims=$(ffprobe -v error -select_streams v:0 -show_entries stream=width,height -of csv=p=0 "$local_mp4")
+  avg_fps=$(ffprobe -v error -select_streams v:0 -show_entries stream=avg_frame_rate -of csv=p=0 "$local_mp4")
+  bitrate=$(ffprobe -v error -show_entries format=bit_rate -of csv=p=0 "$local_mp4")
+  dur=$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$local_mp4")
+  echo "[V4.2 ffprobe] $fname -> ${vcodec}/${acodec} ${dims} fps=${avg_fps} dur=${dur}s bitrate=${bitrate}bps"
+  test "$vcodec" = "h264"
+  test "$acodec" = "aac"
+  test "$dims" = "${exp_w},${exp_h}"
+}
+
+for fps in 24 30 45 60; do
+  pull_and_probe_v42 "v42_clipA_9x16_${fps}fps.mp4" 1080 1920
+done
+pull_and_probe_v42 "v41_clipA_9x16_30fps.mp4" 1080 1920
+pull_and_probe_v42 "v42_clipB_9x16.mp4" 1080 1920
+pull_and_probe_v42 "v41_clipB_9x16.mp4" 1080 1920
+pull_and_probe_v42 "v42_clipC_9x16.mp4" 1080 1920
+pull_and_probe_v42 "v41_clipC_9x16.mp4" 1080 1920
+pull_and_probe_v42 "v42_vfr_cut_30fps.mp4" 1080 1920
+pull_and_probe_v42 "v42_vfr_cut_60fps.mp4" 1080 1920
+pull_and_probe_v42 "v42_sar_anamorphic_9x16.mp4" 1080 1920
+
+# Generate TRUE Side-by-Side V4.1 (Left) vs V4.2 (Right) A/B Comparison MP4 Videos!
+make_ab_mp4() {
+  local v41_in="$1"
+  local v42_in="$2"
+  local ab_out="$3"
+  ffmpeg -hide_banner -loglevel error -y -i "$v41_in" -i "$v42_in" \
+    -filter_complex "[0:v]scale=540:960[l];[1:v]scale=540:960[r];[l][r]hstack=inputs=2[v]" \
+    -map "[v]" -map 1:a -c:v libx264 -preset fast -crf 20 -pix_fmt yuv420p -c:a copy "$ab_out"
+  test -s "$ab_out"
+}
+make_ab_mp4 "$EVIDENCE_DIR/v42/v41_clipA_9x16_30fps.mp4" "$EVIDENCE_DIR/v42/v42_clipA_9x16_30fps.mp4" "$EVIDENCE_DIR/v42/v41_vs_v42_ab_clipA_9x16.mp4"
+make_ab_mp4 "$EVIDENCE_DIR/v42/v41_clipB_9x16.mp4" "$EVIDENCE_DIR/v42/v42_clipB_9x16.mp4" "$EVIDENCE_DIR/v42/v41_vs_v42_ab_clipB_9x16.mp4"
+make_ab_mp4 "$EVIDENCE_DIR/v42/v41_clipC_9x16.mp4" "$EVIDENCE_DIR/v42/v42_clipC_9x16.mp4" "$EVIDENCE_DIR/v42/v41_vs_v42_ab_clipC_9x16.mp4"
+
+python3 - "$EVIDENCE_DIR/v42_director_telemetry.json" "$EVIDENCE_DIR/v42" <<'PY'
+import json, os, subprocess, sys
+from PIL import Image, ImageDraw
+
+tel_path, v42_dir = sys.argv[1], sys.argv[2]
+d = json.load(open(tel_path, encoding="utf-8"))
+
+sd = d["shotDetection"]
+print(f"[V4.2 Shot Detection] frames={sd['decodedFrameCount']} scanMs={sd['scanDurationMs']} "
+      f"TP={sd['truePositives']}/{len(sd['groundTruthHardCutsMs'])} "
+      f"P={sd['precision']:.3f} R={sd['recall']:.3f} avgErr={sd['avgBoundaryErrorMs']:.1f}ms maxErr={sd['maxBoundaryErrorMs']:.1f}ms "
+      f"flashFP={sd['falseCutOnFlash']} walkFP={sd['falseCutOnWalker']} dissolveFP={sd['falseCutOnDissolve']}")
+assert sd["precision"] >= 0.95 and sd["recall"] >= 0.95, f"Shot detection P/R below 95%: {sd}"
+assert sd["maxBoundaryErrorMs"] <= 36.0, f"Shot boundary error > 1 frame: {sd}"
+assert not sd["falseCutOnFlash"] and not sd["falseCutOnWalker"] and not sd["falseCutOnDissolve"], f"False positive cut detected: {sd}"
+
+for row in d["cfrMatrixClipA"]:
+    print(f"[V4.2 CFR {row['fps']}fps] emitted={row['emittedFrames']} measuredFps={row['measuredFps']:.2f} "
+          f"dur={row['durationMs']}ms (delta={row['durationDeltaMs']}ms) mismatches={row['crossShotMismatches']} gpuFb={row['gpuFallbacks']} renderMs={row['renderMs']}")
+    assert row["crossShotMismatches"] == 0, f"Cross-shot PTS mismatch at {row['fps']}fps!"
+    assert row["gpuFallbacks"] == 0, f"GPU fallback triggered at {row['fps']}fps!"
+
+for vrow in d.get("vfrVerification", []):
+    print(f"[V4.2 VFR -> {vrow['fps']}fps] vfrDetected={vrow['sourceVfrDetected']} cuts={vrow['detectedHardCuts']} mismatches={vrow['crossShotMismatches']}")
+    assert vrow["crossShotMismatches"] == 0, f"Cross-shot mismatch on VFR @{vrow['fps']}fps!"
+
+ab = d["abSummary"]
+print(f"[V4.2 A/B Summary] clipA shots={ab['clipA_v42_shots']} hardCuts={ab['clipA_v42_hardCuts']} jitterRms={ab['clipA_v42_jitterRms']:.5f} "
+      f"crossLeaks={ab['clipA_v42_crossShotLeaks']} | clipB splitRatio={ab['clipB_v42_splitRatio']:.2f} seam={ab['clipB_v42_seamViol']} dup={ab['clipB_v42_dupViol']} "
+      f"| clipC sharpArea={ab['clipC_v42_avgSharpArea']:.2f} | overrides splitOff={ab['overrideSplitDisabledVerified']} blurOff={ab['overrideBlurDisabledVerified']}")
+assert ab["clipA_v42_crossShotLeaks"] == 0
+assert ab["clipB_v42_seamViol"] == 0 and ab["clipB_v42_dupViol"] == 0
+assert ab["overrideSplitDisabledVerified"] and ab["overrideBlurDisabledVerified"]
+
+def extract_exact_frame(mp4_path, frame_idx, out_png):
+    subprocess.check_call([
+        "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+        "-i", mp4_path,
+        "-vf", f"select='eq(n,{frame_idx})'",
+        "-vsync", "0", "-frames:v", "1", out_png
+    ])
+
+def build_cut_strip(title, rows_spec, out_png):
+    """rows_spec: list of (row_label, mp4_path, center_frame_idx, color_rgb)"""
+    tile_w, tile_h = 190, 338
+    pad = 8
+    header_h = 46
+    row_lbl_h = 26
+    cols = 7 # f-3 .. f+3
+    canvas_w = pad + cols * (tile_w + pad)
+    canvas_h = header_h + len(rows_spec) * (row_lbl_h + tile_h + pad) + pad
+    sheet = Image.new("RGB", (canvas_w, canvas_h), (15, 23, 42))
+    draw = ImageDraw.Draw(sheet)
+    draw.text((pad, 12), title, fill=(248, 250, 252))
+
+    tmp_dir = os.path.join(v42_dir, "_tmp_strip")
+    os.makedirs(tmp_dir, exist_ok=True)
+    for r_i, (r_label, mp4_path, center_n, color) in enumerate(rows_spec):
+        y0 = header_h + r_i * (row_lbl_h + tile_h + pad)
+        draw.text((pad, y0 + 4), r_label, fill=color)
+        for c_i, offset in enumerate(range(-3, 4)):
+            f_idx = max(0, center_n + offset)
+            fp = os.path.join(tmp_dir, f"r{r_i}_c{c_i}.png")
+            extract_exact_frame(mp4_path, f_idx, fp)
+            im = Image.open(fp).convert("RGB").resize((tile_w, tile_h), Image.Resampling.LANCZOS)
+            x0 = pad + c_i * (tile_w + pad)
+            y_img = y0 + row_lbl_h
+            sheet.paste(im, (x0, y_img))
+            tag = f"f{offset:+d}" if offset != 0 else "CUT f0"
+            tag_bg = (220, 38, 38) if offset == 0 else (30, 41, 59)
+            draw.rectangle([x0, y_img, x0 + 76, y_img + 22], fill=tag_bg)
+            draw.text((x0 + 6, y_img + 4), f"{tag} (n={f_idx})", fill=(255, 255, 255))
+            os.remove(fp)
+    sheet.save(out_png)
+    print(f"Generated ±3-frame cut strip: {out_png}")
+
+# Strip 1: Hard Cut #1 @ 2.500s (frame 75 @ 30fps) — V4.1 Legacy (Top) vs V4.2 AI Director (Bottom)!
+build_cut_strip(
+    "V4.1 vs V4.2 Cut-Boundary Audit (±3 Frames @ 2.500s Hard Cut, 30fps: Right Speaker -> Left Speaker)",
+    [
+        ("V4.1 LEGACY (2.5fps + Output-PTS Eval)", os.path.join(v42_dir, "v41_clipA_9x16_30fps.mp4"), 75, (252, 165, 165)),
+        ("V4.2 AI DIRECTOR (Frame-Exact Shot + Source-PTS STEP_HOLD)", os.path.join(v42_dir, "v42_clipA_9x16_30fps.mp4"), 75, (134, 239, 172)),
+    ],
+    os.path.join(v42_dir, "v42_cutstrip_clipA_2500ms_v41_vs_v42.png")
+)
+
+# Strip 2: Rapid 0.40s Cut @ 5.000s (frame 150) & 5.400s (frame 162) — V4.1 vs V4.2!
+build_cut_strip(
+    "V4.1 vs V4.2 Rapid 0.40s Cut Audit (±3 Frames @ 5.000s Cut -> Center Teal Speaker, 30fps)",
+    [
+        ("V4.1 LEGACY", os.path.join(v42_dir, "v41_clipA_9x16_30fps.mp4"), 150, (252, 165, 165)),
+        ("V4.2 AI DIRECTOR", os.path.join(v42_dir, "v42_clipA_9x16_30fps.mp4"), 150, (134, 239, 172)),
+    ],
+    os.path.join(v42_dir, "v42_cutstrip_clipA_rapid_5000ms.png")
+)
+
+# Strip 3: Split-Screen -> Solo Exit Cut @ 3.000s inside Clip B (source 11.500s, frame 90) — V4.1 vs V4.2!
+build_cut_strip(
+    "V4.1 vs V4.2 Split-Screen Exit Audit (±3 Frames @ 11.500s Hard Cut: 2-Speaker Split -> Solo Left)",
+    [
+        ("V4.1 LEGACY", os.path.join(v42_dir, "v41_clipB_9x16.mp4"), 90, (252, 165, 165)),
+        ("V4.2 AI DIRECTOR", os.path.join(v42_dir, "v42_clipB_9x16.mp4"), 90, (134, 239, 172)),
+    ],
+    os.path.join(v42_dir, "v42_cutstrip_clipB_split_exit.png")
+)
+
+# Strip 4: Real VFR (15fps -> 30fps @ 3.000s) rendered to 30fps & 60fps — Zero Texture/Crop Mismatch!
+build_cut_strip(
+    "V4.2 Real VFR (15fps -> 30fps) Cut-Boundary Audit (±3 Frames @ 3.000s Hard Cut, 30fps & 60fps Outputs)",
+    [
+        ("V4.2 VFR -> 30fps CFR (frame 90)", os.path.join(v42_dir, "v42_vfr_cut_30fps.mp4"), 90, (134, 239, 172)),
+        ("V4.2 VFR -> 60fps CFR (frame 180)", os.path.join(v42_dir, "v42_vfr_cut_60fps.mp4"), 180, (125, 211, 252)),
+    ],
+    os.path.join(v42_dir, "v42_cutstrip_vfr_3000ms.png")
+)
+
+# Also grab single inspection frame from SAR!=1 anamorphic output
+extract_exact_frame(os.path.join(v42_dir, "v42_sar_anamorphic_9x16.mp4"), 30, os.path.join(v42_dir, "v42_sar_pre_frame.png"))
+extract_exact_frame(os.path.join(v42_dir, "v42_sar_anamorphic_9x16.mp4"), 90, os.path.join(v42_dir, "v42_sar_post_frame.png"))
+print("V4.2_DIRECTOR_TELEMETRY_CUTSTRIPS_AND_AB_MP4S_VERIFIED_OK")
+PY
+
 if [ "$SUITE_MODE" = "instrumented" ]; then
-  echo "=== V4.1 INSTRUMENTED MULTI-SCENE, MULTI-FORMAT, ROTATED, CUSTOM, BITRATE & PSNR/SSIM SUITE PASSED! ==="
+  echo "=== V4.2 AI DIRECTOR, V4.1 VS V4.2 A/B, ±3-FRAME CUTS, VFR/SAR, MULTI-SCENE & PSNR/SSIM SUITE PASSED! ==="
   exit 0
 fi
 fi
@@ -438,7 +614,7 @@ report_path, out_dir = sys.argv[1], sys.argv[2]
 with open(report_path, encoding="utf-8") as f:
     data = json.load(f)
 
-assert data["versionCode"] == 41, f"Expected versionCode=41, got {data.get('versionCode')}"
+assert data["versionCode"] == 42, f"Expected versionCode=42, got {data.get('versionCode')}"
 p1 = data["pass1"]
 p2 = data["pass2"]
 assert len(p1) == 3, f"Expected 3 clips in pass1, got {len(p1)}"
@@ -682,32 +858,32 @@ assert len(d["pass1"]) == 0, f"17s video with 30-60s strict guard MUST produce 0
 print("SHORT_17S_STRICT_30S_REJECTION_VERIFIED_OK")
 PY
 
-echo "=== 9. Real 2-Version In-Place Emulator Upgrade Proof (v41 -> v42 Preserving Multi-Format History & V4.1 Subtitle/Crop Data) ==="
+echo "=== 9. Real 2-Version In-Place Emulator Upgrade Proof (v42 -> v43 Preserving Multi-Format History & V4.2 Director/Subtitle Data) ==="
 adb shell am force-stop com.ravnex.clip || true
 adb shell am start -W -n com.ravnex.clip/.MainActivity \
   --ez ravnex_upgrade_probe true \
   --es probe_phase "seed"
 sleep 4
-adb exec-out "run-as com.ravnex.clip cat files/e2e/upgrade_probe_seed.json" > "$EVIDENCE_DIR/upgrade_probe_v41_seed.json"
-cat "$EVIDENCE_DIR/upgrade_probe_v41_seed.json"
+adb exec-out "run-as com.ravnex.clip cat files/e2e/upgrade_probe_seed.json" > "$EVIDENCE_DIR/upgrade_probe_v42_seed.json"
+cat "$EVIDENCE_DIR/upgrade_probe_v42_seed.json"
 
-# Install v42 IN-PLACE without uninstalling v41!
-adb install -r /tmp/app-debug-v42.apk
+# Install v43 IN-PLACE without uninstalling v42!
+adb install -r /tmp/app-debug-v43.apk
 adb shell am force-stop com.ravnex.clip || true
 adb shell am start -W -n com.ravnex.clip/.MainActivity \
   --ez ravnex_upgrade_probe true \
   --es probe_phase "verify"
 sleep 4
-adb exec-out "run-as com.ravnex.clip cat files/e2e/upgrade_probe_verify.json" > "$EVIDENCE_DIR/upgrade_probe_v42_verify.json"
-cat "$EVIDENCE_DIR/upgrade_probe_v42_verify.json"
+adb exec-out "run-as com.ravnex.clip cat files/e2e/upgrade_probe_verify.json" > "$EVIDENCE_DIR/upgrade_probe_v43_verify.json"
+cat "$EVIDENCE_DIR/upgrade_probe_v43_verify.json"
 
-python3 - "$EVIDENCE_DIR/upgrade_probe_v41_seed.json" "$EVIDENCE_DIR/upgrade_probe_v42_verify.json" <<'PY'
+python3 - "$EVIDENCE_DIR/upgrade_probe_v42_seed.json" "$EVIDENCE_DIR/upgrade_probe_v43_verify.json" <<'PY'
 import json, sys
-v41 = json.load(open(sys.argv[1], encoding="utf-8"))
-v42 = json.load(open(sys.argv[2], encoding="utf-8"))
-assert v41["versionCode"] == 41 and v41["foundSentinelJob"] and v41["foundSentinelStyle"], f"Seed failed: {v41}"
-assert v42["versionCode"] == 42 and v42["foundSentinelJob"] and v42["foundSentinelStyle"] and v42["preservedAspectRatio"] and v42["preservedV4SubtitleStyle"], f"In-place upgrade lost V4.1 data: {v42}"
-print("EMULATOR_IN_PLACE_UPGRADE_V41_TO_V42_DATA_PRESERVED_OK")
+v42 = json.load(open(sys.argv[1], encoding="utf-8"))
+v43 = json.load(open(sys.argv[2], encoding="utf-8"))
+assert v42["versionCode"] == 42 and v42["foundSentinelJob"] and v42["foundSentinelStyle"], f"Seed failed: {v42}"
+assert v43["versionCode"] == 43 and v43["foundSentinelJob"] and v43["foundSentinelStyle"] and v43["preservedAspectRatio"] and v43["preservedV4SubtitleStyle"], f"In-place upgrade lost V4.2 data: {v43}"
+print("EMULATOR_IN_PLACE_UPGRADE_V42_TO_V43_DATA_PRESERVED_OK")
 PY
 
-echo "=== ALL V4.1 SMART CROP & MULTI-FORMAT ANDROID E2E MP4, V4 VS V4.1, ROTATED, CUSTOM, PSNR/SSIM & v41->v42 UPGRADE TESTS PASSED! ==="
+echo "=== ALL V4.2 AI DIRECTOR, V4.1 VS V4.2 A/B, ±3-FRAME CUTS, VFR/SAR, PSNR/SSIM & v42->v43 UPGRADE TESTS PASSED! ==="

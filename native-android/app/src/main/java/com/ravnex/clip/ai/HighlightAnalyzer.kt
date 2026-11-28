@@ -5,6 +5,10 @@ import android.media.MediaMetadataRetriever
 import android.os.Build
 import android.util.Base64
 import android.util.Log
+import com.ravnex.clip.director.CandidateInterval
+import com.ravnex.clip.director.ClipBoundaryValidator
+import com.ravnex.clip.director.ShotDetectionEngine
+import com.ravnex.clip.director.SourceShotIndex
 import com.ravnex.clip.model.ClipCandidate
 import com.ravnex.clip.model.CropMode
 import com.ravnex.clip.model.SubtitleCue
@@ -36,16 +40,19 @@ data class TranscriptWindow(
 
 data class HighlightAnalysisOutcome(
     val clips: List<ClipCandidate>,
-    val audioAnalysis: AudioAnalysisResult
+    val audioAnalysis: AudioAnalysisResult,
+    val sourceShotIndex: SourceShotIndex? = null
 )
 
 /**
- * Pure-Kotlin V3 full-video highlight selection math (100% JVM unit-testable):
+ * Pure-Kotlin V4.2 full-video highlight selection math (100% JVM unit-testable):
  *  - Splits ANY length transcript into overlapping full-video windows (ZERO 24,000-char truncation!).
  *  - Cross-window near-duplicate elimination (time overlap + Turkish token Jaccard similarity).
- *  - Speech-pause & word-cue dead-air trimming (strips >0.6s leading / >0.8s trailing dead air while keeping natural sentences).
- *  - Strict [minSec..maxSec] guard: never silently outputs out-of-range clips when source < minSec unless explicitly confirmed.
- *  - Burst-adaptive variable clip durations with <=100ms zero overlap & <=15% exclusion overlap.
+ *  - Speech-pause & word-cue dead-air trimming with natural 100–300 ms breath buffers strictly within [minSec..maxSec].
+ *  - Calibrated 5-factor scoring (Anlatı/Süreklilik 30%, Hook 20%, Kapanış 20%, Görsel/İşitsel 20%, Özgünlük 10%,
+ *    tuned per VideoContentType).
+ *  - ALL candidates pass through centralized `ClipBoundaryValidator` (ZERO min/max violations, <=100ms inter-clip
+ *    overlap, <=15% exclusion overlap).
  *  - Explicitly labels local heuristic selection as NOT AI!
  */
 object HighlightSelectionMath {
@@ -93,7 +100,6 @@ object HighlightSelectionMath {
             windows += TranscriptWindow(winIdx++, winStartMs, winEndMs, sb.toString().trim())
             if (endIdx >= sorted.size) break
 
-            // Advance with overlap so a strong story spanning a chapter boundary is evaluated intact.
             val nextStartTime = (winEndMs - overlapMs).coerceAtLeast(winStartMs + 10_000L)
             var nextIdx = endIdx
             while (nextIdx > startIdx + 1 && sorted[nextIdx - 1].startMs >= nextStartTime) {
@@ -105,7 +111,7 @@ object HighlightSelectionMath {
     }
 
     /**
-     * V3 cross-window near-duplicate elimination:
+     * Cross-window near-duplicate elimination:
      * Keeps the highest-scoring candidate when two proposals overlap >30% in time OR share >=55% Turkish content tokens.
      */
     fun deduplicateNarrativeProposals(
@@ -157,9 +163,10 @@ object HighlightSelectionMath {
     }
 
     /**
-     * V3 dead-air trimming + sentence-boundary snapping:
-     * Strips leading dead air (>600ms before first spoken word) and trailing silence (>800ms after last spoken word),
-     * then snaps cleanly to sentence boundaries within [minSec..maxSec] so clips start crisp and never cut mid-sentence.
+     * V4.2 dead-air trimming + natural 100–300 ms breath buffers + sentence-boundary snapping:
+     *  - Strips leading dead air (>600ms) & trailing silence (>800ms) while preserving 140ms lead-in and 220ms tail breath.
+     *  - Respects `hasRealWordTimestamps` (does not aggressively sub-slice estimated word timings).
+     *  - Snaps cleanly to complete sentences within `[minSec..maxSec]` so spoken thoughts are NEVER chopped by a mid-sentence shot cut!
      */
     fun trimDeadAirToSpeech(
         proposal: AiHighlightProposal,
@@ -177,17 +184,22 @@ object HighlightSelectionMath {
 
         val inside = cues.filter { it.endMs > start + 200L && it.startMs < end - 200L }.sortedBy { it.startMs }
         if (inside.isNotEmpty()) {
-            val firstWordStart = inside.first().words.firstOrNull()?.startMs ?: inside.first().startMs
-            val lastWordEnd = inside.last().words.lastOrNull()?.endMs ?: inside.last().endMs
+            val firstCue = inside.first()
+            val lastCue = inside.last()
+            val firstHasRealWords = firstCue.hasRealWordTimestamps && firstCue.words.isNotEmpty()
+            val lastHasRealWords = lastCue.hasRealWordTimestamps && lastCue.words.isNotEmpty()
 
-            // Trim leading dead air > 600ms if duration stays within minMs
+            val firstWordStart = if (firstHasRealWords) firstCue.words.first().startMs else firstCue.startMs
+            val lastWordEnd = if (lastHasRealWords) lastCue.words.last().endMs else lastCue.endMs
+
+            // Natural 140 ms lead-in breath buffer when stripping >600ms dead air
             if (firstWordStart - start > 600L) {
-                val trimmedStart = (firstWordStart - 150L).coerceAtLeast(start)
+                val trimmedStart = (firstWordStart - 140L).coerceAtLeast(start)
                 if (end - trimmedStart >= minMs) {
                     start = trimmedStart
                 }
             }
-            // Trim trailing silence > 800ms if duration stays within minMs
+            // Natural 220 ms tail breath buffer when stripping >800ms trailing silence
             if (end - lastWordEnd > 800L) {
                 val trimmedEnd = (lastWordEnd + 220L).coerceAtMost(end)
                 if (trimmedEnd - start >= minMs) {
@@ -201,11 +213,11 @@ object HighlightSelectionMath {
     }
 
     /**
-     * Multi-signal V3 offline selection across the ENTIRE video:
-     * Fuses PCM speech-burst energy, dynamic variance, pause boundaries, dead-air penalty, and visual scene transitions.
-     * - Produces burst-adaptive variable durations across [minSec..maxSec] (never uniform fixed blocks!).
-     * - Strict short-source guard: if durationMs < minSec*1000 and !allowOutOfRangeShortSource, returns emptyList()!
-     * - Tight <=100ms zero-overlap and <=15% exclusion overlap guarantees!
+     * Multi-signal V4.2 offline selection across the ENTIRE video (with optional full-video shot index):
+     * Fuses PCM speech-burst energy, dynamic variance, pause boundaries, dead-air penalty, and full-video shot density
+     * using calibrated 5-factor editorial weights tuned per `VideoContentType`.
+     * - Shot cuts inside continuous speech NEVER prematurely terminate a spoken segment!
+     * - Passes ALL final intervals through centralized `ClipBoundaryValidator.validateBatch` (ZERO min/max violations!).
      */
     fun selectOfflineHighlights(
         durationMs: Long,
@@ -217,19 +229,20 @@ object HighlightSelectionMath {
         pauseTimestampsMs: List<Long>,
         sceneCutTimestampsMs: List<Long>,
         excludedRanges: List<Pair<Long, Long>> = emptyList(),
-        allowOutOfRangeShortSource: Boolean = false
+        allowOutOfRangeShortSource: Boolean = false,
+        contentType: VideoContentType = VideoContentType.AUTO
     ): List<RawHighlightSegment> {
         val safeDur = durationMs.coerceAtLeast(1_000L)
         val count = requestedCount.coerceIn(1, 12)
         val hardMinMs = (minSec * 1000L).coerceAtLeast(3_000L)
         val hardMaxMs = (maxSec * 1000L).coerceAtLeast(hardMinMs)
 
-        // Strict short-source guard: never silently return out-of-range clips unless user explicitly approved short source!
+        // Strict short-source guard via centralized ClipBoundaryValidator
         if (safeDur < hardMinMs) {
             if (!allowOutOfRangeShortSource) return emptyList()
-            return if (safeDur >= 3_000L && !overlapsAny(0L, safeDur, excludedRanges, 0.70f)) {
-                listOf(
-                    RawHighlightSegment(
+            val shortCheck = ClipBoundaryValidator.validateBatch(
+                candidates = listOf(
+                    CandidateInterval(
                         title = "Tam Kaynak Bölümü",
                         startMs = 0L,
                         endMs = safeDur,
@@ -237,22 +250,45 @@ object HighlightSelectionMath {
                         reason = "Kullanıcı onayıyla minimum süreden ($minSec sn) kısa kaynağın tamamı alındı",
                         source = "Cihaz İçi Ses+Sahne Analizi (AI Değil)"
                     )
-                )
-            } else emptyList()
+                ),
+                sourceDurationMs = safeDur,
+                minSec = minSec,
+                maxSec = maxSec,
+                requestedCount = 1,
+                excludedRanges = excludedRanges,
+                allowOutOfRangeShortSource = true
+            )
+            return shortCheck.valid.map {
+                RawHighlightSegment(it.title, it.startMs, it.endMs, it.score, it.reason, it.source)
+            }
         }
 
         val maxFeasible = (safeDur / hardMinMs).toInt().coerceAtLeast(1)
         val finalCount = count.coerceAtMost(maxFeasible)
 
-        // Burst-adaptive candidate durations across [hardMinMs..hardMaxMs] so clips genuinely vary by speech structure
+        // Calibrated 5-factor weights (sum = 1.0): Continuity/Narrative, Hook, Payoff/Closure, Audio/Visual, Distinctiveness
+        val (wNarr, wHook, wPayoff, wAv, wUniq) = when (contentType) {
+            VideoContentType.GAMING -> floatArrayOf(0.20f, 0.25f, 0.20f, 0.25f, 0.10f)
+            VideoContentType.PODCAST_INTERVIEW, VideoContentType.EDUCATION -> floatArrayOf(0.35f, 0.20f, 0.22f, 0.13f, 0.10f)
+            VideoContentType.ENTERTAINMENT_MULTI -> floatArrayOf(0.26f, 0.22f, 0.22f, 0.20f, 0.10f)
+            else -> floatArrayOf(0.30f, 0.20f, 0.20f, 0.20f, 0.10f)
+        }
+
+        // Burst-adaptive candidate durations across [hardMinMs..hardMaxMs]
         val span = (hardMaxMs - hardMinMs).coerceAtLeast(0L)
         val lengthRatios = floatArrayOf(0.12f, 0.32f, 0.54f, 0.76f, 0.95f)
         val candidateLengths = lengthRatios.map { r ->
             (hardMinMs + (span * r).toLong()).coerceIn(hardMinMs, hardMaxMs).coerceAtMost(safeDur)
         }.distinct()
 
-        val boundaries = (pauseTimestampsMs + sceneCutTimestampsMs).sorted()
-        val candidates = mutableListOf<RawHighlightSegment>()
+        // Prefer speech pause boundaries for start/end snapping; use shot cuts ONLY when audio is quiet there
+        // so an editorial cut mid-sentence NEVER breaks a spoken thought!
+        val quietShotBoundaries = sceneCutTimestampsMs.filter { cutMs ->
+            rmsEnvelope.isEmpty() || windowMs <= 0 ||
+                averageEnergy(rmsEnvelope, windowMs, (cutMs - 200L).coerceAtLeast(0L), (cutMs + 200L).coerceAtMost(safeDur)) < 0.22f
+        }
+        val boundaries = (pauseTimestampsMs + quietShotBoundaries).sorted()
+        val candidates = mutableListOf<CandidateInterval>()
         val strideMs = (hardMinMs / 3L).coerceIn(1_800L, 5_000L)
 
         for (targetLen in candidateLengths) {
@@ -264,7 +300,6 @@ object HighlightSelectionMath {
                 var snappedEnd = snapToNearestBoundary(rawEnd, boundaries, 2_400L)
                     .coerceIn(snappedStart + hardMinMs, (snappedStart + hardMaxMs).coerceAtMost(safeDur))
 
-                // Trim leading/trailing dead air from RMS envelope if clip remains >= hardMinMs
                 if (rmsEnvelope.isNotEmpty() && windowMs > 0) {
                     val trimmedStart = trimQuietLead(rmsEnvelope, windowMs, snappedStart, snappedEnd, hardMinMs)
                     val trimmedEnd = trimQuietTail(rmsEnvelope, windowMs, trimmedStart, snappedEnd, hardMinMs)
@@ -273,7 +308,7 @@ object HighlightSelectionMath {
                 }
 
                 if ((snappedEnd - snappedStart) in hardMinMs..hardMaxMs &&
-                    !overlapsAny(snappedStart, snappedEnd, excludedRanges, 0.15f)
+                    !ClipBoundaryValidator.overlapsAny(snappedStart, snappedEnd, excludedRanges, 0.15f)
                 ) {
                     val energy = averageEnergy(rmsEnvelope, windowMs, snappedStart, snappedEnd)
                     val variance = energyVariance(rmsEnvelope, windowMs, snappedStart, snappedEnd)
@@ -281,29 +316,33 @@ object HighlightSelectionMath {
                     val tailEnergy = averageEnergy(rmsEnvelope, windowMs, (snappedEnd - 1_500L).coerceAtLeast(snappedStart), snappedEnd)
                     val activeSpeechRatio = activeFraction(rmsEnvelope, windowMs, snappedStart, snappedEnd, 0.16f)
                     val sceneCount = sceneCutTimestampsMs.count { it in snappedStart..snappedEnd }
-                    val sceneBonus = (sceneCount * 4.0f).coerceAtMost(12f)
-                    val pauseBoundaryBonus =
-                        (if (pauseTimestampsMs.any { abs(it - snappedStart) <= 850L }) 7f else 0f) +
-                        (if (pauseTimestampsMs.any { abs(it - snappedEnd) <= 850L }) 7f else 0f)
-                    val deadAirPenalty = ((1f - activeSpeechRatio) * 14f).coerceAtMost(12f)
-                    val burstFitBonus = if (hookEnergy >= 0.25f && tailEnergy >= 0.15f) 4f else 0f
 
-                    val score = (38f + energy * 18f + variance * 18f + hookEnergy * 11f +
-                        activeSpeechRatio * 10f + sceneBonus + pauseBoundaryBonus + burstFitBonus - deadAirPenalty)
-                        .coerceIn(40f, 96f)
+                    val hasStartPause = pauseTimestampsMs.any { abs(it - snappedStart) <= 850L }
+                    val hasEndPause = pauseTimestampsMs.any { abs(it - snappedEnd) <= 850L }
+
+                    // 5 normalized factors in [0..100]
+                    val narrFactor = (activeSpeechRatio * 75f + (if (hasStartPause) 15f else 0f) + (if (hasEndPause) 10f else 0f)).coerceIn(0f, 100f)
+                    val hookFactor = (hookEnergy * 95f + (if (hasStartPause) 12f else 0f)).coerceIn(0f, 100f)
+                    val payoffFactor = ((if (hasEndPause) 45f else 15f) + tailEnergy * 55f).coerceIn(0f, 100f)
+                    val avFactor = (energy * 42f + variance * 38f + (sceneCount * 8f).coerceAtMost(28f)).coerceIn(0f, 100f)
+                    val uniqFactor = (55f + (variance * 30f).coerceAtMost(35f)).coerceIn(0f, 100f)
+
+                    val deadAirPenalty = ((1f - activeSpeechRatio) * 14f).coerceAtMost(12f)
+                    val rawScore = (narrFactor * wNarr + hookFactor * wHook + payoffFactor * wPayoff +
+                        avFactor * wAv + uniqFactor * wUniq - deadAirPenalty).coerceIn(40f, 96f)
 
                     val reason = when {
                         hookEnergy > 0.52f && sceneCount >= 1 -> "Güçlü giriş, aktif konuşma yoğunluğu ve sahne geçişi"
-                        variance > 0.42f && pauseBoundaryBonus >= 7f -> "Doğal duraklama sınırları ve dinamik ses vurgusu"
+                        variance > 0.42f && (hasStartPause || hasEndPause) -> "Doğal duraklama sınırları ve dinamik ses vurgusu"
                         sceneCount >= 2 -> "Görsel açıdan hareketli sahne akışı"
                         else -> "Dengeli konuşma yoğunluğu ve tamamlanmış bölüm sınırları"
                     }
 
-                    candidates += RawHighlightSegment(
+                    candidates += CandidateInterval(
                         title = "",
                         startMs = snappedStart,
                         endMs = snappedEnd,
-                        score = score,
+                        score = rawScore,
                         reason = reason,
                         source = "Cihaz İçi Ses+Sahne Analizi (AI Değil)"
                     )
@@ -312,37 +351,38 @@ object HighlightSelectionMath {
             }
         }
 
-        // Greedy selection encouraging natural duration diversity across chosen clips & <=100ms zero overlap
-        val chosen = mutableListOf<RawHighlightSegment>()
-        for (cand in candidates.sortedByDescending { it.score }) {
-            if (chosen.size >= finalCount) break
-            val overlapsChosen = chosen.any { existing ->
-                val ov = minOf(existing.endMs, cand.endMs) - maxOf(existing.startMs, cand.startMs)
-                ov > 100L
-            }
-            if (!overlapsChosen) chosen += cand
-        }
+        // Centralized validation: enforces strict [minSec..maxSec], <=100ms inter-clip overlap, <=15% exclusion overlap!
+        val validated = ClipBoundaryValidator.validateBatch(
+            candidates = candidates,
+            sourceDurationMs = safeDur,
+            minSec = minSec,
+            maxSec = maxSec,
+            requestedCount = finalCount,
+            excludedRanges = excludedRanges,
+            allowOutOfRangeShortSource = allowOutOfRangeShortSource
+        ).valid.toMutableList()
 
         // Fill remaining feasible non-excluded slots ONLY if unused non-overlapping time genuinely exists.
-        if (chosen.size < finalCount) {
+        if (validated.size < finalCount) {
             var probe = 0L
             var fillIdx = 0
-            while (chosen.size < finalCount && probe + hardMinMs <= safeDur) {
+            while (validated.size < finalCount && probe + hardMinMs <= safeDur) {
                 val variedRatio = lengthRatios[(fillIdx * 2) % lengthRatios.size]
                 val variedLen = (hardMinMs + (span * variedRatio).toLong()).coerceIn(hardMinMs, hardMaxMs)
                 val e = (probe + variedLen).coerceAtMost(safeDur)
-                val collidesChosen = chosen.any { minOf(it.endMs, e) - maxOf(it.startMs, probe) > 100L }
-                val collidesExcluded = overlapsAny(probe, e, excludedRanges, 0.15f)
-                if (!collidesChosen && !collidesExcluded && (e - probe) >= hardMinMs) {
-                    chosen += RawHighlightSegment(
+                val collidesChosen = validated.any { minOf(it.endMs, e) - maxOf(it.startMs, probe) > ClipBoundaryValidator.MAX_INTER_CLIP_OVERLAP_MS }
+                val collidesExcluded = ClipBoundaryValidator.overlapsAny(probe, e, excludedRanges, ClipBoundaryValidator.MAX_EXCLUSION_OVERLAP_RATIO)
+                val (okRange, _) = ClipBoundaryValidator.validateSingle(probe, e, safeDur, minSec, maxSec, allowOutOfRangeShortSource)
+                if (!collidesChosen && !collidesExcluded && okRange != null) {
+                    validated += CandidateInterval(
                         title = "",
-                        startMs = probe,
-                        endMs = e,
+                        startMs = okRange.first,
+                        endMs = okRange.second,
                         score = 56f,
                         reason = "Çakışmayan uygun bölüm (yerel zaman-sinyal seçimi)",
                         source = "Cihaz İçi Ses+Sahne Analizi (AI Değil)"
                     )
-                    probe = e + 200L
+                    probe = okRange.second + 200L
                     fillIdx++
                 } else {
                     probe += 1_200L
@@ -350,12 +390,22 @@ object HighlightSelectionMath {
             }
         }
 
-        return chosen.sortedBy { it.startMs }.mapIndexed { i, seg ->
-            seg.copy(title = if (seg.title.isBlank()) "Öne Çıkan Bölüm ${i + 1}" else seg.title)
+        return validated.sortedBy { it.startMs }.mapIndexed { i, seg ->
+            RawHighlightSegment(
+                title = if (seg.title.isBlank()) "Öne Çıkan Bölüm ${i + 1}" else seg.title,
+                startMs = seg.startMs,
+                endMs = seg.endMs,
+                score = seg.score,
+                reason = seg.reason,
+                source = seg.source
+            )
         }
     }
 
-    /** Snaps AI-selected start/end timestamps cleanly to nearby cue sentence endings so sentences are never cut mid-word. */
+    /**
+     * Snaps AI-selected start/end timestamps cleanly to nearby cue sentence endings with natural 100–250ms breath
+     * buffers strictly bounded by `[minSec..maxSec]` so sentences are NEVER cut mid-word.
+     */
     fun snapProposalToCueBoundaries(
         proposal: AiHighlightProposal,
         cues: List<SubtitleCue>,
@@ -367,27 +417,27 @@ object HighlightSelectionMath {
         val minMs = (minSec * 1000L).coerceAtLeast(3_000L)
         val maxMs = (maxSec * 1000L).coerceAtLeast(minMs)
 
-        // Snap start to nearest cue start within ±2.5s (preferring cue right after terminal punctuation)
-        val nearStarts = cues.filter { abs(it.startMs - proposal.startMs) <= 2_500L }
         val sortedCues = cues.sortedBy { it.startMs }
+        val nearStarts = sortedCues.filter { abs(it.startMs - proposal.startMs) <= 2_500L }
         val sentenceStart = nearStarts.firstOrNull { c ->
             val idx = sortedCues.indexOf(c)
             idx == 0 || (idx > 0 && sortedCues[idx - 1].text.trim().lastOrNull() in setOf('.', '!', '?'))
         }
         val bestStartCue = sentenceStart ?: nearStarts.minByOrNull { abs(it.startMs - proposal.startMs) }
-        val newStart = (bestStartCue?.startMs ?: proposal.startMs).coerceIn(0L, (durationMs - 2_000L).coerceAtLeast(0L))
+        val rawStart = bestStartCue?.let { (it.startMs - 120L).coerceAtLeast(0L) } ?: proposal.startMs
+        val newStart = rawStart.coerceIn(0L, (durationMs - 2_000L).coerceAtLeast(0L))
 
-        // Snap end to nearest cue end within ±3.2s, strongly preferring terminal punctuation (. ! ?)
-        val nearEnds = cues.filter {
+        val nearEnds = sortedCues.filter {
             abs(it.endMs - proposal.endMs) <= 3_200L &&
-                it.endMs >= newStart + minMs &&
+                (it.endMs + 180L).coerceAtMost(durationMs) >= newStart + minMs &&
                 it.endMs <= (newStart + maxMs).coerceAtMost(durationMs)
         }
         val punctEnd = nearEnds.filter { it.text.trim().lastOrNull() in setOf('.', '!', '?') }
             .minByOrNull { abs(it.endMs - proposal.endMs) }
         val bestEndCue = punctEnd ?: nearEnds.minByOrNull { abs(it.endMs - proposal.endMs) }
 
-        var newEnd = (bestEndCue?.endMs ?: proposal.endMs).coerceIn(newStart + 2_000L, durationMs)
+        val rawEnd = bestEndCue?.let { (it.endMs + 180L).coerceAtMost(durationMs) } ?: proposal.endMs
+        var newEnd = rawEnd.coerceIn(newStart + 2_000L, durationMs)
         if (newEnd - newStart > maxMs) newEnd = (newStart + maxMs).coerceAtMost(durationMs)
         return proposal.copy(startMs = newStart, endMs = newEnd)
     }
@@ -398,36 +448,85 @@ object HighlightSelectionMath {
         fallback: List<RawHighlightSegment>,
         requestedCount: Int,
         excludedRanges: List<Pair<Long, Long>> = emptyList(),
-        cues: List<SubtitleCue> = emptyList()
+        cues: List<SubtitleCue> = emptyList(),
+        durationMs: Long = Long.MAX_VALUE / 4L,
+        minSec: Int = 3,
+        maxSec: Int = 3600,
+        allowOutOfRangeShortSource: Boolean = false
     ): List<RawHighlightSegment> {
         val dedupedAi = deduplicateNarrativeProposals(aiProposals, cues)
-        val out = mutableListOf<RawHighlightSegment>()
-        for (p in dedupedAi.sortedByDescending { it.score }) {
-            if (out.size >= requestedCount) break
-            val overlapsOut = out.any { minOf(it.endMs, p.endMs) - maxOf(it.startMs, p.startMs) > 100L }
-            val overlapsExcl = overlapsAny(p.startMs, p.endMs, excludedRanges, 0.15f)
-            if (!overlapsOut && !overlapsExcl) {
-                val reasonPrefix = if (p.hookType.isNotBlank()) "[${p.hookType}] " else ""
-                out += RawHighlightSegment(p.title, p.startMs, p.endMs, p.score, "$reasonPrefix${p.reason}", aiLabel)
-            }
+        val effectiveDur = if (durationMs < Long.MAX_VALUE / 8L) {
+            durationMs
+        } else {
+            maxOf(
+                dedupedAi.maxOfOrNull { it.endMs } ?: 0L,
+                fallback.maxOfOrNull { it.endMs } ?: 0L,
+                10_000L
+            )
         }
-        // Only supplement from fallback if AI returned fewer than requested AND genuine free segments exist
-        for (fb in fallback.sortedByDescending { it.score }) {
-            if (out.size >= requestedCount) break
-            val overlapsOut = out.any { minOf(it.endMs, fb.endMs) - maxOf(it.startMs, fb.startMs) > 100L }
-            val overlapsExcl = overlapsAny(fb.startMs, fb.endMs, excludedRanges, 0.15f)
-            if (!overlapsOut && !overlapsExcl) out += fb
+
+        // First validate AI proposals strictly via ClipBoundaryValidator (AI priority over fallback)
+        val aiCandidates = dedupedAi.map { p ->
+            val reasonPrefix = if (p.hookType.isNotBlank()) "[${p.hookType}] " else ""
+            CandidateInterval(
+                title = p.title,
+                startMs = p.startMs,
+                endMs = p.endMs,
+                score = p.score,
+                reason = "$reasonPrefix${p.reason}",
+                source = aiLabel,
+                hookType = p.hookType
+            )
+        }
+        val validatedAi = ClipBoundaryValidator.validateBatch(
+            candidates = aiCandidates,
+            sourceDurationMs = effectiveDur,
+            minSec = minSec,
+            maxSec = maxSec,
+            requestedCount = requestedCount,
+            excludedRanges = excludedRanges,
+            allowOutOfRangeShortSource = allowOutOfRangeShortSource
+        ).valid
+
+        val out = validatedAi.map {
+            RawHighlightSegment(it.title, it.startMs, it.endMs, it.score, it.reason, it.source)
+        }.toMutableList()
+
+        // Only supplement from validated fallback if AI returned fewer than requested AND genuine free segments exist
+        if (out.size < requestedCount && fallback.isNotEmpty()) {
+            val fbValidated = ClipBoundaryValidator.validateBatch(
+                candidates = fallback.map { fb ->
+                    CandidateInterval(
+                        title = fb.title,
+                        startMs = fb.startMs,
+                        endMs = fb.endMs,
+                        score = fb.score,
+                        reason = fb.reason,
+                        source = fb.source
+                    )
+                },
+                sourceDurationMs = effectiveDur,
+                minSec = minSec,
+                maxSec = maxSec,
+                requestedCount = requestedCount,
+                excludedRanges = excludedRanges,
+                allowOutOfRangeShortSource = allowOutOfRangeShortSource
+            ).valid
+            for (fb in fbValidated.sortedByDescending { it.score }) {
+                if (out.size >= requestedCount) break
+                val overlapsOut = out.any {
+                    minOf(it.endMs, fb.endMs) - maxOf(it.startMs, fb.startMs) > ClipBoundaryValidator.MAX_INTER_CLIP_OVERLAP_MS
+                }
+                if (!overlapsOut) {
+                    out += RawHighlightSegment(fb.title, fb.startMs, fb.endMs, fb.score, fb.reason, fb.source)
+                }
+            }
         }
         return out.sortedBy { it.startMs }
     }
 
-    fun overlapsAny(startMs: Long, endMs: Long, ranges: List<Pair<Long, Long>>, maxRatio: Float): Boolean {
-        val dur = (endMs - startMs).coerceAtLeast(1L).toFloat()
-        return ranges.any { (rs, re) ->
-            val ov = (minOf(endMs, re) - maxOf(startMs, rs)).coerceAtLeast(0L)
-            (ov / dur) >= maxRatio
-        }
-    }
+    fun overlapsAny(startMs: Long, endMs: Long, ranges: List<Pair<Long, Long>>, maxRatio: Float): Boolean =
+        ClipBoundaryValidator.overlapsAny(startMs, endMs, ranges, maxRatio)
 
     private fun extractContentTokens(text: String): Set<String> =
         text.lowercase(TR_LOCALE)
@@ -452,7 +551,8 @@ object HighlightSelectionMath {
             if (rms[idx] >= 0.16f) break
             cur += windowMs
         }
-        return cur
+        // Keep ~140ms lead-in breath when we trimmed forward
+        return if (cur > startMs) (cur - 140L).coerceAtLeast(startMs) else cur
     }
 
     private fun trimQuietTail(rms: FloatArray, windowMs: Int, startMs: Long, endMs: Long, minMs: Long): Long {
@@ -464,7 +564,8 @@ object HighlightSelectionMath {
             if (rms[idx] >= 0.14f) break
             cur -= windowMs
         }
-        return cur
+        // Keep ~200ms tail breath when we trimmed backward
+        return if (cur < endMs) (cur + 200L).coerceAtMost(endMs) else cur
     }
 
     private fun activeFraction(rms: FloatArray, windowMs: Int, startMs: Long, endMs: Long, threshold: Float): Float {
@@ -514,17 +615,16 @@ object HighlightSelectionMath {
 }
 
 /**
- * Full-video V3 Highlight Analyzer (Section 4):
- *  1. Analyzes full audio energy + pause boundaries + coarse visual scene cuts across the ENTIRE video,
- *     and returns the AudioAnalysisResult so SmartCropEngine reuses it without decoding audio twice!
+ * Full-video V4.2 Highlight Analyzer (Sections 10 & 11):
+ *  1. Analyzes full audio energy + pause boundaries + full-video sequential `ShotDetectionEngine.scanFullSource`
+ *     (ZERO 70-thumbnail truncation!), caching `SourceShotIndex` for reuse by `ClipPipelineController`.
  *  2. If transcript + free/permitted AI provider exist:
- *     - Map: partitions the ENTIRE transcript (no 24k cutoff!) into overlapping chapters & collects top candidates.
- *     - Deduplicate: removes cross-window near-duplicates via time + Turkish token Jaccard overlap.
- *     - Trim & Snap: strips >0.6s leading / >0.8s trailing dead air & snaps to complete sentences.
- *     - Reduce & Critique: single quota-conscious 2nd-pass narrative/multimodal verification with honest disclosure
- *       ("Transkript + seçili örnek kareler; tüm video izlenmedi").
- *  3. Strictly enforces [minSec..maxSec] (never silently produces out-of-range short clips without confirmation)
- *     and honors [excludedRanges] (<=15% overlap) for diverse re-generation!
+ *     - Map: partitions the ENTIRE transcript into overlapping chapters & collects top candidates.
+ *     - Deduplicate + Trim & Snap (with 100–300 ms breath buffers) + centralized `ClipBoundaryValidator`.
+ *     - Reduce & Critique: single quota-conscious 2nd-pass verification ALSO strictly validated through
+ *       `ClipBoundaryValidator` (fixing V4.1's unvalidated 2nd-pass leak!).
+ *  3. Strictly enforces `[minSec..maxSec]` (ZERO silent out-of-range clips without confirmation)
+ *     and honors `[excludedRanges]` (`<=15%` overlap) for diverse re-generation!
  */
 class HighlightAnalyzer(private val orchestrator: AIOrchestrator?) {
 
@@ -550,6 +650,7 @@ class HighlightAnalyzer(private val orchestrator: AIOrchestrator?) {
         subtitleStyle: SubtitleStyle,
         contentType: VideoContentType = VideoContentType.AUTO,
         allowOutOfRangeShortSource: Boolean = false,
+        precomputedShotIndex: SourceShotIndex? = null,
         onStatus: (String) -> Unit = {}
     ): List<ClipCandidate> = analyzeAndSelectWithAudio(
         jobId = jobId,
@@ -569,6 +670,7 @@ class HighlightAnalyzer(private val orchestrator: AIOrchestrator?) {
         subtitleStyle = subtitleStyle,
         contentType = contentType,
         allowOutOfRangeShortSource = allowOutOfRangeShortSource,
+        precomputedShotIndex = precomputedShotIndex,
         onStatus = onStatus
     ).clips
 
@@ -590,13 +692,30 @@ class HighlightAnalyzer(private val orchestrator: AIOrchestrator?) {
         subtitleStyle: SubtitleStyle,
         contentType: VideoContentType = VideoContentType.AUTO,
         allowOutOfRangeShortSource: Boolean = false,
+        precomputedShotIndex: SourceShotIndex? = null,
         onStatus: (String) -> Unit = {}
     ): HighlightAnalysisOutcome {
         onStatus("Tüm videonun ses enerjisi ve konuşma duraklamaları analiz ediliyor…")
         val audio: AudioAnalysisResult = AudioExtractor.analyzeAudioEnergy(sourcePath, durationMs)
 
-        onStatus("Tüm videonun sahne geçişleri ve hareket yoğunluğu taranıyor…")
-        val sceneCuts = detectCoarseSceneCuts(sourcePath, durationMs)
+        val shotIndex: SourceShotIndex? = precomputedShotIndex ?: run {
+            onStatus("Tüm videonun gerçek sahne kesimleri indeksleniyor…")
+            runCatching {
+                ShotDetectionEngine().scanFullSource(
+                    sourcePath = sourcePath,
+                    sourceFingerprint = sourceFingerprint,
+                    durationMs = durationMs
+                )
+            }.onFailure {
+                Log.w(TAG, "Full-source ShotDetectionEngine fallback: ${it.message}")
+            }.getOrNull()
+        }
+
+        val sceneCuts: List<Long> = if (shotIndex != null && shotIndex.shots.size > 1) {
+            shotIndex.cutTimestampsMs
+        } else {
+            detectCoarseSceneCutsFallback(sourcePath, durationMs)
+        }
 
         val offlineSegments = HighlightSelectionMath.selectOfflineHighlights(
             durationMs = durationMs,
@@ -608,7 +727,8 @@ class HighlightAnalyzer(private val orchestrator: AIOrchestrator?) {
             pauseTimestampsMs = audio.pauseTimestampsMs,
             sceneCutTimestampsMs = sceneCuts,
             excludedRanges = excludedRanges,
-            allowOutOfRangeShortSource = allowOutOfRangeShortSource
+            allowOutOfRangeShortSource = allowOutOfRangeShortSource,
+            contentType = contentType
         )
 
         val finalSegments = if (
@@ -626,6 +746,7 @@ class HighlightAnalyzer(private val orchestrator: AIOrchestrator?) {
                 requestedCount = requestedCount,
                 excludedRanges = excludedRanges,
                 contentType = contentType,
+                allowOutOfRangeShortSource = allowOutOfRangeShortSource,
                 offlineFallback = offlineSegments,
                 onStatus = onStatus
             )
@@ -633,7 +754,27 @@ class HighlightAnalyzer(private val orchestrator: AIOrchestrator?) {
             offlineSegments
         }
 
-        val clips = finalSegments.mapIndexed { idx, seg ->
+        // Final mandatory ClipBoundaryValidator gate before turning into ClipCandidates
+        val validatedFinal = ClipBoundaryValidator.validateBatch(
+            candidates = finalSegments.map {
+                CandidateInterval(
+                    title = it.title,
+                    startMs = it.startMs,
+                    endMs = it.endMs,
+                    score = it.score,
+                    reason = it.reason,
+                    source = it.source
+                )
+            },
+            sourceDurationMs = durationMs,
+            minSec = minSec,
+            maxSec = maxSec,
+            requestedCount = requestedCount,
+            excludedRanges = excludedRanges,
+            allowOutOfRangeShortSource = allowOutOfRangeShortSource
+        ).valid
+
+        val clips = validatedFinal.mapIndexed { idx, seg ->
             ClipCandidate(
                 jobId = jobId,
                 sourceFingerprint = sourceFingerprint,
@@ -653,7 +794,7 @@ class HighlightAnalyzer(private val orchestrator: AIOrchestrator?) {
                 subtitleStyle = subtitleStyle
             )
         }
-        return HighlightAnalysisOutcome(clips = clips, audioAnalysis = audio)
+        return HighlightAnalysisOutcome(clips = clips, audioAnalysis = audio, sourceShotIndex = shotIndex)
     }
 
     private fun runFullVideoAiSelection(
@@ -665,6 +806,7 @@ class HighlightAnalyzer(private val orchestrator: AIOrchestrator?) {
         requestedCount: Int,
         excludedRanges: List<Pair<Long, Long>>,
         contentType: VideoContentType,
+        allowOutOfRangeShortSource: Boolean,
         offlineFallback: List<RawHighlightSegment>,
         onStatus: (String) -> Unit
     ): List<RawHighlightSegment> {
@@ -689,9 +831,10 @@ class HighlightAnalyzer(private val orchestrator: AIOrchestrator?) {
                 val res = orch.complete(Task.CONTENT_ANALYSIS, prompt)
                 primaryProviderUsed = res.provider
                 primaryModelUsed = res.model
-                allProposals += AIOrchestrator.parseHighlightResponse(res.text, durationMs, minSec, maxSec)
+                allProposals += AIOrchestrator.parseHighlightResponse(
+                    res.text, durationMs, minSec, maxSec, allowOutOfRangeShortSource
+                )
             } else {
-                // Full-video overlapping Map-Reduce: analyze EVERY chapter so 27–60+ min videos are never truncated!
                 val perWinTarget = (if (windows.size <= 4) 3 else 2).coerceAtLeast(2)
                 for (win in windows) {
                     onStatus("Tüm video analizi — Bölüm ${win.index + 1}/${windows.size} (${win.startMs / 60000}dk–${win.endMs / 60000}dk)…")
@@ -710,22 +853,28 @@ class HighlightAnalyzer(private val orchestrator: AIOrchestrator?) {
                             primaryProviderUsed = res.provider
                             primaryModelUsed = res.model
                         }
-                        allProposals += AIOrchestrator.parseHighlightResponse(res.text, durationMs, minSec, maxSec)
+                        allProposals += AIOrchestrator.parseHighlightResponse(
+                            res.text, durationMs, minSec, maxSec, allowOutOfRangeShortSource
+                        )
                     }
                 }
             }
 
             if (allProposals.isEmpty()) return offlineFallback
 
-            // V3: Cross-window deduplication + dead-air trimming + sentence-boundary snapping + strict range check
-            val minMs = if (durationMs >= minSec * 1000L) minSec * 1000L else 3_000L
-            var refined = HighlightSelectionMath.deduplicateNarrativeProposals(allProposals, cues)
-                .map { HighlightSelectionMath.trimDeadAirToSpeech(it, cues, durationMs, minSec, maxSec) }
-                .filter { (it.endMs - it.startMs) >= minMs && !HighlightSelectionMath.overlapsAny(it.startMs, it.endMs, excludedRanges, 0.15f) }
-
+            // Pass 1 strict validation via ClipBoundaryValidator
+            var refined = filterAndValidateProposals(
+                proposals = allProposals,
+                cues = cues,
+                durationMs = durationMs,
+                minSec = minSec,
+                maxSec = maxSec,
+                excludedRanges = excludedRanges,
+                allowOutOfRangeShortSource = allowOutOfRangeShortSource
+            )
             if (refined.isEmpty()) return offlineFallback
 
-            // Global Reduce + optional Multimodal thumbnail & 2nd-model critique (max 1 compact verification call!)
+            // Pass 2 global verification ALSO strictly validated through ClipBoundaryValidator (fixes V4.1 leak!)
             var verifiedSuffix = ""
             if (refined.size > requestedCount || orch.orderedPermittedProviders(Task.CONTENT_ANALYSIS).size >= 2) {
                 val topCandidates = refined.sortedByDescending { it.score }.take((requestedCount * 2).coerceAtMost(8))
@@ -739,12 +888,19 @@ class HighlightAnalyzer(private val orchestrator: AIOrchestrator?) {
                     requestedCount = requestedCount,
                     contentType = contentType,
                     firstProvider = primaryProviderUsed,
+                    allowOutOfRangeShortSource = allowOutOfRangeShortSource,
                     onStatus = onStatus
                 )
                 if (reviewResult != null) {
-                    val reviewedRefined = HighlightSelectionMath.deduplicateNarrativeProposals(reviewResult.first, cues)
-                        .map { HighlightSelectionMath.trimDeadAirToSpeech(it, cues, durationMs, minSec, maxSec) }
-                        .filter { (it.endMs - it.startMs) >= minMs }
+                    val reviewedRefined = filterAndValidateProposals(
+                        proposals = reviewResult.first,
+                        cues = cues,
+                        durationMs = durationMs,
+                        minSec = minSec,
+                        maxSec = maxSec,
+                        excludedRanges = excludedRanges,
+                        allowOutOfRangeShortSource = allowOutOfRangeShortSource
+                    )
                     if (reviewedRefined.isNotEmpty()) {
                         refined = reviewedRefined
                         verifiedSuffix = " + Doğrulama: ${reviewResult.second}"
@@ -759,7 +915,11 @@ class HighlightAnalyzer(private val orchestrator: AIOrchestrator?) {
                 fallback = offlineFallback,
                 requestedCount = requestedCount,
                 excludedRanges = excludedRanges,
-                cues = cues
+                cues = cues,
+                durationMs = durationMs,
+                minSec = minSec,
+                maxSec = maxSec,
+                allowOutOfRangeShortSource = allowOutOfRangeShortSource
             )
         } catch (e: Exception) {
             Log.w(TAG, "AI highlight selection failed, falling back honestly to local analysis: ${ModelCatalogParser.redactSecrets(e.message.orEmpty())}")
@@ -767,10 +927,34 @@ class HighlightAnalyzer(private val orchestrator: AIOrchestrator?) {
         }
     }
 
-    /**
-     * Quota-conscious 2nd-pass global narrative critique & multimodal sample-frame check:
-     * Uses at most 1 compact API call and HONESTLY discloses that only selected sample frames (not the full video) were inspected.
-     */
+    private fun filterAndValidateProposals(
+        proposals: List<AiHighlightProposal>,
+        cues: List<SubtitleCue>,
+        durationMs: Long,
+        minSec: Int,
+        maxSec: Int,
+        excludedRanges: List<Pair<Long, Long>>,
+        allowOutOfRangeShortSource: Boolean
+    ): List<AiHighlightProposal> {
+        return HighlightSelectionMath.deduplicateNarrativeProposals(proposals, cues)
+            .map { HighlightSelectionMath.trimDeadAirToSpeech(it, cues, durationMs, minSec, maxSec) }
+            .mapNotNull { p ->
+                val (validRange, _) = ClipBoundaryValidator.validateSingle(
+                    startMs = p.startMs,
+                    endMs = p.endMs,
+                    sourceDurationMs = durationMs,
+                    minSec = minSec,
+                    maxSec = maxSec,
+                    allowOutOfRangeShortSource = allowOutOfRangeShortSource
+                )
+                if (validRange == null) return@mapNotNull null
+                if (ClipBoundaryValidator.overlapsAny(validRange.first, validRange.second, excludedRanges, ClipBoundaryValidator.MAX_EXCLUSION_OVERLAP_RATIO)) {
+                    return@mapNotNull null
+                }
+                p.copy(startMs = validRange.first, endMs = validRange.second)
+            }
+    }
+
     private fun runSecondPassVerification(
         orch: AIOrchestrator,
         sourcePath: String,
@@ -781,6 +965,7 @@ class HighlightAnalyzer(private val orchestrator: AIOrchestrator?) {
         requestedCount: Int,
         contentType: VideoContentType,
         firstProvider: Provider?,
+        allowOutOfRangeShortSource: Boolean,
         onStatus: (String) -> Unit
     ): Pair<List<AiHighlightProposal>, String>? {
         return runCatching {
@@ -805,7 +990,7 @@ class HighlightAnalyzer(private val orchestrator: AIOrchestrator?) {
                 Aşağıda ${contentType.labelTr} türünde bir videonun tamamından çıkarılmış aday klipler var.
                 Görevin: Tek başına anlam bütünlüğü zayıf, cümle ortasında kesilen veya birbirini tekrarlayan adayları ele; en güçlü kanca + gelişme + kapanışa sahip, çakışmayan en iyi $requestedCount klibi seç ve sırala.
                 ${if (useVision) "Ekli küçük görseller ilk adayların seçili orta kareleridir (tüm video değil); görsel açıdan net/canlı sahnelere öncelik ver." else ""}
-                Her klip $minSec–$maxSec sn aralığında ve içeriğe göre farklı sürelerde olabilir.
+                Her klip KESİNLİKLE $minSec–$maxSec sn aralığında ve içeriğe göre farklı sürelerde olmalıdır.
                 YALNIZCA geçerli JSON dizisi döndür:
                 [{"title":"...","startSec":...,"endSec":...,"score":94,"hookType":"...","reason":"..."}]
 
@@ -823,7 +1008,9 @@ class HighlightAnalyzer(private val orchestrator: AIOrchestrator?) {
                     orch.complete(Task.CONTENT_ANALYSIS, prompt, excludeProviders = setOf(firstProvider))
                 else -> orch.complete(Task.CONTENT_ANALYSIS, prompt)
             }
-            val parsed = AIOrchestrator.parseHighlightResponse(res.text, durationMs, minSec, maxSec)
+            val parsed = AIOrchestrator.parseHighlightResponse(
+                res.text, durationMs, minSec, maxSec, allowOutOfRangeShortSource
+            )
             val modeNote = if (useVision) " (Transkript + seçili örnek kareler; tüm video izlenmedi)" else " (Transkript doğrulaması)"
             if (parsed.isNotEmpty()) parsed to "${res.provider.displayName}·${res.model}$modeNote" else null
         }.getOrNull()
@@ -856,7 +1043,8 @@ class HighlightAnalyzer(private val orchestrator: AIOrchestrator?) {
         return out
     }
 
-    private fun detectCoarseSceneCuts(sourcePath: String, durationMs: Long): List<Long> {
+    /** Safety-net fallback ONLY if hardware sequential `ShotDetectionEngine.scanFullSource` fails on an exotic codec. */
+    private fun detectCoarseSceneCutsFallback(sourcePath: String, durationMs: Long): List<Long> {
         val cuts = mutableListOf<Long>()
         val samples = (durationMs / 2500L).toInt().coerceIn(6, 70)
         val stepMs = (durationMs / samples).coerceAtLeast(1000L)

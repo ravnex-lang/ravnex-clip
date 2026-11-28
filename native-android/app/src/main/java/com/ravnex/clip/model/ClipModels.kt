@@ -341,7 +341,46 @@ enum class CropMode(val labelTr: String, val descriptionTr: String) {
     MANUAL("Manuel Kadraj", "Yatay/dikey odak, zoom sınırı ve kilidi siz belirlersiniz")
 }
 
-/** V4 Fine Smart Crop Tuning Controls (Section 6). */
+/** V4.2 Professional AI Director within-shot editorial tracking behavior (Section 8). */
+enum class DirectorEditMode(val id: String, val labelTr: String, val descTr: String) {
+    PRO_DIRECTOR("pro_director", "Profesyonel Kurgu", "Sahne içinde yumuşak takip, konuşmacı değişiminde net kesme, kamera kesiminde anında geçiş"),
+    SMOOTH_FOLLOW("smooth_follow", "Yumuşak Takip", "Aynı çekim içinde One-Euro filtreli doğal pan takibi (gerçek kamera kesiminde sert geçiş)"),
+    LOCKED_FRAME("locked_frame", "Sabit Kadraj", "Her çekimde sabit güvenli kadrajı korur, yalnızca gerçek kamera açısı değişince yeniler"),
+    SPEAKER_CUT("speaker_cut", "Konuşmacıya Kes", "Aktif konuşmacı değiştiğinde kısa doğrulama süresiyle doğrudan yeni konuşmacıya keser")
+}
+
+/** V4.2 User split-screen layout policy (Section 9). */
+enum class SplitPreference(val id: String, val labelTr: String) {
+    AUTO("auto", "Otomatik"),
+    DISABLED("disabled", "Bölünme Kapalı"),
+    TOP_BOTTOM("top_bottom", "Üst-Alt"),
+    LEFT_RIGHT("left_right", "Sağ-Sol")
+}
+
+/** V4.2 User BLUR_BG fallback policy (Section 9). */
+enum class BlurPolicy(val id: String, val labelTr: String) {
+    AUTO("auto", "Otomatik"),
+    DISABLED("disabled", "Blur Kapalı (Tam/Tek Kadraj)")
+}
+
+/** V4.2 Shot transition classification (Section 5). */
+enum class TransitionType {
+    START,
+    HARD_CUT,
+    DISSOLVE,
+    FADE_IN,
+    FADE_OUT,
+    FLASH_IGNORED
+}
+
+/** V4.2 Explicit timeline pose interpolation rule (Section 6). */
+enum class InterpolationMode {
+    STEP_HOLD,
+    SMOOTH,
+    MANUAL
+}
+
+/** V4 / V4.2 Fine Smart Crop & AI Director Tuning Controls (Sections 6, 8, 9, 13). */
 data class SmartCropSettings(
     /** Sensitivity [0.5..1.5]: lower = calmer/wider deadband, higher = more responsive tracking. */
     val trackingSpeed: Float = 1.0f,
@@ -350,7 +389,15 @@ data class SmartCropSettings(
     /** Extra safe margin around detected face [0.20..0.55]. */
     val faceSafeMargin: Float = 0.36f,
     /** When true, freezes horizontal/vertical crop at manualFocusX/Y across the clip. */
-    val lockManualFraming: Boolean = false
+    val lockManualFraming: Boolean = false,
+    /** V4.2 Director editorial cutting/tracking behavior. */
+    val editMode: DirectorEditMode = DirectorEditMode.PRO_DIRECTOR,
+    /** V4.2 Split-screen orientation or opt-out control. */
+    val splitPreference: SplitPreference = SplitPreference.AUTO,
+    /** V4.2 Blur background opt-out control (never blurs when DISABLED). */
+    val blurPolicy: BlurPolicy = BlurPolicy.AUTO,
+    /** V4.2 Optional in-app diagnostics panel toggle (NEVER burns debug overlay into exported MP4!). */
+    val showDiagnosticsPanel: Boolean = false
 )
 
 data class CropKeyframe(
@@ -383,8 +430,18 @@ data class CropKeyframe(
     /** V4.1 Scene telemetry (zero PII): scene index, confidence [0..1], and concise decision reason. */
     val sceneId: Int = 0,
     val confidence: Float = 1f,
-    val decisionReason: String = ""
-)
+    val decisionReason: String = "",
+    /** V4.2 Exact clip-local source presentation timestamp in microseconds (-1L falls back to timeMs * 1000L). */
+    val ptsUs: Long = -1L,
+    /** V4.2 Layout segment identifier: interpolation is STRICTLY FORBIDDEN whenever sceneId or layoutId differs! */
+    val layoutId: Int = 0,
+    /** V4.2 Explicit interpolation rule at this keyframe boundary (STEP_HOLD on every shot/layout/virtual-cut boundary). */
+    val interpolation: InterpolationMode = if (isSceneCut) InterpolationMode.STEP_HOLD else InterpolationMode.SMOOTH,
+    /** V4.2 Fraction [0..1] of output pixels occupied by sharp foreground content (1.0 for full-bleed modes). */
+    val sharpAreaRatio: Float = 1f
+) {
+    val effectivePtsUs: Long get() = if (ptsUs >= 0L) ptsUs else timeMs * 1000L
+}
 
 data class CropQualityMetrics(
     val faceInFrameRatio: Float = 1f,
@@ -399,7 +456,16 @@ data class CropQualityMetrics(
     val splitFrameRatio: Float = 0f,
     val splitSeamViolationCount: Int = 0,
     val splitDuplicateViolationCount: Int = 0,
-    val fallbackWarningTr: String? = null
+    val fallbackWarningTr: String? = null,
+    /** V4.2 Director diagnostics & precision telemetry. */
+    val detectedShotCount: Int = 1,
+    val hardCutCount: Int = 0,
+    val dissolveCount: Int = 0,
+    val identitySwitchCount: Int = 0,
+    val jitterRmsNorm: Float = 0f,
+    val avgSharpAreaRatio: Float = 1f,
+    val crossShotLeakCount: Int = 0,
+    val directorSummaryTr: String = ""
 )
 
 data class NormalizedCropRect(

@@ -983,33 +983,67 @@ class AIOrchestrator(
             rawText: String,
             durationMs: Long,
             minSec: Int,
-            maxSec: Int
+            maxSec: Int,
+            allowOutOfRangeShortSource: Boolean = false
         ): List<AiHighlightProposal> {
             val jsonArrStr = SubtitleParser.extractJsonArray(rawText) ?: return emptyList()
             val arr = runCatching { JSONArray(jsonArrStr) }.getOrNull() ?: return emptyList()
-            val minMs = (minSec * 1000L).coerceAtLeast(3_000L)
-            val maxMs = (maxSec * 1000L).coerceAtLeast(minMs)
             val out = mutableListOf<AiHighlightProposal>()
 
             for (i in 0 until arr.length()) {
                 val o = arr.optJSONObject(i) ?: continue
-                val startMs = when {
-                    o.has("startMs") -> o.optLong("startMs", 0L)
-                    else -> (o.optDouble("startSec", o.optDouble("start", 0.0)) * 1000.0).toLong()
-                }.coerceIn(0L, (durationMs - 2000L).coerceAtLeast(0L))
-                var endMs = when {
-                    o.has("endMs") -> o.optLong("endMs", startMs + minMs)
-                    else -> (o.optDouble("endSec", o.optDouble("end", (startMs + minMs) / 1000.0)) * 1000.0).toLong()
-                }.coerceIn(startMs + 2000L, durationMs)
+                val startMs: Long = when {
+                    o.has("startMs") && !o.isNull("startMs") -> {
+                        val raw = o.optDouble("startMs", Double.NaN)
+                        if (!raw.isFinite() || raw < 0.0) continue else raw.toLong()
+                    }
+                    o.has("startSec") && !o.isNull("startSec") -> {
+                        com.ravnex.clip.director.ClipBoundaryValidator.parseFiniteSecondsToMs(
+                            o.optDouble("startSec", Double.NaN), durationMs
+                        ) ?: continue
+                    }
+                    o.has("start") && !o.isNull("start") -> {
+                        com.ravnex.clip.director.ClipBoundaryValidator.parseFiniteSecondsToMs(
+                            o.optDouble("start", Double.NaN), durationMs
+                        ) ?: continue
+                    }
+                    else -> continue
+                }
 
-                if (endMs - startMs > maxMs) endMs = (startMs + maxMs).coerceAtMost(durationMs)
-                if (endMs - startMs < 2000L) continue
+                val endMs: Long = when {
+                    o.has("endMs") && !o.isNull("endMs") -> {
+                        val raw = o.optDouble("endMs", Double.NaN)
+                        if (!raw.isFinite() || raw <= startMs) continue else raw.toLong()
+                    }
+                    o.has("endSec") && !o.isNull("endSec") -> {
+                        com.ravnex.clip.director.ClipBoundaryValidator.parseFiniteSecondsToMs(
+                            o.optDouble("endSec", Double.NaN), durationMs
+                        ) ?: continue
+                    }
+                    o.has("end") && !o.isNull("end") -> {
+                        com.ravnex.clip.director.ClipBoundaryValidator.parseFiniteSecondsToMs(
+                            o.optDouble("end", Double.NaN), durationMs
+                        ) ?: continue
+                    }
+                    else -> continue
+                }
 
+                val (validRange, _) = com.ravnex.clip.director.ClipBoundaryValidator.validateSingle(
+                    startMs = startMs,
+                    endMs = endMs,
+                    sourceDurationMs = durationMs,
+                    minSec = minSec,
+                    maxSec = maxSec,
+                    allowOutOfRangeShortSource = allowOutOfRangeShortSource
+                )
+                if (validRange == null) continue
+
+                val rawScore = o.optDouble("score", 82.0)
+                val score = if (rawScore.isFinite()) rawScore.toFloat().coerceIn(0f, 100f) else 75f
                 val title = o.optString("title", "Öne Çıkan Bölüm ${i + 1}").trim().ifEmpty { "Öne Çıkan Bölüm ${i + 1}" }
-                val score = o.optDouble("score", 82.0).toFloat().coerceIn(0f, 100f)
                 val hookType = o.optString("hookType", "").trim()
                 val reason = o.optString("reason", "Yüksek etkileşimli anlamlı bölüm").trim()
-                out += AiHighlightProposal(title, startMs, endMs, score, reason, hookType)
+                out += AiHighlightProposal(title, validRange.first, validRange.second, score, reason, hookType)
             }
             return out
         }

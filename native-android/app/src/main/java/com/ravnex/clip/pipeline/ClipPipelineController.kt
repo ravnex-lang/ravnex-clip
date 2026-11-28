@@ -12,6 +12,9 @@ import com.ravnex.clip.ai.HighlightAnalyzer
 import com.ravnex.clip.ai.OnDeviceTranslator
 import com.ravnex.clip.ai.Task
 import com.ravnex.clip.crop.SmartCropEngine
+import com.ravnex.clip.director.CandidateInterval
+import com.ravnex.clip.director.ClipBoundaryValidator
+import com.ravnex.clip.director.SourceShotIndex
 import com.ravnex.clip.model.AiUsageEvent
 import com.ravnex.clip.model.ClipCandidate
 import com.ravnex.clip.model.ClipStatus
@@ -105,6 +108,8 @@ object ClipPipelineController {
     private var lastPendingCustomProposals: List<AiHighlightProposal>? = null
     @Volatile
     private var lastPendingCustomLabel: String? = null
+    @Volatile
+    private var cachedShotIndex: SourceShotIndex? = null
 
     private fun isCurrentJob(seq: Long): Boolean = activeJobSequence.get() == seq
 
@@ -280,6 +285,9 @@ object ClipPipelineController {
                 } else null
                 val prevCount = JobHistoryStore.excludedRangesForSource(appCtx, meta.fingerprint).size
                 val sameSource = _state.value.globalSubtitlesFingerprint == meta.fingerprint
+                if (!sameSource && cachedShotIndex?.sourceFingerprint != meta.fingerprint) {
+                    cachedShotIndex = null
+                }
 
                 _state.update { s ->
                     s.copy(
@@ -540,8 +548,28 @@ object ClipPipelineController {
 
                 updatePhase(appCtx, jobSeq, "Tüm video analiz edilerek anlamlı klipler seçiliyor (${effectiveContentType.labelTr})…", 0.26f)
                 var sharedAudio: AudioAnalysisResult? = null
+                val reusableShotIndex = cachedShotIndex?.takeIf { it.sourceFingerprint == src.fingerprint }
                 val baseHighlights: List<ClipCandidate> = if (!customProposals.isNullOrEmpty()) {
-                    customProposals.mapIndexed { idx, p ->
+                    val validatedCustom = ClipBoundaryValidator.validateBatch(
+                        candidates = customProposals.map { p ->
+                            CandidateInterval(
+                                title = p.title,
+                                startMs = p.startMs,
+                                endMs = p.endMs,
+                                score = p.score,
+                                reason = p.reason,
+                                source = customSourceLabel ?: "Manuel Abonelik Köprüsü",
+                                hookType = p.hookType
+                            )
+                        },
+                        sourceDurationMs = src.durationMs,
+                        minSec = 3,
+                        maxSec = 3600,
+                        requestedCount = customProposals.size.coerceAtMost(20),
+                        excludedRanges = emptyList(),
+                        allowOutOfRangeShortSource = true
+                    ).valid
+                    validatedCustom.mapIndexed { idx, p ->
                         ClipCandidate(
                             jobId = jobId,
                             sourceFingerprint = src.fingerprint,
@@ -552,7 +580,7 @@ object ClipPipelineController {
                             endMs = p.endMs,
                             score = p.score,
                             reason = p.reason,
-                            selectionSource = customSourceLabel ?: "Manuel Abonelik Köprüsü",
+                            selectionSource = p.source,
                             cropMode = cfg.cropMode,
                             resolvedCropMode = cfg.cropMode,
                             manualFocusX = cfg.manualFocusX,
@@ -581,9 +609,11 @@ object ClipPipelineController {
                         manualZoom = cfg.manualZoom,
                         subtitleStyle = effectiveSubStyle,
                         contentType = effectiveContentType,
-                        allowOutOfRangeShortSource = allowOutOfRangeShortSource
+                        allowOutOfRangeShortSource = allowOutOfRangeShortSource,
+                        precomputedShotIndex = reusableShotIndex
                     ) { msg -> updatePhase(appCtx, jobSeq, msg, 0.28f) }
                     sharedAudio = outcome.audioAnalysis
+                    outcome.sourceShotIndex?.let { cachedShotIndex = it }
                     outcome.clips
                 }
 
@@ -894,6 +924,7 @@ object ClipPipelineController {
                     clip.cropMode != com.ravnex.clip.model.CropMode.MANUAL &&
                     !cfg.cropSettings.lockManualFraming
                 val rangeKey = "${clip.startMs}_${clip.endMs}_${clip.cropMode != com.ravnex.clip.model.CropMode.OBJECT_TRACK}"
+                val reusableShots = cachedShotIndex?.takeIf { it.sourceFingerprint == src.fingerprint }
                 val cachedObs = if (needsVisualScan) {
                     sharedObservationsByRange[rangeKey] ?: cropEngine.extractClipObservations(
                         sourcePath = src.localFilePath,
@@ -901,7 +932,8 @@ object ClipPipelineController {
                         endMs = clip.endMs,
                         enableFaceDetection = clip.cropMode != com.ravnex.clip.model.CropMode.OBJECT_TRACK,
                         audioRmsEnvelope = sharedAudio?.rmsEnvelope,
-                        audioWindowMs = sharedAudio?.windowMs ?: 250
+                        audioWindowMs = sharedAudio?.windowMs ?: 250,
+                        precomputedSourceShotIndex = reusableShots
                     ) { p ->
                         val cp = 0.05f + p * 0.18f
                         updatedClips[i] = updatedClips[i].copy(progress = cp)
@@ -922,7 +954,8 @@ object ClipPipelineController {
                     audioWindowMs = sharedAudio?.windowMs ?: 250,
                     targetAspect = clipTargetAspect,
                     cropSettings = cfg.cropSettings,
-                    precomputedObservations = cachedObs
+                    precomputedObservations = cachedObs,
+                    precomputedSourceShotIndex = reusableShots
                 ) { p ->
                     val cp = 0.20f + p * 0.05f
                     updatedClips[i] = updatedClips[i].copy(progress = cp)
@@ -973,6 +1006,7 @@ object ClipPipelineController {
                         cropMode = plan.resolvedMode,
                         faceSafeMargin = cfg.cropSettings.faceSafeMargin,
                         cropTrack = plan.track,
+                        cropTimeline = plan.timeline,
                         subtitles = SubtitleParser.enforceNonOverlapping(clip.subtitles),
                         subtitleStyle = clip.subtitleStyle,
                         enhancement = cfg.enhancement
@@ -991,9 +1025,29 @@ object ClipPipelineController {
                 if (isCurrentJob(jobSeq)) activeRenderEngine = null
 
                 updatedClips[i] = if (res.success && res.outputFile != null) {
+                    val durCheck = res.info?.let { inf ->
+                        ClipBoundaryValidator.verifyExportedDuration(
+                            expectedDurationMs = clip.endMs - clip.startMs,
+                            exportedDurationMs = inf.durationMs,
+                            targetFps = cfg.fps.fps
+                        )
+                    }
+                    if (durCheck != null && !durCheck.passed) {
+                        updateIfCurrent(jobSeq) { s ->
+                            s.copy(warnings = (s.warnings + "Klip ${clip.index} (${clip.aspectRatio.shortLabel}): ${durCheck.noteTr}").distinct())
+                        }
+                    }
+                    val enrichedInfo = res.info?.let { inf ->
+                        val noteParts = listOfNotNull(
+                            inf.healthNote,
+                            durCheck?.takeIf { !it.passed }?.noteTr,
+                            if (res.gpuSafetyFallbackCount > 0) "GPU split güvenlik koruması: ${res.gpuSafetyFallbackCount} kare" else null
+                        )
+                        inf.copy(healthNote = noteParts.joinToString(" | ").ifBlank { null })
+                    }
                     updatedClips[i].copy(
                         outputFile = res.outputFile,
-                        exportInfo = res.info,
+                        exportInfo = enrichedInfo,
                         status = ClipStatus.READY,
                         progress = 1f,
                         errorMessage = null
@@ -1049,7 +1103,7 @@ object ClipPipelineController {
         return updatedClips.toList()
     }
 
-    /** Re-renders a single edited clip preserving its format/aspect ratio, trim, crop, and V4 subtitle style. */
+    /** Re-renders a single edited clip preserving its format/aspect ratio, clamped trim, crop, and V4.2 Director timeline. */
     fun reExportClip(context: Context, edited: ClipCandidate, onDone: (Boolean) -> Unit = {}) {
         val current = _state.value
         val src = current.source
@@ -1061,37 +1115,41 @@ object ClipPipelineController {
             postToast("Başka bir işlem sürüyor.")
             return
         }
+        val (clampedStart, clampedEnd) = ClipBoundaryValidator.clampManualTrim(edited.startMs, edited.endMs, src.durationMs)
+        val safeEdited = edited.copy(startMs = clampedStart, endMs = clampedEnd)
         val appCtx = context.applicationContext
         val cfg = current.config
         val jobSeq = activeJobSequence.incrementAndGet()
 
         activeJob = scope.launch {
             val cropEngine = SmartCropEngine()
-            ClipProcessingService.start(appCtx, "Klip ${edited.index} (${edited.aspectRatio.shortLabel}) yeniden oluşturuluyor…")
+            ClipProcessingService.start(appCtx, "Klip ${safeEdited.index} (${safeEdited.aspectRatio.shortLabel}) yeniden oluşturuluyor…")
             updateIfCurrent(jobSeq) { s ->
                 s.copy(
                     isBusy = true,
-                    phaseMessage = "Klip ${edited.index} (${edited.aspectRatio.shortLabel}) yeniden işleniyor…",
-                    clips = s.clips.map { if (it.id == edited.id) edited.copy(status = ClipStatus.TRACKING, progress = 0.05f, errorMessage = null) else it }
+                    phaseMessage = "Klip ${safeEdited.index} (${safeEdited.aspectRatio.shortLabel}) yeniden işleniyor…",
+                    clips = s.clips.map { if (it.id == safeEdited.id) safeEdited.copy(status = ClipStatus.TRACKING, progress = 0.05f, errorMessage = null) else it }
                 )
             }
             try {
-                val editTargetAspect = edited.outputWidth.toFloat() / edited.outputHeight.toFloat().coerceAtLeast(1f)
+                val editTargetAspect = safeEdited.outputWidth.toFloat() / safeEdited.outputHeight.toFloat().coerceAtLeast(1f)
+                val reusableShots = cachedShotIndex?.takeIf { it.sourceFingerprint == src.fingerprint }
                 val plan = cropEngine.analyzeCropPlan(
                     sourcePath = src.localFilePath,
-                    startMs = edited.startMs,
-                    endMs = edited.endMs,
-                    mode = edited.cropMode,
-                    manualFocusX = edited.manualFocusX,
-                    manualFocusY = edited.manualFocusY,
-                    manualZoom = edited.manualZoom,
+                    startMs = safeEdited.startMs,
+                    endMs = safeEdited.endMs,
+                    mode = safeEdited.cropMode,
+                    manualFocusX = safeEdited.manualFocusX,
+                    manualFocusY = safeEdited.manualFocusY,
+                    manualZoom = safeEdited.manualZoom,
                     contentType = cfg.contentType,
                     targetAspect = editTargetAspect,
-                    cropSettings = cfg.cropSettings
+                    cropSettings = cfg.cropSettings,
+                    precomputedSourceShotIndex = reusableShots
                 )
-                val jobId = edited.jobId.ifBlank { "edit_${System.currentTimeMillis()}" }
+                val jobId = safeEdited.jobId.ifBlank { "edit_${System.currentTimeMillis()}" }
                 val outDir = File(JobHistoryStore.jobDir(appCtx, jobId), "clips").apply { mkdirs() }
-                val outFile = File(outDir, "ravnex_edit_${System.currentTimeMillis()}_clip${edited.index}_${edited.aspectRatio.fileTag}.mp4")
+                val outFile = File(outDir, "ravnex_edit_${System.currentTimeMillis()}_clip${safeEdited.index}_${safeEdited.aspectRatio.fileTag}.mp4")
                 val engine = ClipRenderEngine()
                 activeRenderEngine = engine
 
@@ -1099,12 +1157,12 @@ object ClipPipelineController {
                     ClipRenderRequest(
                         sourcePath = src.localFilePath,
                         outputFile = outFile,
-                        startMs = edited.startMs,
-                        endMs = edited.endMs,
+                        startMs = safeEdited.startMs,
+                        endMs = safeEdited.endMs,
                         resolution = cfg.resolution,
-                        aspectRatio = edited.aspectRatio,
-                        outputWidth = edited.outputWidth,
-                        outputHeight = edited.outputHeight,
+                        aspectRatio = safeEdited.aspectRatio,
+                        outputWidth = safeEdited.outputWidth,
+                        outputHeight = safeEdited.outputHeight,
                         targetFps = cfg.fps.fps,
                         qualityProfile = cfg.qualityProfile,
                         manualBitrateKbps = cfg.manualBitrateKbps,
@@ -1114,44 +1172,45 @@ object ClipPipelineController {
                         cropMode = plan.resolvedMode,
                         faceSafeMargin = cfg.cropSettings.faceSafeMargin,
                         cropTrack = plan.track,
-                        subtitles = SubtitleParser.enforceNonOverlapping(edited.subtitles),
-                        subtitleStyle = edited.subtitleStyle,
+                        cropTimeline = plan.timeline,
+                        subtitles = SubtitleParser.enforceNonOverlapping(safeEdited.subtitles),
+                        subtitleStyle = safeEdited.subtitleStyle,
                         enhancement = cfg.enhancement
                     )
                 ) { p ->
                     updateIfCurrent(jobSeq) { s ->
                         s.copy(
                             overallProgress = p,
-                            clips = s.clips.map { if (it.id == edited.id) it.copy(status = ClipStatus.ENCODING, progress = p) else it }
+                            clips = s.clips.map { if (it.id == safeEdited.id) it.copy(status = ClipStatus.ENCODING, progress = p) else it }
                         )
                     }
                 }
                 if (isCurrentJob(jobSeq)) activeRenderEngine = null
 
                 val updatedClip = if (res.success && res.outputFile != null) {
-                    val coverFile = edited.coverImageFile ?: File(
+                    val coverFile = safeEdited.coverImageFile ?: File(
                         File(JobHistoryStore.jobDir(appCtx, jobId), "covers").apply { mkdirs() },
-                        "cover_edit_${System.currentTimeMillis()}_clip${edited.index}.jpg"
+                        "cover_edit_${System.currentTimeMillis()}_clip${safeEdited.index}.jpg"
                     )
                     val refreshedCover = CoverFrameExtractor.generateBestCover(
                         mp4File = res.outputFile,
-                        durationMs = res.info?.durationMs ?: edited.durationMs,
-                        headline = edited.seo?.coverHeadline ?: edited.title.take(24),
+                        durationMs = res.info?.durationMs ?: safeEdited.durationMs,
+                        headline = safeEdited.seo?.coverHeadline ?: safeEdited.title.take(24),
                         outFile = coverFile
                     )
-                    edited.copy(
+                    safeEdited.copy(
                         resolvedCropMode = plan.resolvedMode,
                         cropTrack = plan.track,
                         cropMetrics = plan.metrics,
                         outputFile = res.outputFile,
-                        coverImageFile = refreshedCover ?: edited.coverImageFile,
+                        coverImageFile = refreshedCover ?: safeEdited.coverImageFile,
                         exportInfo = res.info,
                         status = ClipStatus.READY,
                         progress = 1f,
                         errorMessage = null
                     )
                 } else {
-                    edited.copy(status = ClipStatus.FAILED, progress = 0f, errorMessage = res.errorMessage)
+                    safeEdited.copy(status = ClipStatus.FAILED, progress = 0f, errorMessage = res.errorMessage)
                 }
 
                 val newHistory = JobHistoryStore.updateClipInHistory(appCtx, updatedClip)
@@ -1160,11 +1219,11 @@ object ClipPipelineController {
                         isBusy = false,
                         overallProgress = 1f,
                         jobHistory = newHistory,
-                        phaseMessage = if (res.success) "Klip ${edited.index} güncellendi ✓" else "Klip ${edited.index} hatası: ${res.errorMessage}",
-                        clips = s.clips.map { if (it.id == edited.id) updatedClip else it }
+                        phaseMessage = if (res.success) "Klip ${safeEdited.index} güncellendi ✓" else "Klip ${safeEdited.index} hatası: ${res.errorMessage}",
+                        clips = s.clips.map { if (it.id == safeEdited.id) updatedClip else it }
                     )
                 }
-                ClipProcessingService.stop(appCtx, if (res.success) "Klip ${edited.index} hazır ✓" else null)
+                ClipProcessingService.stop(appCtx, if (res.success) "Klip ${safeEdited.index} hazır ✓" else null)
                 withContext(Dispatchers.Main) { onDone(res.success) }
             } catch (e: Exception) {
                 ClipProcessingService.stop(appCtx, null)
@@ -1172,7 +1231,7 @@ object ClipPipelineController {
                     s.copy(
                         isBusy = false,
                         phaseMessage = "Yeniden işleme hatası: ${e.message}",
-                        clips = s.clips.map { if (it.id == edited.id) edited.copy(status = ClipStatus.FAILED, errorMessage = e.message) else it }
+                        clips = s.clips.map { if (it.id == safeEdited.id) safeEdited.copy(status = ClipStatus.FAILED, errorMessage = e.message) else it }
                     )
                 }
                 withContext(Dispatchers.Main) { onDone(false) }

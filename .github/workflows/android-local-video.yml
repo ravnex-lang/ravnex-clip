@@ -2,7 +2,7 @@ name: RAVNEX CLIP Android E2E MP4 & Emulator Verification
 on:
   workflow_dispatch:
   push:
-    branches: [develop, main, feature/ravnex-clip-v2, feature/ravnex-clip-v3, feature/ravnex-clip-v4, feature/ravnex-clip-v4.1]
+    branches: [develop, main, feature/ravnex-clip-v2, feature/ravnex-clip-v3, feature/ravnex-clip-v4, feature/ravnex-clip-v4.1, feature/ravnex-clip-v4.2]
     paths:
       - 'native-android/**'
       - '.github/workflows/android-local-video.yml'
@@ -12,7 +12,7 @@ permissions:
   contents: read
 jobs:
   mp4:
-    name: V4.1 Multi-Scene (15 MP4s), V4 Comparison, All Ratios/FPS & PSNR/SSIM
+    name: V4.2 AI Director (Shot Accuracy, ±3-Frame Cuts, V4.1 vs V4.2 A/B, VFR/SAR), Multi-Scene & PSNR/SSIM
     runs-on: ubuntu-latest
     timeout-minutes: 55
     steps:
@@ -34,7 +34,7 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
-      - name: Generate Realistic V4.1 Multi-Scene, Rotated 90-Deg, Studio, Podcast, Group, Gaming+HUD, Portrait, Tutorial & 17s Fixtures
+      - name: Generate Realistic V4.2 AI Director, VFR, SAR!=1, Multi-Scene, Rotated 90-Deg, Studio, Podcast, Group, Gaming+HUD, Portrait, Tutorial & 17s Fixtures
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq ffmpeg espeak-ng python3-pil
@@ -158,7 +158,7 @@ jobs:
           ffmpeg -hide_banner -loglevel error -y \
             -i /tmp/ravnex-fixture.mp4 -t 17 -c copy /tmp/ravnex-short-17s.mp4
 
-          # 8) 30s V4.1 Multi-Scene 5-Clip Acceptance Fixture (Mirrors Real POCO X8 Pro Scenarios A-E with Exact Ground-Truth Face Coordinates!)
+          # 8) 30s V4.1 Multi-Scene 5-Clip Regression Fixture
           mkdir -p /tmp/v41segs
           ffmpeg -hide_banner -loglevel error -y \
             -loop 1 -i verification/fixtures/test_studio_bg.jpg \
@@ -166,52 +166,52 @@ jobs:
             -loop 1 -i verification/fixtures/test_face_woman.jpg \
             -loop 1 -i verification/fixtures/test_face_person3.jpg \
             -filter_complex "[0:v]scale=1280:720[bg];[1:v]scale=260:346[p1];[2:v]scale=260:346[p2];[3:v]scale=260:346[p3];[bg][p1]overlay=90:185[a];[a][p2]overlay=510:185[b];[b][p3]overlay=930:185[v]" \
-            -map "[v]" -t 3 -r 30 -c:v libx264 -preset fast -pix_fmt yuv420p -g 30 /tmp/v41segs/s1a.mp4
+            -map "[v]" -t 3 -r 30 -c:v libx264 -preset fast -pix_fmt yuv420p -g 30 -video_track_timescale 90000 /tmp/v41segs/s1a.mp4
           ffmpeg -hide_banner -loglevel error -y \
             -loop 1 -i verification/fixtures/test_studio_bg.jpg \
             -loop 1 -i verification/fixtures/test_face_woman.jpg \
             -filter_complex "[0:v]scale=1280:720,drawbox=x=0:y=0:w=1280:h=720:color=0x7C2D12@0.48:t=fill[bg];[1:v]scale=380:506[p];[bg][p]overlay=220:90[v]" \
-            -map "[v]" -t 3 -r 30 -c:v libx264 -preset fast -pix_fmt yuv420p -g 30 /tmp/v41segs/s1b.mp4
+            -map "[v]" -t 3 -r 30 -c:v libx264 -preset fast -pix_fmt yuv420p -g 30 -video_track_timescale 90000 /tmp/v41segs/s1b.mp4
           ffmpeg -hide_banner -loglevel error -y \
             -loop 1 -i verification/fixtures/test_studio_bg.jpg \
             -loop 1 -i verification/fixtures/test_face_man.jpg \
             -filter_complex "[0:v]scale=1280:720,drawbox=x=0:y=0:w=220:h=720:color=0x1E293B@0.85:t=fill,drawbox=x=24:y=60:w=160:h=600:color=0xE2E8F0@0.9:t=4,drawbox=x=0:y=580:w=1280:h=140:color=0xCBD5E1@0.65:t=fill[bg];[1:v]scale=320:426[p];[bg][p]overlay=870:130[v]" \
-            -map "[v]" -t 3 -r 30 -c:v libx264 -preset fast -pix_fmt yuv420p -g 30 /tmp/v41segs/s2a.mp4
+            -map "[v]" -t 3 -r 30 -c:v libx264 -preset fast -pix_fmt yuv420p -g 30 -video_track_timescale 90000 /tmp/v41segs/s2a.mp4
           ffmpeg -hide_banner -loglevel error -y \
             -loop 1 -i verification/fixtures/test_studio_bg.jpg \
             -loop 1 -i verification/fixtures/test_face_person3.jpg \
             -filter_complex "[0:v]scale=1280:720,drawbox=x=0:y=0:w=1280:h=720:color=0x1D4ED8@0.38:t=fill,drawbox=x=1060:y=0:w=220:h=720:color=0x1E293B@0.85:t=fill,drawbox=x=1084:y=60:w=160:h=600:color=0xE2E8F0@0.9:t=4[bg];[1:v]scale=320:426[p];[bg][p]overlay=90:130[v]" \
-            -map "[v]" -t 3 -r 30 -c:v libx264 -preset fast -pix_fmt yuv420p -g 30 /tmp/v41segs/s2b.mp4
+            -map "[v]" -t 3 -r 30 -c:v libx264 -preset fast -pix_fmt yuv420p -g 30 -video_track_timescale 90000 /tmp/v41segs/s2b.mp4
           ffmpeg -hide_banner -loglevel error -y \
             -loop 1 -i verification/fixtures/test_studio_bg.jpg \
             -loop 1 -i verification/fixtures/test_face_man.jpg \
             -loop 1 -i verification/fixtures/test_face_woman.jpg \
             -filter_complex "[0:v]scale=1280:720[bg];[1:v]scale=300:400[p1];[2:v]scale=300:400[p2];[bg][p1]overlay=100:145[a];[a][p2]overlay=880:145[v]" \
-            -map "[v]" -t 3 -r 30 -c:v libx264 -preset fast -pix_fmt yuv420p -g 30 /tmp/v41segs/s3a.mp4
+            -map "[v]" -t 3 -r 30 -c:v libx264 -preset fast -pix_fmt yuv420p -g 30 -video_track_timescale 90000 /tmp/v41segs/s3a.mp4
           ffmpeg -hide_banner -loglevel error -y \
             -loop 1 -i verification/fixtures/test_studio_bg.jpg \
             -loop 1 -i verification/fixtures/test_face_man.jpg \
             -filter_complex "[0:v]scale=1280:720[bg];[1:v]scale=300:400[p1];[bg][p1]overlay=100:145[v]" \
-            -map "[v]" -t 3 -r 30 -c:v libx264 -preset fast -pix_fmt yuv420p -g 30 /tmp/v41segs/s3b.mp4
+            -map "[v]" -t 3 -r 30 -c:v libx264 -preset fast -pix_fmt yuv420p -g 30 -video_track_timescale 90000 /tmp/v41segs/s3b.mp4
           ffmpeg -hide_banner -loglevel error -y \
             -loop 1 -i verification/fixtures/test_studio_bg.jpg \
             -loop 1 -i verification/fixtures/test_face_man.jpg \
             -loop 1 -i verification/fixtures/test_face_woman.jpg \
             -filter_complex "[0:v]scale=1280:720,drawbox=x=0:y=0:w=1280:h=720:color=0x0F766E@0.35:t=fill[bg];[1:v]scale=240:320[p1];[2:v]scale=240:320[p2];[bg][p1]overlay=395:175[a];[a][p2]overlay=645:175[v]" \
-            -map "[v]" -t 3 -r 30 -c:v libx264 -preset fast -pix_fmt yuv420p -g 30 /tmp/v41segs/s4a.mp4
+            -map "[v]" -t 3 -r 30 -c:v libx264 -preset fast -pix_fmt yuv420p -g 30 -video_track_timescale 90000 /tmp/v41segs/s4a.mp4
           cp /tmp/v41segs/s1a.mp4 /tmp/v41segs/s4b.mp4
           cp /tmp/v41segs/s1a.mp4 /tmp/v41segs/s5a.mp4
           ffmpeg -hide_banner -loglevel error -y \
             -loop 1 -i verification/fixtures/test_studio_bg.jpg \
             -loop 1 -i verification/fixtures/test_face_person3.jpg \
             -filter_complex "[0:v]scale=1280:720,drawbox=x=0:y=0:w=1280:h=720:color=0x312E81@0.48:t=fill[bg];[1:v]scale=380:506[p];[bg][p]overlay=680:90[v]" \
-            -map "[v]" -t 3 -r 30 -c:v libx264 -preset fast -pix_fmt yuv420p -g 30 /tmp/v41segs/s5b.mp4
+            -map "[v]" -t 3 -r 30 -c:v libx264 -preset fast -pix_fmt yuv420p -g 30 -video_track_timescale 90000 /tmp/v41segs/s5b.mp4
           printf "file '/tmp/v41segs/%s.mp4'\n" s1a s1b s2a s2b s3a s3b s4a s4b s5a s5b > /tmp/v41segs/list.txt
           ffmpeg -hide_banner -loglevel error -y -f concat -safe 0 -i /tmp/v41segs/list.txt -i /tmp/tr_55s.wav \
             -map 0:v -map 1:a -t 30 -c:v copy -c:a aac -b:a 128k -ar 48000 -ac 2 /tmp/ravnex-multiscene-v41.mp4
           rm -rf /tmp/v41segs
 
-          # 9) 6s Rotated 90-Degree Smartphone Portrait Fixture (coded 1280x720 + tkhd rotation=-90 -> upright 720x1280!)
+          # 9) 6s Rotated 90-Degree Smartphone Portrait Fixture
           ffmpeg -hide_banner -loglevel error -y \
             -loop 1 -i verification/fixtures/test_studio_bg.jpg \
             -loop 1 -i verification/fixtures/test_face_woman.jpg \
@@ -219,23 +219,122 @@ jobs:
             -filter_complex "[0:v]scale=720:1280:force_original_aspect_ratio=increase,crop=720:1280[bg];[1:v]scale=420:560[face];[bg][face]overlay=150:240,transpose=2[v]" \
             -map "[v]" -map 2:a -t 6 -r 30 -c:v libx264 -preset fast -pix_fmt yuv420p -g 30 -c:a aac -b:a 128k /tmp/ravnex-rot90-raw.mp4
           ffmpeg -hide_banner -loglevel error -y -display_rotation:v:0 -90 -i /tmp/ravnex-rot90-raw.mp4 -c copy /tmp/ravnex-rotated90.mp4
-          rm -f /tmp/ravnex-rot90-raw.mp4 /tmp/tr_b*.wav /tmp/tr_55s.wav
+          rm -f /tmp/ravnex-rot90-raw.mp4
 
-          for f in ravnex-fixture.mp4 ravnex-podcast-2speaker.mp4 ravnex-group-3person.mp4 ravnex-gaming-hud.mp4 ravnex-portrait-9x16.mp4 ravnex-tutorial-screen.mp4 ravnex-short-17s.mp4 ravnex-multiscene-v41.mp4 ravnex-rotated90.mp4; do
+          # 10) 18s V4.2 AI Director Ground-Truth Annotated Fixture (Exact Hard Cuts @ 2.50, 5.00, 5.40, 5.80, 11.50, 14.50, 16.20s + 1-Frame Flash @ 1.233s + Walking Speaker + 0.50s Dissolve @ 8.50..9.00s!)
+          mkdir -p /tmp/v42dir
+          # d0: 0.00..2.50s (75f) right speaker + 1-frame white flash strobe at n=37 (1.233s)
+          ffmpeg -hide_banner -loglevel error -y \
+            -loop 1 -i verification/fixtures/test_studio_bg.jpg \
+            -loop 1 -i verification/fixtures/test_face_man.jpg \
+            -filter_complex "[0:v]scale=1280:720,drawbox=x=0:y=0:w=1280:h=720:color=0x164E96@0.40:t=fill[bg];[1:v]scale=320:426[p];[bg][p]overlay=870:130,drawbox=x=0:y=0:w=1280:h=720:color=white:t=fill:enable='eq(n,37)'[v]" \
+            -map "[v]" -frames:v 75 -r 30 -c:v libx264 -preset fast -pix_fmt yuv420p -g 30 -video_track_timescale 90000 /tmp/v42dir/d0.mp4
+          # d1: 2.50..5.00s (75f) HARD CUT #1 @ 2.500s -> left speaker on warm studio bg
+          ffmpeg -hide_banner -loglevel error -y \
+            -loop 1 -i verification/fixtures/test_studio_bg.jpg \
+            -loop 1 -i verification/fixtures/test_face_woman.jpg \
+            -filter_complex "[0:v]scale=1280:720,drawbox=x=0:y=0:w=1280:h=720:color=0x9A3412@0.46:t=fill[bg];[1:v]scale=320:426[p];[bg][p]overlay=90:130[v]" \
+            -map "[v]" -frames:v 75 -r 30 -c:v libx264 -preset fast -pix_fmt yuv420p -g 30 -video_track_timescale 90000 /tmp/v42dir/d1.mp4
+          # d2: 5.00..5.40s (12f) HARD CUT #2 @ 5.000s -> RAPID 0.40s center speaker on teal bg
+          ffmpeg -hide_banner -loglevel error -y \
+            -loop 1 -i verification/fixtures/test_studio_bg.jpg \
+            -loop 1 -i verification/fixtures/test_face_person3.jpg \
+            -filter_complex "[0:v]scale=1280:720,drawbox=x=0:y=0:w=1280:h=720:color=0x0F766E@0.52:t=fill[bg];[1:v]scale=320:426[p];[bg][p]overlay=480:130[v]" \
+            -map "[v]" -frames:v 12 -r 30 -c:v libx264 -preset fast -pix_fmt yuv420p -g 12 -video_track_timescale 90000 /tmp/v42dir/d2.mp4
+          # d3: 5.40..5.80s (12f) HARD CUT #3 @ 5.400s -> RAPID 0.40s right speaker on magenta bg
+          ffmpeg -hide_banner -loglevel error -y \
+            -loop 1 -i verification/fixtures/test_studio_bg.jpg \
+            -loop 1 -i verification/fixtures/test_face_man.jpg \
+            -filter_complex "[0:v]scale=1280:720,drawbox=x=0:y=0:w=1280:h=720:color=0x86198F@0.52:t=fill[bg];[1:v]scale=320:426[p];[bg][p]overlay=870:130[v]" \
+            -map "[v]" -frames:v 12 -r 30 -c:v libx264 -preset fast -pix_fmt yuv420p -g 12 -video_track_timescale 90000 /tmp/v42dir/d3.mp4
+          # d45: 5.80..11.50s (171f) HARD CUT #4 @ 5.800s -> smooth walking woman (5.80..8.50s) + 0.50s DISSOLVE (8.50..9.00s) -> 2-speaker podcast (9.00..11.50s)
+          ffmpeg -hide_banner -loglevel error -y \
+            -loop 1 -i verification/fixtures/test_studio_bg.jpg \
+            -loop 1 -i verification/fixtures/test_face_woman.jpg \
+            -filter_complex "[0:v]scale=1280:720,drawbox=x=0:y=0:w=1280:h=720:color=0x0F172A@0.55:t=fill[bg];[1:v]scale=310:412[p];[bg][p]overlay=x='110+min(t,2.7)*255':y=140[v]" \
+            -map "[v]" -frames:v 96 -r 30 -c:v libx264 -preset fast -pix_fmt yuv420p -g 30 /tmp/v42dir/d4_walk.mp4
+          ffmpeg -hide_banner -loglevel error -y \
+            -loop 1 -i verification/fixtures/test_studio_bg.jpg \
+            -loop 1 -i verification/fixtures/test_face_man.jpg \
+            -loop 1 -i verification/fixtures/test_face_woman.jpg \
+            -filter_complex "[0:v]scale=1280:720[bg];[1:v]scale=300:400[p1];[2:v]scale=300:400[p2];[bg][p1]overlay=100:145[a];[a][p2]overlay=880:145[v]" \
+            -map "[v]" -frames:v 90 -r 30 -c:v libx264 -preset fast -pix_fmt yuv420p -g 30 /tmp/v42dir/d5_pod.mp4
+          ffmpeg -hide_banner -loglevel error -y \
+            -i /tmp/v42dir/d4_walk.mp4 -i /tmp/v42dir/d5_pod.mp4 \
+            -filter_complex "[0:v][1:v]xfade=transition=fade:duration=0.5:offset=2.7[v]" \
+            -map "[v]" -frames:v 171 -r 30 -c:v libx264 -preset fast -pix_fmt yuv420p -g 30 -video_track_timescale 90000 /tmp/v42dir/d45.mp4
+          # d6: 11.50..14.50s (90f) HARD CUT #5 @ 11.500s -> solo exit (man left on emerald studio)
+          ffmpeg -hide_banner -loglevel error -y \
+            -loop 1 -i verification/fixtures/test_studio_bg.jpg \
+            -loop 1 -i verification/fixtures/test_face_man.jpg \
+            -filter_complex "[0:v]scale=1280:720,drawbox=x=0:y=0:w=1280:h=720:color=0x14532D@0.44:t=fill[bg];[1:v]scale=320:426[p];[bg][p]overlay=100:140[v]" \
+            -map "[v]" -frames:v 90 -r 30 -c:v libx264 -preset fast -pix_fmt yuv420p -g 30 -video_track_timescale 90000 /tmp/v42dir/d6.mp4
+          # d7: 14.50..16.20s (51f) HARD CUT #6 @ 14.500s -> 3-person wide group
+          ffmpeg -hide_banner -loglevel error -y \
+            -loop 1 -i verification/fixtures/test_studio_bg.jpg \
+            -loop 1 -i verification/fixtures/test_face_man.jpg \
+            -loop 1 -i verification/fixtures/test_face_woman.jpg \
+            -loop 1 -i verification/fixtures/test_face_person3.jpg \
+            -filter_complex "[0:v]scale=1280:720[bg];[1:v]scale=260:346[p1];[2:v]scale=260:346[p2];[3:v]scale=260:346[p3];[bg][p1]overlay=90:185[a];[a][p2]overlay=510:185[b];[b][p3]overlay=930:185[v]" \
+            -map "[v]" -frames:v 51 -r 30 -c:v libx264 -preset fast -pix_fmt yuv420p -g 30 -video_track_timescale 90000 /tmp/v42dir/d7.mp4
+          # d8: 16.20..18.00s (54f) HARD CUT #7 @ 16.200s -> solo right close-up on indigo bg
+          ffmpeg -hide_banner -loglevel error -y \
+            -loop 1 -i verification/fixtures/test_studio_bg.jpg \
+            -loop 1 -i verification/fixtures/test_face_person3.jpg \
+            -filter_complex "[0:v]scale=1280:720,drawbox=x=0:y=0:w=1280:h=720:color=0x312E81@0.48:t=fill[bg];[1:v]scale=380:506[p];[bg][p]overlay=680:90[v]" \
+            -map "[v]" -frames:v 54 -r 30 -c:v libx264 -preset fast -pix_fmt yuv420p -g 30 -video_track_timescale 90000 /tmp/v42dir/d8.mp4
+
+          printf "file '/tmp/v42dir/%s.mp4'\n" d0 d1 d2 d3 d45 d6 d7 d8 > /tmp/v42dir/list.txt
+          ffmpeg -hide_banner -loglevel error -y -f concat -safe 0 -i /tmp/v42dir/list.txt -i /tmp/tr_55s.wav \
+            -map 0:v -map 1:a -t 18 -c:v copy -c:a aac -b:a 128k -ar 48000 -ac 2 /tmp/ravnex-director-v42.mp4
+
+          # 11) 6s Real VFR MP4 Fixture (15fps 0..3s right speaker -> exact HARD CUT @ 3.000s -> 30fps 3..6s left speaker)
+          ffmpeg -hide_banner -loglevel error -y \
+            -loop 1 -i verification/fixtures/test_studio_bg.jpg \
+            -loop 1 -i verification/fixtures/test_face_man.jpg \
+            -filter_complex "[0:v]scale=1280:720,drawbox=x=0:y=0:w=1280:h=720:color=0x164E96@0.42:t=fill[bg];[1:v]scale=320:426[p];[bg][p]overlay=870:130[v]" \
+            -map "[v]" -frames:v 45 -r 15 -c:v libx264 -preset fast -pix_fmt yuv420p -g 15 -video_track_timescale 90000 /tmp/v42dir/vfr0.mp4
+          ffmpeg -hide_banner -loglevel error -y \
+            -loop 1 -i verification/fixtures/test_studio_bg.jpg \
+            -loop 1 -i verification/fixtures/test_face_woman.jpg \
+            -filter_complex "[0:v]scale=1280:720,drawbox=x=0:y=0:w=1280:h=720:color=0x9A3412@0.46:t=fill[bg];[1:v]scale=320:426[p];[bg][p]overlay=90:130[v]" \
+            -map "[v]" -frames:v 90 -r 30 -c:v libx264 -preset fast -pix_fmt yuv420p -g 30 -video_track_timescale 90000 /tmp/v42dir/vfr1.mp4
+          printf "file '/tmp/v42dir/%s.mp4'\n" vfr0 vfr1 > /tmp/v42dir/vfr_list.txt
+          ffmpeg -hide_banner -loglevel error -y -f concat -safe 0 -i /tmp/v42dir/vfr_list.txt -i /tmp/tr_55s.wav \
+            -map 0:v -map 1:a -t 6 -c:v copy -c:a aac -b:a 128k -ar 48000 -ac 2 /tmp/ravnex-vfr-cut-v42.mp4
+
+          # 12) 4s Non-Square SAR!=1 Anamorphic Fixture (coded 960x720, SAR 4:3 -> display 1280x720 16:9, right->left cut @ 2.00s)
+          ffmpeg -hide_banner -loglevel error -y \
+            -loop 1 -i verification/fixtures/test_studio_bg.jpg \
+            -loop 1 -i verification/fixtures/test_face_man.jpg \
+            -filter_complex "[0:v]scale=1280:720,drawbox=x=0:y=0:w=1280:h=720:color=0x164E96@0.40:t=fill[bg];[1:v]scale=320:426[p];[bg][p]overlay=870:130,scale=960:720,setsar=4/3[v]" \
+            -map "[v]" -frames:v 60 -r 30 -c:v libx264 -preset fast -pix_fmt yuv420p -g 30 -video_track_timescale 90000 /tmp/v42dir/sar0.mp4
+          ffmpeg -hide_banner -loglevel error -y \
+            -loop 1 -i verification/fixtures/test_studio_bg.jpg \
+            -loop 1 -i verification/fixtures/test_face_woman.jpg \
+            -filter_complex "[0:v]scale=1280:720,drawbox=x=0:y=0:w=1280:h=720:color=0x9A3412@0.46:t=fill[bg];[1:v]scale=320:426[p];[bg][p]overlay=90:130,scale=960:720,setsar=4/3[v]" \
+            -map "[v]" -frames:v 60 -r 30 -c:v libx264 -preset fast -pix_fmt yuv420p -g 30 -video_track_timescale 90000 /tmp/v42dir/sar1.mp4
+          printf "file '/tmp/v42dir/%s.mp4'\n" sar0 sar1 > /tmp/v42dir/sar_list.txt
+          ffmpeg -hide_banner -loglevel error -y -f concat -safe 0 -i /tmp/v42dir/sar_list.txt -i /tmp/tr_55s.wav \
+            -map 0:v -map 1:a -t 4 -c:v copy -c:a aac -b:a 128k -ar 48000 -ac 2 /tmp/ravnex-sar-anamorphic-v42.mp4
+
+          rm -rf /tmp/v42dir /tmp/tr_b*.wav /tmp/tr_55s.wav
+
+          for f in ravnex-fixture.mp4 ravnex-podcast-2speaker.mp4 ravnex-group-3person.mp4 ravnex-gaming-hud.mp4 ravnex-portrait-9x16.mp4 ravnex-tutorial-screen.mp4 ravnex-short-17s.mp4 ravnex-multiscene-v41.mp4 ravnex-rotated90.mp4 ravnex-director-v42.mp4 ravnex-vfr-cut-v42.mp4 ravnex-sar-anamorphic-v42.mp4; do
             echo "--- Fixture: $f ---"
-            ffprobe -v error -show_entries stream=codec_type,codec_name,width,height,avg_frame_rate:stream_side_data=rotation:format=duration -of default=nw=1 "/tmp/$f"
+            ffprobe -v error -show_entries stream=codec_type,codec_name,width,height,sample_aspect_ratio,display_aspect_ratio,avg_frame_rate,r_frame_rate:stream_side_data=rotation:format=duration -of default=nw=1 "/tmp/$f"
           done
       - name: Install Android API 36
         run: |
           SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -path '*/bin/sdkmanager' | sort -V | tail -n 1)"
           yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
           "$SDKMANAGER" "platforms;android-36" "build-tools;36.0.0"
-      - name: Build Debug v41 & AndroidTest APKs
+      - name: Build Debug v42 & AndroidTest APKs
         working-directory: native-android
         run: |
-          gradle :app:assembleDebug :app:assembleDebugAndroidTest -PravnexVersionCode=41 -PravnexVersionName=4.1.0 --no-daemon --stacktrace
+          gradle :app:assembleDebug :app:assembleDebugAndroidTest -PravnexVersionCode=42 -PravnexVersionName=4.2.0 --no-daemon --stacktrace
           df -h /
-      - name: Run V4.1 Instrumented Multi-Scene (15 MP4s), V4 Legacy Comparisons, Rotated/Custom, All Ratios/FPS & PSNR/SSIM
+      - name: Run V4.2 AI Director, V4.1 vs V4.2 A/B, ±3-Frame Cuts, VFR/SAR, Multi-Scene & PSNR/SSIM Suite
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 30
@@ -246,18 +345,18 @@ jobs:
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
           script: bash .github/scripts/offline_mp4_test.sh instrumented
-      - name: Upload V4.1 Multi-Scene MP4s, V4 vs V4.1 Contact Sheets, Debug Trace JSON, Covers, SRT/VTT & PSNR/SSIM
+      - name: Upload V4.2 AI Director A/B MP4s, ±3-Frame Cut Strips, PTS Telemetry JSON, Multi-Scene & PSNR/SSIM
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: RAVNEX-CLIP-V4.1-MultiScene-Comparison-Evidence
+          name: RAVNEX-CLIP-V4.2-Director-AB-Evidence
           path: |
             /tmp/ravnex-evidence/
           if-no-files-found: warn
           retention-days: 30
 
   app_flows_upgrade:
-    name: V4.1 Full App Multi-Clip, Multi-Format Batch, Podcast Split, 17s Guard & v41->v42 Upgrade
+    name: V4.2 Full App Multi-Clip, Multi-Format Batch, Podcast Split, 17s Guard & v42->v43 Upgrade
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -338,16 +437,16 @@ jobs:
           SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -path '*/bin/sdkmanager' | sort -V | tail -n 1)"
           yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
           "$SDKMANAGER" "platforms;android-36" "build-tools;36.0.0"
-      - name: Build Debug v41 & Debug v42 (for Real In-Place Upgrade Proof)
+      - name: Build Debug v42 & Debug v43 (for Real In-Place Upgrade Proof)
         working-directory: native-android
         run: |
-          gradle :app:assembleDebug -PravnexVersionCode=41 -PravnexVersionName=4.1.0 --no-daemon --stacktrace
-          cp app/build/outputs/apk/debug/app-debug.apk /tmp/app-debug-v41.apk
-          gradle :app:assembleDebug -PravnexVersionCode=42 -PravnexVersionName=4.1.1 --no-daemon --stacktrace
+          gradle :app:assembleDebug -PravnexVersionCode=42 -PravnexVersionName=4.2.0 --no-daemon --stacktrace
           cp app/build/outputs/apk/debug/app-debug.apk /tmp/app-debug-v42.apk
-          cp /tmp/app-debug-v41.apk app/build/outputs/apk/debug/app-debug.apk
+          gradle :app:assembleDebug -PravnexVersionCode=43 -PravnexVersionName=4.2.1 --no-daemon --stacktrace
+          cp app/build/outputs/apk/debug/app-debug.apk /tmp/app-debug-v43.apk
+          cp /tmp/app-debug-v42.apk app/build/outputs/apk/debug/app-debug.apk
           df -h /
-      - name: Run Full App Flows (Pass1+Pass2 Re-Gen, 3-Ratio Batch, Podcast Split, 17s Guards) & Real v41->v42 Upgrade
+      - name: Run Full App Flows (Pass1+Pass2 Re-Gen, 3-Ratio Batch, Podcast Split, 17s Guards) & Real v42->v43 Upgrade
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 30
@@ -358,11 +457,11 @@ jobs:
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
           script: bash .github/scripts/offline_mp4_test.sh app_flows
-      - name: Upload V4.1 App-Flow Multi-Clip, Batch, Podcast & v41->v42 Upgrade Evidence
+      - name: Upload V4.2 App-Flow Multi-Clip, Batch, Podcast & v42->v43 Upgrade Evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: RAVNEX-CLIP-V4.1-AppFlow-Upgrade-Evidence
+          name: RAVNEX-CLIP-V4.2-AppFlow-Upgrade-Evidence
           path: |
             /tmp/ravnex-evidence/
           if-no-files-found: warn

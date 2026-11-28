@@ -262,7 +262,15 @@ object JobHistoryStore {
                 .put("splitRatio", cm.splitFrameRatio.toDouble())
                 .put("seamViol", cm.splitSeamViolationCount)
                 .put("dupViol", cm.splitDuplicateViolationCount)
-                .put("fallbackWarn", cm.fallbackWarningTr ?: ""))
+                .put("fallbackWarn", cm.fallbackWarningTr ?: "")
+                .put("detShots", cm.detectedShotCount)
+                .put("hardCuts", cm.hardCutCount)
+                .put("dissolves", cm.dissolveCount)
+                .put("idSwitches", cm.identitySwitchCount)
+                .put("jitterRms", cm.jitterRmsNorm.toDouble())
+                .put("sharpArea", cm.avgSharpAreaRatio.toDouble())
+                .put("crossLeaks", cm.crossShotLeakCount)
+                .put("dirSummary", cm.directorSummaryTr))
         }
         c.seo?.let { seo ->
             put("seo", JSONObject()
@@ -349,7 +357,15 @@ object JobHistoryStore {
                 splitFrameRatio = it.optDouble("splitRatio", 0.0).toFloat(),
                 splitSeamViolationCount = it.optInt("seamViol", 0),
                 splitDuplicateViolationCount = it.optInt("dupViol", 0),
-                fallbackWarningTr = it.optString("fallbackWarn", "").ifBlank { null }
+                fallbackWarningTr = it.optString("fallbackWarn", "").ifBlank { null },
+                detectedShotCount = it.optInt("detShots", it.optInt("scenes", 1)),
+                hardCutCount = it.optInt("hardCuts", 0),
+                dissolveCount = it.optInt("dissolves", 0),
+                identitySwitchCount = it.optInt("idSwitches", 0),
+                jitterRmsNorm = it.optDouble("jitterRms", 0.0).toFloat(),
+                avgSharpAreaRatio = it.optDouble("sharpArea", 1.0).toFloat(),
+                crossShotLeakCount = it.optInt("crossLeaks", 0),
+                directorSummaryTr = it.optString("dirSummary", "")
             )
         }
 

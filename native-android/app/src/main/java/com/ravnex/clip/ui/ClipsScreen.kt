@@ -396,10 +396,12 @@ private fun ClipCardItem(
                                 if (info.avSyncDriftMs <= 180L) RavnexColors.Success else RavnexColors.Warning
                             )
                         }
-                        clip.cropMetrics?.takeIf { it.totalFaceFrames > 0 || it.sceneCount > 1 }?.let { cm ->
+                        clip.cropMetrics?.takeIf { it.totalFaceFrames > 0 || it.detectedShotCount > 1 || it.sceneCount > 1 }?.let { cm ->
                             val pct = (cm.faceInFrameRatio * 100f).toInt().coerceIn(0, 100)
-                            val sceneTag = if (cm.sceneCount > 1) " · ${cm.sceneCount} sahne" else ""
-                            StatusPill("Kadraj: %$pct$sceneTag", if (pct >= 85) RavnexColors.Success else RavnexColors.Warning)
+                            val shots = maxOf(cm.detectedShotCount, cm.sceneCount)
+                            val sceneTag = if (shots > 1) " · $shots çekim" else ""
+                            val sharpTag = if (cm.avgSharpAreaRatio < 0.96f) " · Keskin %${(cm.avgSharpAreaRatio * 100).toInt()}" else ""
+                            StatusPill("Kadraj: %$pct$sceneTag$sharpTag", if (pct >= 85) RavnexColors.Success else RavnexColors.Warning)
                         }
                         if (clip.subtitles.isNotEmpty() && clip.subtitleStyle.enabled) {
                             val hasRealWords = clip.subtitles.any { it.hasRealWordTimestamps }
@@ -430,6 +432,16 @@ private fun ClipCardItem(
                         color = RavnexColors.TextSecondary,
                         fontSize = 11.sp
                     )
+                    clip.cropMetrics?.takeIf { it.directorSummaryTr.isNotBlank() }?.let { cm ->
+                        Spacer(Modifier.height(2.dp))
+                        val jitterPct = cm.jitterRmsNorm * 100f
+                        Text(
+                            "Yönetmen: ${cm.directorSummaryTr}" +
+                                (if (jitterPct > 0.01f) " · Titreme RMS: %${"%.2f".format(jitterPct)}" else ""),
+                            color = RavnexColors.TextSecondary,
+                            fontSize = 11.sp
+                        )
+                    }
                     clip.cropMetrics?.fallbackWarningTr?.let { fw ->
                         Spacer(Modifier.height(2.dp))
                         Text("⚠ $fw", color = RavnexColors.Warning, fontSize = 11.sp)

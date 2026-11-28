@@ -11,11 +11,19 @@ import com.google.mlkit.vision.face.FaceContour
 import com.google.mlkit.vision.face.FaceDetection
 import com.google.mlkit.vision.face.FaceDetector
 import com.google.mlkit.vision.face.FaceDetectorOptions
+import com.ravnex.clip.director.CropTimeline
+import com.ravnex.clip.director.DecodedRgbFrame
+import com.ravnex.clip.director.LayoutDirector
+import com.ravnex.clip.director.Shot
+import com.ravnex.clip.director.ShotDetectionEngine
+import com.ravnex.clip.director.SourceShotIndex
+import com.ravnex.clip.model.BlurPolicy
 import com.ravnex.clip.model.CropKeyframe
 import com.ravnex.clip.model.CropMode
 import com.ravnex.clip.model.CropQualityMetrics
 import com.ravnex.clip.model.NormalizedCropRect
 import com.ravnex.clip.model.SmartCropSettings
+import com.ravnex.clip.model.TransitionType
 import com.ravnex.clip.model.VideoContentType
 import kotlinx.coroutines.tasks.await
 import kotlin.math.abs
@@ -33,7 +41,8 @@ data class DetectedFaceSample(
     /** Normalized lip opening height (lipGapPx / faceHeightPx). */
     val lipApertureNorm: Float = 0f,
     /** Anonymous ML Kit persistent trackingId across consecutive frames (zero identity recognition). */
-    val trackingId: Int? = null
+    val trackingId: Int? = null,
+    val headRollDeg: Float = 0f
 )
 
 data class SpeakerDecision(
@@ -78,7 +87,9 @@ data class FrameObservation(
     val salientBox: NormalizedCropRect? = null,
     val isSceneCut: Boolean,
     val sceneDiffScore: Float = 0f,
-    val audioRms: Float = 0.50f
+    val audioRms: Float = 0.50f,
+    /** V4.2 Exact clip-local decoded source presentation timestamp in microseconds. */
+    val ptsUs: Long = relMs * 1000L
 )
 
 /** Immutable read-only visual/audio observations for one clip interval, reusable across all output ratios. */
@@ -93,8 +104,15 @@ data class ClipObservationSet(
     val sarDen: Int = 1,
     val observations: List<FrameObservation>,
     val motionFrameRatio: Float,
-    val analysisTimeMs: Long
-)
+    val analysisTimeMs: Long,
+    /** V4.2 Exact per-frame decoded shot boundaries (`[startPtsUs, endPtsUs)` in clip-local microseconds). */
+    val shots: List<Shot> = emptyList(),
+    val decodedFramePtsUs: List<Long> = emptyList(),
+    val sampledRgbFrames: List<DecodedRgbFrame> = emptyList(),
+    val isVfr: Boolean = false
+) {
+    val durationMs: Long get() = (endMs - startMs).coerceAtLeast(1L)
+}
 
 /** Validated two-panel split-screen geometry proven free of panel duplication and face-seam slicing. */
 data class SplitPanelSolution(
@@ -107,9 +125,11 @@ data class SplitPanelSolution(
     val overlapIoU: Float,
     val valid: Boolean,
     val rejectReason: String = ""
-)
+) {
+    val isValid: Boolean get() = valid
+}
 
-/** Structured per-scene decision telemetry (zero PII or user secrets) for debugging & V4.1 verification. */
+/** Structured per-scene decision telemetry (zero PII or user secrets) for debugging & V4.1/V4.2 verification. */
 data class SceneDecisionLog(
     val sceneId: Int,
     val startMs: Long,
@@ -128,7 +148,10 @@ data class CropPlanResult(
     val track: List<CropKeyframe>,
     val sceneSummaryTr: String,
     val metrics: CropQualityMetrics = CropQualityMetrics(),
-    val sceneLogs: List<SceneDecisionLog> = emptyList()
+    val sceneLogs: List<SceneDecisionLog> = emptyList(),
+    val fallbackWarningTr: String? = null,
+    /** V4.2 Exact deterministic timeline shared by Preview & GPU Render. */
+    val timeline: CropTimeline? = null
 )
 
 /**
@@ -1848,50 +1871,13 @@ object CropTrackMath {
         return out
     }
 
-    /** Evaluates smooth interpolated focus at clip-local timeMs (strictly snapping on scene cuts or mode switches). */
-    fun evaluateAt(track: List<CropKeyframe>, timeMs: Long): CropKeyframe {
-        if (track.isEmpty()) return CropKeyframe(timeMs, 0.5f, 0.44f, 1.0f, false)
-        if (track.size == 1 || timeMs <= track.first().timeMs) return track.first()
-        if (timeMs >= track.last().timeMs) return track.last()
+    /** Evaluates deterministic focus at exact clip-local source PTS (microseconds), NEVER interpolating across cuts/layouts. */
+    fun evaluateAtPtsUs(track: List<CropKeyframe>, sourceRelPtsUs: Long): CropKeyframe =
+        CropTimeline.evaluateKeyframeAtPtsUs(track, sourceRelPtsUs)
 
-        var lo = 0
-        var hi = track.lastIndex
-        while (lo + 1 < hi) {
-            val mid = (lo + hi) ushr 1
-            if (track[mid].timeMs <= timeMs) lo = mid else hi = mid
-        }
-        val a = track[lo]
-        val b = track[hi]
-        if (b.isSceneCut || a.activeMode != b.activeMode || a.splitStackedVertical != b.splitStackedVertical || b.timeMs <= a.timeMs) {
-            return a
-        }
-
-        val rawT = ((timeMs - a.timeMs).toFloat() / (b.timeMs - a.timeMs).toFloat()).coerceIn(0f, 1f)
-        val t = rawT * rawT * (3f - 2f * rawT)
-        return CropKeyframe(
-            timeMs = timeMs,
-            centerX = a.centerX + (b.centerX - a.centerX) * t,
-            centerY = a.centerY + (b.centerY - a.centerY) * t,
-            zoom = a.zoom + (b.zoom - a.zoom) * t,
-            isSceneCut = false,
-            secondaryX = a.secondaryX + (b.secondaryX - a.secondaryX) * t,
-            secondaryY = a.secondaryY + (b.secondaryY - a.secondaryY) * t,
-            secondaryZoom = a.secondaryZoom + (b.secondaryZoom - a.secondaryZoom) * t,
-            primaryFaceW = a.primaryFaceW + (b.primaryFaceW - a.primaryFaceW) * t,
-            primaryFaceH = a.primaryFaceH + (b.primaryFaceH - a.primaryFaceH) * t,
-            activeMode = a.activeMode,
-            secondaryFaceW = a.secondaryFaceW + (b.secondaryFaceW - a.secondaryFaceW) * t,
-            secondaryFaceH = a.secondaryFaceH + (b.secondaryFaceH - a.secondaryFaceH) * t,
-            splitStackedVertical = a.splitStackedVertical,
-            fgLeft = a.fgLeft + (b.fgLeft - a.fgLeft) * t,
-            fgTop = a.fgTop + (b.fgTop - a.fgTop) * t,
-            fgWidth = a.fgWidth + (b.fgWidth - a.fgWidth) * t,
-            fgHeight = a.fgHeight + (b.fgHeight - a.fgHeight) * t,
-            sceneId = a.sceneId,
-            confidence = a.confidence + (b.confidence - a.confidence) * t,
-            decisionReason = a.decisionReason
-        )
-    }
+    /** Evaluates focus at clip-local timeMs (strictly snapping on shot/layout/mode/STEP_HOLD boundaries). */
+    fun evaluateAt(track: List<CropKeyframe>, timeMs: Long): CropKeyframe =
+        CropTimeline.evaluateKeyframeAtPtsUs(track, timeMs * 1000L)
 
     /**
      * Uncut Face-Safe Crop Geometry:
@@ -2089,11 +2075,13 @@ object CropTrackMath {
 }
 
 /**
- * V4.1 On-Device Frame-Accurate Multi-Scene Smart Crop Engine:
- *  - Uses `OPTION_CLOSEST` frame-accurate sampling (never jumps 2-5s across GOP keyframes!) + 640px wide-shot face recall.
- *  - Performs 2-step binary timestamp refinement on detected hard cuts (±60ms precision) and resets ML Kit FaceDetector across cuts!
- *  - Extracts immutable read-only `ClipObservationSet` ONCE per clip interval so 9:16, 4:5, 1:1 share source analysis
- *    with 3× higher speed and ZERO cross-format mutable state leakage.
+ * V4.2 Professional AI Director On-Device Smart Crop Engine:
+ *  - Stage 1: Exact sequential `MediaExtractor + MediaCodec` -> Offscreen EGL `128x72` shot boundary scan
+ *    (`ShotDetectionEngine.scanClipExact`, `frameStep = 1`) for ±1-frame cut precision across CFR/VFR/B-frames/rotation/SAR!
+ *  - Stage 2: Shot-aware adaptive ML Kit Face + Contour + Roll/Yaw + Lip-Aperture sampling strictly snapped to real decoded
+ *    source `ptsUs`, resetting `FaceDetector` at EVERY shot boundary so `trackingId` NEVER leaks across cuts!
+ *  - Stage 3: Format-independent `ClipObservationSet` passed into `LayoutDirector.planTimeline(...)` per target aspect ratio
+ *    (zero cross-format mutable state leakage, zero cross-shot interpolation, strict `STEP_HOLD` on cuts).
  */
 class SmartCropEngine {
 
@@ -2101,6 +2089,7 @@ class SmartCropEngine {
         private const val TAG = "SmartCropEngine"
         private const val GRID_W = 48
         private const val GRID_H = 27
+        private const val MAX_FACE_SAMPLES = 185
     }
 
     private fun createFaceDetector(): FaceDetector = FaceDetection.getClient(
@@ -2113,8 +2102,121 @@ class SmartCropEngine {
             .build()
     )
 
+    private data class ScheduledSample(
+        val relPtsUs: Long,
+        val shot: Shot,
+        val isShotStart: Boolean
+    )
+
     /**
-     * Extracts target-aspect-independent immutable observations for [startMs..endMs] ONCE.
+     * Builds a deterministic shot-aware sample schedule strictly aligned to decoded source frame `ptsUs`:
+     *  - ALWAYS includes the EXACT first decoded frame of EVERY shot (`shot.startPtsUs`) so post-cut framing starts at frame 0.
+     *  - Includes a short post-cut look-ahead sample (`+120..180ms` inside the SAME shot) to cover first-frame motion blur.
+     *  - Fills shot interiors at adaptive cadence while respecting `MAX_FACE_SAMPLES` without ever dropping a shot start.
+     */
+    private fun buildShotAwareSampleSchedule(
+        shots: List<Shot>,
+        decodedPtsUs: List<Long>,
+        durUs: Long,
+        requestedFps: Float
+    ): List<ScheduledSample> {
+        val effectiveFps = when {
+            durUs >= 60_000_000L -> minOf(requestedFps.coerceAtLeast(2.0f), 2.2f)
+            durUs >= 30_000_000L -> minOf(requestedFps.coerceAtLeast(2.5f), 2.8f)
+            else -> requestedFps.coerceIn(2.5f, 4.0f)
+        }
+        val baseStepUs = (1_000_000.0 / effectiveFps).toLong().coerceIn(220_000L, 500_000L)
+
+        // First collect mandatory shot starts (never dropped!) and optional interior samples separately.
+        val mandatory = ArrayList<ScheduledSample>(shots.size * 2)
+        val optional = ArrayList<ScheduledSample>(160)
+
+        for (shot in shots) {
+            val shotFrames = if (decodedPtsUs.isNotEmpty()) {
+                decodedPtsUs.filter { it >= shot.startPtsUs && it < shot.endPtsUs }
+            } else emptyList()
+
+            val firstPts = shotFrames.firstOrNull() ?: shot.startPtsUs
+            mandatory += ScheduledSample(firstPts, shot, isShotStart = shot.shotId > 0)
+
+            val shotDurUs = (shot.endPtsUs - shot.startPtsUs).coerceAtLeast(1L)
+            val usedPts = HashSet<Long>().apply { add(firstPts) }
+
+            // Post-cut look-ahead sample inside SAME shot (~140ms or 2-3 frames after cut)
+            if (shotDurUs >= 160_000L) {
+                val targetLa = firstPts + min(140_000L, shotDurUs / 3L)
+                val laPts = snapToShotFrame(targetLa, shot, shotFrames)
+                if (usedPts.add(laPts)) {
+                    optional += ScheduledSample(laPts, shot, isShotStart = false)
+                }
+            }
+
+            // Interior samples at adaptive step
+            var t = firstPts + baseStepUs
+            while (t < shot.endPtsUs - 60_000L) {
+                val snapped = snapToShotFrame(t, shot, shotFrames)
+                if (usedPts.add(snapped)) {
+                    optional += ScheduledSample(snapped, shot, isShotStart = false)
+                }
+                t += baseStepUs
+            }
+
+            // Near-end frame of longer shots so tracking remains smooth right up to the cut
+            if (shotDurUs >= 360_000L) {
+                val tailPts = shotFrames.lastOrNull() ?: (shot.endPtsUs - 35_000L).coerceAtLeast(firstPts)
+                if (tailPts > firstPts + 120_000L && usedPts.add(tailPts)) {
+                    optional += ScheduledSample(tailPts, shot, isShotStart = false)
+                }
+            }
+        }
+
+        val budgetForOptional = (MAX_FACE_SAMPLES - mandatory.size).coerceAtLeast(0)
+        val keptOptional = if (optional.size <= budgetForOptional) {
+            optional
+        } else if (budgetForOptional == 0) {
+            emptyList()
+        } else {
+            val stride = optional.size.toDouble() / budgetForOptional.toDouble()
+            List(budgetForOptional) { idx ->
+                optional[(idx * stride).toInt().coerceIn(0, optional.lastIndex)]
+            }
+        }
+
+        // Deduplicate by relPtsUs preserving isShotStart = true when timestamps coincide
+        val merged = (mandatory + keptOptional).sortedBy { it.relPtsUs }
+        val deduped = ArrayList<ScheduledSample>(merged.size)
+        for (item in merged) {
+            val prev = deduped.lastOrNull()
+            if (prev != null && prev.relPtsUs == item.relPtsUs) {
+                if (item.isShotStart && !prev.isShotStart) {
+                    deduped[deduped.lastIndex] = item
+                }
+            } else {
+                deduped += item
+            }
+        }
+        return deduped
+    }
+
+    private fun snapToShotFrame(targetUs: Long, shot: Shot, shotFrames: List<Long>): Long {
+        if (shotFrames.isEmpty()) {
+            return targetUs.coerceIn(shot.startPtsUs, (shot.endPtsUs - 1_000L).coerceAtLeast(shot.startPtsUs))
+        }
+        var lo = 0
+        var hi = shotFrames.lastIndex
+        while (lo < hi) {
+            val mid = (lo + hi) ushr 1
+            if (shotFrames[mid] < targetUs) lo = mid + 1 else hi = mid
+        }
+        val cand = shotFrames[lo]
+        val prev = if (lo > 0) shotFrames[lo - 1] else cand
+        return if (abs(prev - targetUs) <= abs(cand - targetUs)) prev else cand
+    }
+
+    /**
+     * Extracts target-aspect-independent immutable observations for `[startMs..endMs]` ONCE:
+     *  1. Exact sequential `ShotDetectionEngine.scanClipExact` (`frameStep = 1`, exact decoded `ptsUs`).
+     *  2. Shot-aware adaptive ML Kit face/contour/lip sampling with mandatory `FaceDetector` reset on every shot cut.
      * Safe to pass into multiple `analyzeCropPlan` calls for 9:16, 4:5, 1:1, 16:9 without mutable state leakage.
      */
     suspend fun extractClipObservations(
@@ -2122,185 +2224,155 @@ class SmartCropEngine {
         startMs: Long,
         endMs: Long,
         enableFaceDetection: Boolean = true,
-        sampleFps: Float = 2.5f,
+        sampleFps: Float = 3.0f,
         audioRmsEnvelope: FloatArray? = null,
         audioWindowMs: Int = 250,
+        precomputedSourceShotIndex: SourceShotIndex? = null,
         onProgress: (Float) -> Unit = {}
     ): ClipObservationSet {
         val startedMs = System.currentTimeMillis()
         val durMs = (endMs - startMs).coerceAtLeast(500L)
+        val startUs = startMs * 1000L
+        val endUs = endMs * 1000L
+        val durUs = (endUs - startUs).coerceAtLeast(500_000L)
 
-        val effectiveFps = when {
-            durMs >= 50_000L -> minOf(sampleFps, 1.6f)
-            durMs >= 25_000L -> minOf(sampleFps, 2.0f)
-            else -> sampleFps
-        }.coerceIn(1.0f, 4.0f)
+        // Stage 1: Frame-exact sequential MediaCodec + EGL shot scan (`frameStep = 1`)
+        val shotScan = runCatching {
+            ShotDetectionEngine().scanClipExact(
+                sourcePath = sourcePath,
+                clipStartUs = startUs,
+                clipEndUs = endUs,
+                maxRetainedRgbFrames = 180,
+                onProgress = { onProgress(it * 0.45f) }
+            )
+        }.onFailure {
+            Log.w(TAG, "ShotDetectionEngine.scanClipExact fallback triggered: ${it.message}")
+        }.getOrNull()
 
-        val stepMs = (1000f / effectiveFps).toLong().coerceAtLeast(250L)
-        val totalSamples = ((durMs / stepMs).toInt() + 1).coerceIn(2, 145)
+        val initialShots: List<Shot> = when {
+            shotScan != null && shotScan.shots.isNotEmpty() -> shotScan.shots
+            precomputedSourceShotIndex != null -> precomputedSourceShotIndex.sliceForClip(startUs, endUs)
+            else -> listOf(Shot(0, 0L, durUs, TransitionType.START, 1f, 0f, "fallback_single_shot"))
+        }
+        val decodedPtsUs = shotScan?.decodedFramePtsUs.orEmpty()
+        val retainedRgb = shotScan?.sampledRgbFrames.orEmpty()
+        val isVfr = shotScan?.isVfr ?: false
 
-        val observations = ArrayList<FrameObservation>(totalSamples + 8)
+        val schedule = buildShotAwareSampleSchedule(
+            shots = initialShots,
+            decodedPtsUs = decodedPtsUs,
+            durUs = durUs,
+            requestedFps = sampleFps
+        )
+
+        val observations = ArrayList<FrameObservation>(schedule.size + 4)
         val retriever = MediaMetadataRetriever()
         var clipFaceDetector: FaceDetector? = if (enableFaceDetection) createFaceDetector() else null
         var prevRgb: ByteArray? = null
-        var prevRelMs = 0L
+        var prevShotId = -1
         var motionFrames = 0
-        var srcDisplayW = 1280
-        var srcDisplayH = 720
-        var normRot = 0
-        var sarNum = 1
-        var sarDen = 1
+        var srcDisplayW = shotScan?.srcDisplayW ?: 1280
+        var srcDisplayH = shotScan?.srcDisplayH ?: 720
+        var normRot = shotScan?.rotationDegrees ?: 0
+        var sarNum = shotScan?.sarNum ?: 1
+        var sarDen = shotScan?.sarDen ?: 1
 
         try {
             retriever.setDataSource(sourcePath)
-            val rw = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 1280
-            val rh = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 720
-            val rot = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
-            normRot = ((rot % 360) + 360) % 360
+            if (shotScan == null) {
+                val rw = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 1280
+                val rh = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 720
+                val rot = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+                normRot = ((rot % 360) + 360) % 360
+                val sar = probeSar(sourcePath)
+                sarNum = sar.first
+                sarDen = sar.second
+                val uprightW = if (normRot == 90 || normRot == 270) rh else rw
+                val uprightH = if (normRot == 90 || normRot == 270) rw else rh
+                srcDisplayW = if (sarNum > 0 && sarDen > 0 && sarNum != sarDen) {
+                    (uprightW.toDouble() * sarNum / sarDen).toInt().coerceAtLeast(16)
+                } else uprightW
+                srcDisplayH = uprightH
+            }
 
-            // Inspect SAR (pixel aspect ratio) when non-1:1
-            val sar = probeSar(sourcePath)
-            sarNum = sar.first
-            sarDen = sar.second
+            val maxSampleEdge = minOf(640, maxOf(srcDisplayW, srcDisplayH).coerceAtLeast(320))
+            val totalSamples = schedule.size.coerceAtLeast(1)
 
-            val uprightW = if (normRot == 90 || normRot == 270) rh else rw
-            val uprightH = if (normRot == 90 || normRot == 270) rw else rh
-            srcDisplayW = if (sarNum > 0 && sarDen > 0 && sarNum != sarDen) {
-                (uprightW.toDouble() * sarNum / sarDen).toInt().coerceAtLeast(16)
-            } else uprightW
-            srcDisplayH = uprightH
+            for (i in schedule.indices) {
+                val item = schedule[i]
+                val relPtsUs = item.relPtsUs.coerceIn(0L, (durUs - 1_000L).coerceAtLeast(0L))
+                val relMs = relPtsUs / 1000L
+                val absUs = startUs + relPtsUs
+                val rmsAtFrame = sampleAudioRms(audioRmsEnvelope, audioWindowMs, startMs + relMs)
 
-            val maxSampleEdge = minOf(640, maxOf(uprightW, uprightH).coerceAtLeast(320))
+                val shotChanged = prevShotId >= 0 && item.shot.shotId != prevShotId
+                val isHardCutStart = shotChanged && item.shot.transitionType == TransitionType.HARD_CUT
+                if (shotChanged) {
+                    // STRICT V4.2 RULE: Reset ML Kit FaceDetector & previous-frame saliency across EVERY shot boundary!
+                    prevRgb = null
+                    if (clipFaceDetector != null) {
+                        runCatching { clipFaceDetector?.close() }
+                        clipFaceDetector = createFaceDetector()
+                    }
+                }
+                prevShotId = item.shot.shotId
 
-            val safeLastMs = (durMs - 60L).coerceAtLeast(0L)
-            for (i in 0 until totalSamples) {
-                val relMs = if (i == totalSamples - 1) safeLastMs else (i * stepMs).coerceAtMost(safeLastMs)
-                val absMs = startMs + relMs
-                val rmsAtFrame = sampleAudioRms(audioRmsEnvelope, audioWindowMs, absMs)
-
-                val bmp = extractAccurateScaledFrame(retriever, absMs * 1000L, maxSampleEdge)
+                val bmp = extractAccurateScaledFrame(retriever, absUs, maxSampleEdge)
                 if (bmp == null) {
-                    observations += FrameObservation(relMs, emptyList(), null, null, null, false, 0f, rmsAtFrame)
-                    onProgress((i + 1f) / totalSamples)
+                    observations += FrameObservation(
+                        relMs = relMs,
+                        faces = emptyList(),
+                        motionPos = null,
+                        saliencyPos = null,
+                        salientBox = null,
+                        isSceneCut = isHardCutStart,
+                        sceneDiffScore = if (shotChanged) item.shot.peakScore else 0f,
+                        audioRms = rmsAtFrame,
+                        ptsUs = relPtsUs
+                    )
+                    onProgress(0.45f + 0.55f * ((i + 1f) / totalSamples))
                     continue
                 }
 
                 try {
                     val curRgb = downsampleRgb(bmp, GRID_W, GRID_H)
-                    val (isSceneCut, cutScore) = prevRgb?.let {
-                        CropTrackMath.detectSceneCutRgb(it, curRgb, GRID_W, GRID_H)
-                    } ?: (false to 0f)
-
-                    // 2-step binary refinement around hard scene cuts so cut timing lands within ±60ms!
-                    var refinedCutMs = relMs
-                    var refinedBmp = bmp
-                    var refinedRgb = curRgb
-                    var ownsRefinedBmp = false
-
-                    if (isSceneCut && prevRgb != null && (relMs - prevRelMs) >= 180L) {
-                        var loMs = prevRelMs
-                        var hiMs = relMs
-                        var bestPostBmp: Bitmap? = null
-                        var bestPostRgb: ByteArray? = null
-                        var bestPostMs = relMs
-
-                        repeat(2) {
-                            val midMs = (loMs + hiMs) / 2L
-                            val midBmp = extractAccurateScaledFrame(retriever, (startMs + midMs) * 1000L, maxSampleEdge)
-                            if (midBmp != null) {
-                                val midRgb = downsampleRgb(midBmp, GRID_W, GRID_H)
-                                val (midIsCut, _) = CropTrackMath.detectSceneCutRgb(prevRgb!!, midRgb, GRID_W, GRID_H)
-                                if (midIsCut) {
-                                    bestPostBmp?.recycle()
-                                    bestPostBmp = midBmp
-                                    bestPostRgb = midRgb
-                                    bestPostMs = midMs
-                                    hiMs = midMs
-                                } else {
-                                    midBmp.recycle()
-                                    loMs = midMs
-                                }
-                            }
-                        }
-
-                        if (bestPostBmp != null && bestPostRgb != null && bestPostMs < relMs - 40L) {
-                            // Reset ML Kit FaceDetector on hard cut so trackingIds NEVER leak across scenes!
-                            if (clipFaceDetector != null) {
-                                runCatching { clipFaceDetector?.close() }
-                                clipFaceDetector = createFaceDetector()
-                            }
-                            val cutFaces = if (clipFaceDetector != null) detectAllFaces(clipFaceDetector!!, bestPostBmp!!) else emptyList()
-                            val (_, cutSal, cutBox) = CropTrackMath.computeSubjectSaliencyRgb(bestPostRgb!!, prevRgb, GRID_W, GRID_H, true)
-                            observations += FrameObservation(
-                                relMs = bestPostMs,
-                                faces = cutFaces,
-                                motionPos = null,
-                                saliencyPos = cutSal,
-                                salientBox = cutBox,
-                                isSceneCut = true,
-                                sceneDiffScore = cutScore,
-                                audioRms = sampleAudioRms(audioRmsEnvelope, audioWindowMs, startMs + bestPostMs)
-                            )
-                            prevRgb = bestPostRgb
-                            prevRelMs = bestPostMs
-                            bestPostBmp?.recycle()
-
-                            // Now sample current frame as post-cut continuation (NOT a second cut!)
-                            val postFaces = if (clipFaceDetector != null) detectAllFaces(clipFaceDetector!!, bmp) else emptyList()
-                            val (mPos, sPos, sBox) = CropTrackMath.computeSubjectSaliencyRgb(curRgb, prevRgb, GRID_W, GRID_H, false)
-                            if (mPos != null) motionFrames++
-                            observations += FrameObservation(
-                                relMs = relMs,
-                                faces = postFaces,
-                                motionPos = mPos,
-                                saliencyPos = sPos,
-                                salientBox = sBox,
-                                isSceneCut = false,
-                                sceneDiffScore = 0f,
-                                audioRms = rmsAtFrame
-                            )
-                            prevRgb = curRgb
-                            prevRelMs = relMs
-                            onProgress((i + 1f) / totalSamples)
-                            continue
-                        } else {
-                            bestPostBmp?.recycle()
-                        }
-                    }
-
-                    // Reset ML Kit FaceDetector across hard scene cut!
-                    if (isSceneCut && clipFaceDetector != null) {
-                        runCatching { clipFaceDetector?.close() }
-                        clipFaceDetector = createFaceDetector()
-                    }
-
-                    val faces = if (clipFaceDetector != null) detectAllFaces(clipFaceDetector!!, refinedBmp) else emptyList()
+                    val faces = if (clipFaceDetector != null) detectAllFaces(clipFaceDetector!!, bmp) else emptyList()
                     val (motionPos, salPos, salBox) = CropTrackMath.computeSubjectSaliencyRgb(
-                        curRgb = refinedRgb,
+                        curRgb = curRgb,
                         prevRgb = prevRgb,
                         gw = GRID_W,
                         gh = GRID_H,
-                        isSceneCut = isSceneCut
+                        isSceneCut = isHardCutStart
                     )
                     if (motionPos != null) motionFrames++
 
+                    // Fallback visual cut check ONLY if ShotDetectionEngine could not run at all
+                    var effectiveIsCut = isHardCutStart
+                    var effectiveScore = if (shotChanged) item.shot.peakScore else 0f
+                    if (shotScan == null && prevRgb != null) {
+                        val (fbCut, fbScore) = CropTrackMath.detectSceneCutRgb(prevRgb!!, curRgb, GRID_W, GRID_H)
+                        if (fbCut) {
+                            effectiveIsCut = true
+                            effectiveScore = fbScore
+                        }
+                    }
+
                     observations += FrameObservation(
-                        relMs = refinedCutMs,
+                        relMs = relMs,
                         faces = faces,
                         motionPos = motionPos,
                         saliencyPos = salPos,
                         salientBox = salBox,
-                        isSceneCut = isSceneCut,
-                        sceneDiffScore = cutScore,
-                        audioRms = rmsAtFrame
+                        isSceneCut = effectiveIsCut,
+                        sceneDiffScore = effectiveScore,
+                        audioRms = rmsAtFrame,
+                        ptsUs = relPtsUs
                     )
-                    prevRgb = refinedRgb
-                    prevRelMs = refinedCutMs
-                    if (ownsRefinedBmp) refinedBmp.recycle()
+                    prevRgb = curRgb
                 } finally {
                     bmp.recycle()
                 }
-                onProgress((i + 1f) / totalSamples)
+                onProgress(0.45f + 0.55f * ((i + 1f) / totalSamples))
             }
         } catch (e: Exception) {
             Log.w(TAG, "SmartCrop observation extraction encountered error: ${e.message}")
@@ -2321,7 +2393,11 @@ class SmartCropEngine {
             sarDen = sarDen,
             observations = observations.toList(),
             motionFrameRatio = motionRatio,
-            analysisTimeMs = System.currentTimeMillis() - startedMs
+            analysisTimeMs = System.currentTimeMillis() - startedMs,
+            shots = initialShots,
+            decodedFramePtsUs = decodedPtsUs,
+            sampledRgbFrames = retainedRgb,
+            isVfr = isVfr
         )
     }
 
@@ -2333,22 +2409,27 @@ class SmartCropEngine {
         manualFocusX: Float = 0.5f,
         manualFocusY: Float = 0.45f,
         manualZoom: Float = 1.0f,
-        sampleFps: Float = 2.5f,
+        sampleFps: Float = 3.0f,
         contentType: VideoContentType = VideoContentType.AUTO,
         audioRmsEnvelope: FloatArray? = null,
         audioWindowMs: Int = 250,
         targetAspect: Float = CropTrackMath.TARGET_ASPECT,
         cropSettings: SmartCropSettings = SmartCropSettings(),
         precomputedObservations: ClipObservationSet? = null,
+        precomputedSourceShotIndex: SourceShotIndex? = null,
+        useV41LegacyPlanner: Boolean = false,
         onProgress: (Float) -> Unit = {}
     ): CropPlanResult {
         val startedMs = System.currentTimeMillis()
         if (mode == CropMode.FIT || mode == CropMode.BLUR_BG) {
+            val resolved = if (mode == CropMode.BLUR_BG && cropSettings.blurPolicy == BlurPolicy.DISABLED) {
+                CropMode.FIT
+            } else mode
             onProgress(1f)
             return CropPlanResult(
-                resolvedMode = mode,
-                track = listOf(CropKeyframe(0L, 0.5f, 0.5f, 1.0f, activeMode = mode, decisionReason = "manual_${mode.name.lowercase()}")),
-                sceneSummaryTr = mode.labelTr,
+                resolvedMode = resolved,
+                track = listOf(CropKeyframe(0L, 0.5f, 0.5f, 1.0f, activeMode = resolved, decisionReason = "manual_${resolved.name.lowercase()}")),
+                sceneSummaryTr = resolved.labelTr,
                 metrics = CropQualityMetrics(analysisTimeMs = System.currentTimeMillis() - startedMs)
             )
         }
@@ -2372,7 +2453,7 @@ class SmartCropEngine {
         }
 
         // Fast-path without frame scan ONLY when no precomputed observations exist and source/target match closely
-        if (precomputedObservations == null && mode == CropMode.SMART_AUTO) {
+        if (precomputedObservations == null && mode == CropMode.SMART_AUTO && !useV41LegacyPlanner) {
             val dims = quickProbeDisplayDims(sourcePath)
             if (dims != null) {
                 val (sw, sh) = dims
@@ -2384,16 +2465,31 @@ class SmartCropEngine {
                         resolvedMode = CropMode.FIT,
                         track = listOf(CropKeyframe(0L, 0.5f, 0.5f, 1.0f, activeMode = CropMode.FIT, decisionReason = "matching_aspect_fit")),
                         sceneSummaryTr = "Kaynak oranıyla uyumlu (${sw}×${sh}) -> Gereksiz kırpma yok",
-                        metrics = CropQualityMetrics(analysisTimeMs = System.currentTimeMillis() - startedMs)
+                        metrics = CropQualityMetrics(analysisTimeMs = System.currentTimeMillis() - startedMs, avgSharpAreaRatio = 1f)
                     )
                 }
-                if (srcAspect < 0.85f && targetAspect > 1.15f) {
+                if (srcAspect < 0.85f && targetAspect > 1.15f && cropSettings.blurPolicy != BlurPolicy.DISABLED) {
                     onProgress(1f)
+                    val sharpArea = LayoutDirector.computeSharpAreaRatio(sw, sh, NormalizedCropRect(0f, 0f, 1f, 1f), targetAspect)
                     return CropPlanResult(
                         resolvedMode = CropMode.BLUR_BG,
-                        track = listOf(CropKeyframe(0L, 0.5f, 0.5f, 1.0f, activeMode = CropMode.BLUR_BG, decisionReason = "portrait_to_landscape_blur")),
-                        sceneSummaryTr = "Dikey kaynak yatay orana aktarılıyor -> Yüz kesmeden bulanık arka plan",
-                        metrics = CropQualityMetrics(analysisTimeMs = System.currentTimeMillis() - startedMs, blurFrameRatio = 1f)
+                        track = listOf(
+                            CropKeyframe(
+                                timeMs = 0L,
+                                centerX = 0.5f,
+                                centerY = 0.5f,
+                                zoom = 1.0f,
+                                activeMode = CropMode.BLUR_BG,
+                                decisionReason = "portrait_to_landscape_blur",
+                                sharpAreaRatio = sharpArea
+                            )
+                        ),
+                        sceneSummaryTr = "Dikey kaynak yatay orana aktarılıyor -> Keskin alan %${(sharpArea * 100).toInt()}",
+                        metrics = CropQualityMetrics(
+                            analysisTimeMs = System.currentTimeMillis() - startedMs,
+                            blurFrameRatio = 1f,
+                            avgSharpAreaRatio = sharpArea
+                        )
                     )
                 }
             }
@@ -2407,19 +2503,37 @@ class SmartCropEngine {
             sampleFps = sampleFps,
             audioRmsEnvelope = audioRmsEnvelope,
             audioWindowMs = audioWindowMs,
+            precomputedSourceShotIndex = precomputedSourceShotIndex,
             onProgress = { onProgress(it * 0.90f) }
         )
 
-        val plan = CropTrackMath.planPerSceneCrop(
-            obsSet = obsSet,
-            requestedMode = mode,
-            targetAspect = targetAspect,
-            contentType = contentType,
-            cropSettings = cropSettings,
-            manualFocusX = manualFocusX,
-            manualFocusY = manualFocusY,
-            manualZoom = manualZoom
-        )
+        val plan = if (useV41LegacyPlanner) {
+            CropTrackMath.planPerSceneCrop(
+                obsSet = obsSet,
+                requestedMode = mode,
+                targetAspect = targetAspect,
+                contentType = contentType,
+                cropSettings = cropSettings,
+                manualFocusX = manualFocusX,
+                manualFocusY = manualFocusY,
+                manualZoom = manualZoom
+            )
+        } else {
+            val rgbByPts = obsSet.sampledRgbFrames.associateBy { it.ptsUs }
+            val outcome = LayoutDirector.planTimeline(
+                obsSet = obsSet,
+                shots = obsSet.shots,
+                requestedMode = mode,
+                targetAspect = targetAspect,
+                contentType = contentType,
+                cropSettings = cropSettings,
+                manualFocusX = manualFocusX,
+                manualFocusY = manualFocusY,
+                manualZoom = manualZoom,
+                rgbByPtsUs = rgbByPts
+            )
+            outcome.cropPlan.copy(timeline = outcome.timeline)
+        }
         onProgress(1f)
         return plan
     }
@@ -2433,7 +2547,7 @@ class SmartCropEngine {
         manualFocusX: Float = 0.5f,
         manualFocusY: Float = 0.45f,
         manualZoom: Float = 1.0f,
-        sampleFps: Float = 2.5f,
+        sampleFps: Float = 3.0f,
         onProgress: (Float) -> Unit = {}
     ): List<CropKeyframe> = analyzeCropPlan(
         sourcePath, startMs, endMs, mode, manualFocusX, manualFocusY, manualZoom, sampleFps, onProgress = onProgress
@@ -2556,7 +2670,8 @@ class SmartCropEngine {
                     normH = normH.coerceIn(0f, 1f),
                     headYawDeg = face.headEulerAngleY,
                     lipApertureNorm = lipApertureNorm,
-                    trackingId = face.trackingId
+                    trackingId = face.trackingId,
+                    headRollDeg = face.headEulerAngleZ
                 )
             }
         } catch (e: Exception) {

@@ -52,13 +52,16 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import com.ravnex.clip.ai.ApiKeyStore
 import com.ravnex.clip.model.AudioProcessMode
+import com.ravnex.clip.model.BlurPolicy
 import com.ravnex.clip.model.CropMode
+import com.ravnex.clip.model.DirectorEditMode
 import com.ravnex.clip.model.FpsOption
 import com.ravnex.clip.model.LanguageOption
 import com.ravnex.clip.model.OutputDimensionMath
 import com.ravnex.clip.model.QualityProfile
 import com.ravnex.clip.model.RenderEngineMode
 import com.ravnex.clip.model.ResolutionPreset
+import com.ravnex.clip.model.SplitPreference
 import com.ravnex.clip.model.SubtitleAnimation
 import com.ravnex.clip.model.SubtitlePosition
 import com.ravnex.clip.model.SubtitlePreset
@@ -241,10 +244,10 @@ fun StudioScreen(
                 Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                     Text("RAVNEX", color = RavnexColors.TextPrimary, fontSize = 21.sp, fontWeight = FontWeight.Black, maxLines = 1, softWrap = false)
                     Text("CLIP", color = RavnexColors.Accent, fontSize = 21.sp, fontWeight = FontWeight.Black, maxLines = 1, softWrap = false)
-                    Text("V4.1", color = RavnexColors.Purple, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, softWrap = false)
+                    Text("V4.2", color = RavnexColors.Purple, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, softWrap = false)
                 }
                 Text(
-                    "Çoklu Format · Filigransız · Ücretsiz",
+                    "AI Yönetmen · Çoklu Format · Ücretsiz",
                     color = RavnexColors.TextSecondary,
                     fontSize = 11.sp,
                     maxLines = 1
@@ -736,8 +739,8 @@ fun StudioScreen(
             }
 
             SectionCard(
-                title = "5. Akıllı Kadraj V4 (8 Mod) & İnce Ayar",
-                subtitle = "Yüz/baş kenar kesilmesini önleyen güvenli pay + orana uyumlu otomatik yönetmen."
+                title = "5. AI Yönetmen & Akıllı Kadraj V4.2 (8 Mod)",
+                subtitle = "Sahne içinde yumuşak takip, kamera açısı değişiminde sıfır sürüklenmeli sert kesme."
             ) {
                 ChoiceChipRow(
                     items = CropMode.entries,
@@ -747,6 +750,40 @@ fun StudioScreen(
                 )
                 Spacer(Modifier.height(4.dp))
                 Text(cfg.cropMode.descriptionTr, color = RavnexColors.TextSecondary, fontSize = 11.sp)
+
+                Spacer(Modifier.height(10.dp))
+                Text("Kurgu / Yönetmen Davranışı", color = RavnexColors.TextSecondary, fontSize = 12.sp)
+                Spacer(Modifier.height(4.dp))
+                ChoiceChipRow(
+                    items = DirectorEditMode.entries,
+                    selected = cfg.cropSettings.editMode,
+                    label = { it.labelTr },
+                    onSelect = { em ->
+                        ClipPipelineController.updateConfig { it.copy(cropSettings = it.cropSettings.copy(editMode = em)) }
+                    }
+                )
+                Text(cfg.cropSettings.editMode.descTr, color = RavnexColors.TextSecondary, fontSize = 11.sp)
+
+                Spacer(Modifier.height(8.dp))
+                Text("Bölünmüş Ekran & Blur Tercihi", color = RavnexColors.TextSecondary, fontSize = 12.sp)
+                Spacer(Modifier.height(4.dp))
+                ChoiceChipRow(
+                    items = SplitPreference.entries,
+                    selected = cfg.cropSettings.splitPreference,
+                    label = { it.labelTr },
+                    onSelect = { sp ->
+                        ClipPipelineController.updateConfig { it.copy(cropSettings = it.cropSettings.copy(splitPreference = sp)) }
+                    }
+                )
+                Spacer(Modifier.height(6.dp))
+                ChoiceChipRow(
+                    items = BlurPolicy.entries,
+                    selected = cfg.cropSettings.blurPolicy,
+                    label = { it.labelTr },
+                    onSelect = { bp ->
+                        ClipPipelineController.updateConfig { it.copy(cropSettings = it.cropSettings.copy(blurPolicy = bp)) }
+                    }
+                )
 
                 Spacer(Modifier.height(8.dp))
                 Text("Yüz Güvenli Kenar Payı: %${(cfg.cropSettings.faceSafeMargin * 100).toInt()} · Takip Hızı: ${"%.1fx".format(cfg.cropSettings.trackingSpeed)}", color = RavnexColors.TextPrimary, fontSize = 11.sp)

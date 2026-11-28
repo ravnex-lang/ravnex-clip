@@ -23,6 +23,8 @@ import android.os.HandlerThread
 import android.util.Log
 import android.view.Surface
 import com.ravnex.clip.crop.CropTrackMath
+import com.ravnex.clip.director.CropTimeline
+import com.ravnex.clip.director.FrameRenderTelemetry
 import com.ravnex.clip.model.AudioProcessMode
 import com.ravnex.clip.model.CropKeyframe
 import com.ravnex.clip.model.CropMode
@@ -62,6 +64,10 @@ data class ClipRenderRequest(
     val cropMode: CropMode = CropMode.SMART_AUTO,
     val faceSafeMargin: Float = 0.36f,
     val cropTrack: List<CropKeyframe> = emptyList(),
+    /** V4.2 source-PTS-coupled Director timeline (takes precedence over legacy cropTrack when non-null). */
+    val cropTimeline: CropTimeline? = null,
+    /** Optional per-frame telemetry sink for E2E PTS/shot/ROI sync verification (never burned into video). */
+    val telemetryCollector: MutableList<FrameRenderTelemetry>? = null,
     val subtitles: List<SubtitleCue> = emptyList(),
     val subtitleStyle: SubtitleStyle = SubtitleStyle(),
     val enhancement: EnhancementConfig = EnhancementConfig()
@@ -71,14 +77,16 @@ data class ClipRenderResult(
     val success: Boolean,
     val outputFile: File?,
     val info: ExportedVideoInfo? = null,
-    val errorMessage: String? = null
+    val errorMessage: String? = null,
+    val gpuSafetyFallbackCount: Int = 0,
+    val crossShotSyncMismatchCount: Int = 0
 )
 
 /**
- * Production V4 Multi-Format OpenGL ES 2.0 + EGL + MediaCodec + MediaMuxer Video Studio Engine.
+ * Production V4.2 Multi-Format OpenGL ES 2.0 + EGL + MediaCodec + MediaMuxer Video Studio Engine.
  * Supports 9:16, 16:9, 1:1, 4:5, 4:3, 3:4, 21:9, Original & Custom even dimensions,
  * exact CFR FPS (24/30/45/60 + optional 90/120), BT.709 SDR, H.264 + optional HW H.265,
- * aspect-aware dynamic crop / SPLIT_SCREEN / GAMING_FACECAM / FIT / BLUR_BG,
+ * V4.2 exact source-PTS-coupled crop/shot switching (0 cross-shot texture/ROI leakage across CFR/VFR/duplicates),
  * Fixed-Size natural-paginated Turkish subtitle burn-in, and selectable audio processing.
  */
 class ClipRenderEngine {
@@ -374,8 +382,27 @@ class ClipRenderEngine {
             var encoderDone = false
             var hasLoadedFrame = false
             var loadedRelPtsUs = 0L
+            var loadedAbsPtsUs = startUs
             var nextOutIdx = 0
             var lastMuxVideoPts = -1L
+            var gpuSafetyFallbackCount = 0
+            var crossShotSyncMismatchCount = 0
+
+            // Known shot/hard-cut boundaries (clip-relative microseconds) for cut-aligned CFR frame switching
+            val timeline = req.cropTimeline
+            val cutBoundariesUs: LongArray = if (timeline != null && timeline.shots.size > 1) {
+                timeline.shots.drop(1).map { it.startPtsUs }.toLongArray()
+            } else {
+                req.cropTrack.filter { it.isSceneCut && it.effectivePtsUs > 0L }
+                    .map { it.effectivePtsUs }.toLongArray()
+            }
+
+            fun findCutBetween(prevRelUs: Long, nextRelUs: Long): Long? {
+                for (c in cutBoundariesUs) {
+                    if (c > prevRelUs && c <= nextRelUs) return c
+                }
+                return null
+            }
 
             fun drainEncoder(endOfStream: Boolean) {
                 if (endOfStream) {
@@ -425,11 +452,21 @@ class ClipRenderEngine {
                 }
             }
 
+            // V4.2 GOLDEN INVARIANT: Crop pose is ALWAYS evaluated at `loadedRelPtsUs` — the EXACT decoded
+            // source PTS of the texture currently bound on `oesTextureId`! Subtitles & mux PTS use `outTUs`.
+            // Result: 0 cross-shot texture/crop mismatch across 24/30/45/60fps, VFR, or duplicated frames!
             fun emitFrameAt(frameIndex: Int) {
-                val tUs = outTimeUs(frameIndex)
-                val tMs = tUs / 1000L
-                val kf = CropTrackMath.evaluateAt(req.cropTrack, tMs)
-                eglHelper.drawFrame(
+                val outTUs = outTimeUs(frameIndex)
+                val outTMs = outTUs / 1000L
+                val pose = timeline?.poseAtSourcePtsUs(loadedRelPtsUs)
+                val kf = pose?.toCropKeyframe() ?: CropTrackMath.evaluateAtPtsUs(req.cropTrack, loadedRelPtsUs)
+                val expectedShotId = timeline?.shotAtSourcePtsUs(loadedRelPtsUs)?.shotId ?: kf.sceneId
+                val resolvedShotId = pose?.shotId ?: kf.sceneId
+                if (resolvedShotId != expectedShotId) {
+                    crossShotSyncMismatchCount++
+                }
+
+                val gpuFallbackHit = eglHelper.drawFrame(
                     stMatrix = stMatrix,
                     sourceRotationDegrees = normRot,
                     srcDisplayW = srcDisplayW,
@@ -437,10 +474,30 @@ class ClipRenderEngine {
                     cropMode = req.cropMode,
                     kf = kf,
                     cues = preparedCues,
-                    clipTimeMs = tMs,
+                    clipTimeMs = outTMs,
                     enhancement = req.enhancement
                 )
-                eglHelper.setPresentationTime(tUs * 1000L)
+                if (gpuFallbackHit) {
+                    gpuSafetyFallbackCount++
+                }
+
+                req.telemetryCollector?.add(
+                    FrameRenderTelemetry(
+                        outputFrameIndex = frameIndex,
+                        outputPtsUs = outTUs,
+                        sourceRelPtsUs = loadedRelPtsUs,
+                        sourceAbsPtsUs = loadedAbsPtsUs,
+                        shotId = resolvedShotId,
+                        layoutId = kf.layoutId,
+                        effectiveMode = kf.activeMode ?: req.cropMode,
+                        centerX = kf.centerX,
+                        centerY = kf.centerY,
+                        zoom = kf.zoom,
+                        gpuSafetyFallbackTriggered = gpuFallbackHit
+                    )
+                )
+
+                eglHelper.setPresentationTime(outTUs * 1000L)
                 eglHelper.swapBuffers()
                 drainEncoder(false)
                 if (frameIndex % 5 == 0 || frameIndex == totalOutFrames - 1) {
@@ -478,8 +535,15 @@ class ClipRenderEngine {
                     if (inRange) {
                         val relUs = (samplePtsUs - startUs).coerceAtLeast(0L)
                         if (hasLoadedFrame) {
-                            val midUs = (loadedRelPtsUs + relUs) / 2L
-                            while (nextOutIdx < totalOutFrames && outTimeUs(nextOutIdx) <= midUs) {
+                            // Align CFR switch cleanly to known cut boundary so old-shot holds right up to cutUs
+                            // and the first frame at/after cutUs immediately flips BOTH texture AND crop together!
+                            val cutBetween = findCutBetween(loadedRelPtsUs, relUs)
+                            val switchLimitUs = if (cutBetween != null) {
+                                (cutBetween - 2_000L).coerceAtLeast(loadedRelPtsUs)
+                            } else {
+                                (loadedRelPtsUs + relUs) / 2L
+                            }
+                            while (nextOutIdx < totalOutFrames && outTimeUs(nextOutIdx) <= switchLimitUs) {
                                 emitFrameAt(nextOutIdx)
                                 nextOutIdx++
                             }
@@ -491,6 +555,7 @@ class ClipRenderEngine {
                             surfaceTexture.updateTexImage()
                             surfaceTexture.getTransformMatrix(stMatrix)
                             loadedRelPtsUs = relUs
+                            loadedAbsPtsUs = samplePtsUs
                             hasLoadedFrame = true
                         }
                     } else {
@@ -540,8 +605,17 @@ class ClipRenderEngine {
                 audioModeUsed = resolvedAudioMode
             ) ?: return ClipRenderResult(false, null, errorMessage = "MP4 dosyası oluşturuldu ancak doğrulanamadı.")
 
+            if (gpuSafetyFallbackCount > 0) {
+                Log.w(TAG, "GPU anti-duplicate split safety fallback triggered $gpuSafetyFallbackCount times on ${req.outputFile.name}")
+            }
             onProgress(1f)
-            return ClipRenderResult(true, req.outputFile, verified)
+            return ClipRenderResult(
+                success = true,
+                outputFile = req.outputFile,
+                info = verified,
+                gpuSafetyFallbackCount = gpuSafetyFallbackCount,
+                crossShotSyncMismatchCount = crossShotSyncMismatchCount
+            )
         } catch (e: Throwable) {
             Log.e(TAG, "renderWithAttempt failed", e)
             req.outputFile.delete()
@@ -749,7 +823,8 @@ class ClipRenderEngine {
             cues: List<SubtitleCue>,
             clipTimeMs: Long,
             enhancement: EnhancementConfig
-        ) {
+        ): Boolean {
+            var gpuFallbackHit = false
             GLES20.glViewport(0, 0, outW, outH)
             GLES20.glClearColor(0.04f, 0.04f, 0.06f, 1f)
             GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
@@ -835,6 +910,7 @@ class ClipRenderEngine {
                     )
                     // Final GPU runtime guard: NEVER render two nearly identical duplicate panels!
                     if (CropTrackMath.rectIoU(panelA, panelB) > 0.45f) {
+                        gpuFallbackHit = true
                         val singleRect = CropTrackMath.toNormalizedCropRect(
                             srcDisplayW = srcDisplayW,
                             srcDisplayH = srcDisplayH,
@@ -1003,6 +1079,7 @@ class ClipRenderEngine {
                     hasSubtitleTexture = false
                 }
             }
+            return gpuFallbackHit
         }
 
         private fun drawVideoQuad(

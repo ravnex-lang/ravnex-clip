@@ -1,0 +1,500 @@
+package com.ravnex.clip.director
+
+import com.ravnex.clip.crop.DetectedFaceSample
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.hypot
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.sqrt
+
+/**
+ * Exact implementation of the Casiez et al. (CHI 2012) One-Euro Adaptive Low-Pass Filter.
+ *  - Stationary subject: low cutoff (`minCutoff`) removes detector jitter (< 0.5% RMS!).
+ *  - Moving subject: cutoff rises proportionally to speed (`beta * |dx/dt|`) to eliminate pan lag!
+ *  - STRICTLY reset via [reset] at every hard cut, layout change, or virtual speaker cut!
+ */
+class OneEuroFilter1D(
+    private val minCutoff: Float = 0.72f,
+    private val beta: Float = 1.65f,
+    private val dCutoff: Float = 1.0f
+) {
+    private var initialized = false
+    private var prevX = 0f
+    private var prevDx = 0f
+    private var prevTimeSec = 0.0
+
+    fun reset() {
+        initialized = false
+        prevX = 0f
+        prevDx = 0f
+        prevTimeSec = 0.0
+    }
+
+    fun filter(value: Float, timeSec: Double): Float {
+        if (!initialized) {
+            initialized = true
+            prevX = value
+            prevDx = 0f
+            prevTimeSec = timeSec
+            return value
+        }
+        val dt = (timeSec - prevTimeSec).coerceAtLeast(1.0 / 240.0).toFloat()
+        prevTimeSec = timeSec
+
+        val rawDx = (value - prevX) / dt
+        val alphaD = smoothingAlpha(dt, dCutoff)
+        val filteredDx = alphaD * rawDx + (1f - alphaD) * prevDx
+        prevDx = filteredDx
+
+        val cutoff = (minCutoff + beta * abs(filteredDx)).coerceIn(0.15f, 30f)
+        val alpha = smoothingAlpha(dt, cutoff)
+        val out = alpha * value + (1f - alpha) * prevX
+        prevX = out
+        return out
+    }
+
+    private fun smoothingAlpha(dt: Float, cutoffHz: Float): Float {
+        val tau = 1.0f / (2.0f * PI.toFloat() * cutoffHz.coerceAtLeast(0.05f))
+        return 1.0f / (1.0f + tau / dt)
+    }
+}
+
+/**
+ * V4.2 Shot-Local Multi-Subject Tracker & Motion Association Engine (Sections 7 & 12C):
+ *  - ByteTrack / SORT-inspired two-stage association strictly scoped within a single shot
+ *    (ZERO cross-shot leakage, ZERO persistent biometric identity database!).
+ *  - Fuses IoU + constant-velocity predicted center + scale ratio + shot-local RGB torso/face histogram
+ *    so two crossing people or brief profile turns preserve their exact `localTrackId`.
+ *  - Enforces Head + Shoulders + Gaze Lead-Room composition framing instead of raw nose-center locking.
+ *  - Brief occlusion coasting (`<= 450 ms`) with gentle velocity damping & slight safety widening; never crosses cuts.
+ *  - Native Kotlin sparse block-match optical flow on `128x72` RGB frames tracks non-face subjects cleanly!
+ */
+object SubjectTrackingEngine {
+
+    private data class ActiveTrackState(
+        val localTrackId: Int,
+        var cx: Float,
+        var cy: Float,
+        var vx: Float,
+        var vy: Float,
+        var w: Float,
+        var h: Float,
+        var lastPtsUs: Long,
+        var lastSeenPtsUs: Long,
+        var appearanceHist: FloatArray?,
+        var mlKitId: Int?,
+        var hitCount: Int,
+        var missCount: Int,
+        val observations: MutableList<SubjectObservation>
+    )
+
+    data class ShotTrackingOutput(
+        val shotId: Int,
+        val tracks: List<SubjectTrack>,
+        val observationsByPtsUs: Map<Long, List<SubjectObservation>>,
+        val identitySwitchEstimate: Int
+    )
+
+    /**
+     * Associates per-frame face detections strictly within ONE shot `[shot.startPtsUs, shot.endPtsUs)`.
+     * All state starts fresh at the start of every shot!
+     */
+    fun trackShotSubjects(
+        shotId: Int,
+        frameDetections: List<Pair<Long, List<DetectedFaceSample>>>,
+        rgbByPtsUs: Map<Long, DecodedRgbFrame> = emptyMap(),
+        maxOcclusionCoastUs: Long = 450_000L
+    ): ShotTrackingOutput {
+        if (frameDetections.isEmpty()) {
+            return ShotTrackingOutput(shotId, emptyList(), emptyMap(), 0)
+        }
+
+        val activeTracks = mutableListOf<ActiveTrackState>()
+        val finishedTracks = mutableListOf<ActiveTrackState>()
+        val obsByTime = LinkedHashMap<Long, MutableList<SubjectObservation>>()
+        var nextLocalId = 1
+        var prevTrackCount = 0
+        var idSwitchEvents = 0
+
+        for ((ptsUs, rawFaces) in frameDetections.sortedBy { it.first }) {
+            val rgbFrame = rgbByPtsUs[ptsUs]
+            val faces = rawFaces.filter { it.normW >= 0.030f && it.normH >= 0.036f }
+
+            // Predict all active tracks forward using constant-velocity model (damped during occlusion)
+            for (tr in activeTracks) {
+                val dtSec = ((ptsUs - tr.lastPtsUs).coerceIn(0L, 1_000_000L)) / 1_000_000f
+                val damp = if (tr.missCount > 0) 0.55f else 0.85f
+                tr.cx = (tr.cx + tr.vx * dtSec * damp).coerceIn(0.02f, 0.98f)
+                tr.cy = (tr.cy + tr.vy * dtSec * damp).coerceIn(0.02f, 0.98f)
+                tr.lastPtsUs = ptsUs
+            }
+
+            val detHists = faces.map { f ->
+                rgbFrame?.let { extractLocalAppearanceHist(it, f.normX, f.normY, f.normW, f.normH) }
+            }
+
+            // Two-stage ByteTrack-inspired association:
+            // Stage 1: strong prominent detections; Stage 2: smaller/profile detections against remaining tracks
+            val matchedTrackIds = HashSet<Int>()
+            val matchedDetIndices = HashSet<Int>()
+            val assignments = mutableListOf<Pair<ActiveTrackState, Int>>()
+
+            fun runAssociationPass(detIndices: List<Int>, maxCost: Float) {
+                val pairs = mutableListOf<Triple<ActiveTrackState, Int, Float>>()
+                for (tr in activeTracks) {
+                    if (tr.localTrackId in matchedTrackIds) continue
+                    for (di in detIndices) {
+                        if (di in matchedDetIndices) continue
+                        val f = faces[di]
+                        val cost = associationCost(tr, f, detHists[di])
+                        if (cost <= maxCost) {
+                            pairs += Triple(tr, di, cost)
+                        }
+                    }
+                }
+                for ((tr, di, _) in pairs.sortedBy { it.third }) {
+                    if (tr.localTrackId in matchedTrackIds || di in matchedDetIndices) continue
+                    matchedTrackIds += tr.localTrackId
+                    matchedDetIndices += di
+                    assignments += tr to di
+                }
+            }
+
+            val highConfIdx = faces.indices.filter { faces[it].normW >= 0.048f && abs(faces[it].headYawDeg) <= 42f }
+            val lowConfIdx = faces.indices.filter { it !in highConfIdx }
+            runAssociationPass(highConfIdx, maxCost = 0.72f)
+            runAssociationPass(lowConfIdx, maxCost = 0.85f)
+
+            val frameObs = obsByTime.getOrPut(ptsUs) { mutableListOf() }
+
+            // Update matched tracks
+            for ((tr, di) in assignments) {
+                val f = faces[di]
+                val dtSec = ((ptsUs - tr.lastSeenPtsUs).coerceAtLeast(16_000L)) / 1_000_000f
+                val prevObs = tr.observations.lastOrNull()
+                val rawVx = if (prevObs != null) (f.normX - prevObs.faceCenterX) / dtSec else 0f
+                val rawVy = if (prevObs != null) (f.normY - prevObs.faceCenterY) / dtSec else 0f
+                tr.vx = (tr.vx * 0.45f + rawVx * 0.55f).coerceIn(-1.2f, 1.2f)
+                tr.vy = (tr.vy * 0.45f + rawVy * 0.55f).coerceIn(-0.9f, 0.9f)
+                tr.cx = f.normX
+                tr.cy = f.normY
+                tr.w = tr.w * 0.35f + f.normW * 0.65f
+                tr.h = tr.h * 0.35f + f.normH * 0.65f
+                tr.lastSeenPtsUs = ptsUs
+                tr.missCount = 0
+                tr.hitCount++
+                if (f.trackingId != null) tr.mlKitId = f.trackingId
+
+                val newHist = detHists[di]
+                if (newHist != null) {
+                    tr.appearanceHist = blendHist(tr.appearanceHist, newHist, 0.25f)
+                }
+
+                val lipDelta = if (prevObs != null) abs(f.lipApertureNorm - prevObs.lipApertureNorm) else 0f
+                val (fcx, fcy) = computeHeadShouldersFramingAnchor(f)
+                val obs = SubjectObservation(
+                    ptsUs = ptsUs,
+                    shotId = shotId,
+                    localTrackId = tr.localTrackId,
+                    faceCenterX = f.normX,
+                    faceCenterY = f.normY,
+                    faceW = f.normW,
+                    faceH = f.normH,
+                    frameCenterX = fcx,
+                    frameCenterY = fcy,
+                    headYawDeg = f.headYawDeg,
+                    headRollDeg = f.headRollDeg,
+                    lipApertureNorm = f.lipApertureNorm,
+                    lipMotionEnergy = lipDelta,
+                    confidence = estimateDetectionConfidence(f),
+                    isCoastedOcclusion = false,
+                    isCornerWebcam = isCornerWebcamBox(f)
+                )
+                tr.observations += obs
+                frameObs += obs
+            }
+
+            // Spawn new tracks for unmatched detections
+            for (di in faces.indices) {
+                if (di in matchedDetIndices) continue
+                val f = faces[di]
+                // Estimate spurious ID switch if a brand-new track spawns right next to a recently vanished track
+                val nearLost = activeTracks.any {
+                    it.localTrackId !in matchedTrackIds &&
+                        it.missCount in 1..2 &&
+                        hypot((it.cx - f.normX).toDouble(), (it.cy - f.normY).toDouble()) < 0.14
+                }
+                if (nearLost) idSwitchEvents++
+
+                val id = nextLocalId++
+                val (fcx, fcy) = computeHeadShouldersFramingAnchor(f)
+                val obs = SubjectObservation(
+                    ptsUs = ptsUs,
+                    shotId = shotId,
+                    localTrackId = id,
+                    faceCenterX = f.normX,
+                    faceCenterY = f.normY,
+                    faceW = f.normW,
+                    faceH = f.normH,
+                    frameCenterX = fcx,
+                    frameCenterY = fcy,
+                    headYawDeg = f.headYawDeg,
+                    headRollDeg = f.headRollDeg,
+                    lipApertureNorm = f.lipApertureNorm,
+                    lipMotionEnergy = 0f,
+                    confidence = estimateDetectionConfidence(f),
+                    isCoastedOcclusion = false,
+                    isCornerWebcam = isCornerWebcamBox(f)
+                )
+                activeTracks += ActiveTrackState(
+                    localTrackId = id,
+                    cx = f.normX,
+                    cy = f.normY,
+                    vx = 0f,
+                    vy = 0f,
+                    w = f.normW,
+                    h = f.normH,
+                    lastPtsUs = ptsUs,
+                    lastSeenPtsUs = ptsUs,
+                    appearanceHist = detHists[di],
+                    mlKitId = f.trackingId,
+                    hitCount = 1,
+                    missCount = 0,
+                    observations = mutableListOf(obs)
+                )
+                frameObs += obs
+            }
+
+            // Coast briefly occluded tracks (<= maxOcclusionCoastUs) with lowered confidence & gently widened box; expire stale tracks
+            val iter = activeTracks.iterator()
+            while (iter.hasNext()) {
+                val tr = iter.next()
+                if (tr.localTrackId in matchedTrackIds) continue
+                tr.missCount++
+                val occludedUs = ptsUs - tr.lastSeenPtsUs
+                if (occludedUs <= maxOcclusionCoastUs && tr.hitCount >= 2) {
+                    val decay = (1f - occludedUs.toFloat() / maxOcclusionCoastUs.toFloat()).coerceIn(0.25f, 0.72f)
+                    val last = tr.observations.lastOrNull()
+                    val coastObs = SubjectObservation(
+                        ptsUs = ptsUs,
+                        shotId = shotId,
+                        localTrackId = tr.localTrackId,
+                        faceCenterX = tr.cx,
+                        faceCenterY = tr.cy,
+                        // Widen face extent slightly during occlusion so crop safely widens instead of zooming in!
+                        faceW = (tr.w * 1.12f).coerceAtMost(0.55f),
+                        faceH = (tr.h * 1.12f).coerceAtMost(0.65f),
+                        frameCenterX = tr.cx,
+                        frameCenterY = (tr.cy + tr.h * 0.14f).coerceIn(0.15f, 0.78f),
+                        headYawDeg = last?.headYawDeg ?: 0f,
+                        headRollDeg = last?.headRollDeg ?: 0f,
+                        lipApertureNorm = 0f,
+                        lipMotionEnergy = 0f,
+                        confidence = 0.42f * decay,
+                        isCoastedOcclusion = true,
+                        isCornerWebcam = last?.isCornerWebcam ?: false
+                    )
+                    tr.observations += coastObs
+                    frameObs += coastObs
+                } else if (occludedUs > maxOcclusionCoastUs) {
+                    finishedTracks += tr
+                    iter.remove()
+                }
+            }
+            prevTrackCount = activeTracks.size
+        }
+
+        val allTracks = (finishedTracks + activeTracks).map { tr ->
+            val realObs = tr.observations.filterNot { it.isCoastedOcclusion }
+            val avgConf = if (realObs.isNotEmpty()) realObs.map { it.confidence }.average().toFloat() else 0.4f
+            val cornerRatio = if (realObs.isNotEmpty()) realObs.count { it.isCornerWebcam }.toFloat() / realObs.size else 0f
+            SubjectTrack(
+                shotId = shotId,
+                localTrackId = tr.localTrackId,
+                observations = tr.observations.toList(),
+                avgConfidence = avgConf,
+                isCornerWebcam = cornerRatio >= 0.60f
+            )
+        }.sortedBy { it.localTrackId }
+
+        return ShotTrackingOutput(
+            shotId = shotId,
+            tracks = allTracks,
+            observationsByPtsUs = obsByTime,
+            identitySwitchEstimate = idSwitchEvents
+        )
+    }
+
+    /**
+     * Head + Shoulders + Gaze Lead-Room Framing Anchor (Section 7):
+     * Avoids rigidly locking nose to frame center; adds subtle lead room in gaze direction (`headYawDeg`)
+     * and anchors slightly below face center to preserve upper torso + headroom + bottom subtitle safe zone.
+     */
+    fun computeHeadShouldersFramingAnchor(f: DetectedFaceSample): Pair<Float, Float> {
+        // Gentle gaze lead-room (±3.5% normalized width when speaker looks left/right)
+        val gazeShiftX = (-f.headYawDeg / 65f).coerceIn(-1f, 1f) * (f.normW * 0.24f).coerceAtMost(0.042f)
+        val fx = (f.normX + gazeShiftX).coerceIn(0.06f, 0.94f)
+        // Slight chestward anchor preserves headroom above skull and shoulders below chin
+        val fy = (f.normY + f.normH * 0.12f).coerceIn(0.16f, 0.72f)
+        return fx to fy
+    }
+
+    /**
+     * Native Kotlin Sparse Patch Block-Match Motion Tracker (Section 12C):
+     * Tracks a non-face moving subject or object patch `[cx, cy]` across two `DecodedRgbFrame`s via SAD search,
+     * providing lightweight optical-flow displacement without bundling OpenCV (~65 MB)!
+     */
+    fun estimatePatchDisplacement(
+        prev: DecodedRgbFrame,
+        cur: DecodedRgbFrame,
+        normCenterX: Float,
+        normCenterY: Float,
+        patchRadiusNorm: Float = 0.08f,
+        searchRadiusPx: Int = 8
+    ): Triple<Float, Float, Float> {
+        if (prev.width != cur.width || prev.height != cur.height || prev.width < 24 || prev.height < 16) {
+            return Triple(normCenterX, normCenterY, 0f)
+        }
+        val w = prev.width
+        val h = prev.height
+        val px = (normCenterX * w).toInt().coerceIn(4, w - 5)
+        val py = (normCenterY * h).toInt().coerceIn(4, h - 5)
+        val radX = (patchRadiusNorm * w).toInt().coerceIn(3, w / 5)
+        val radY = (patchRadiusNorm * h).toInt().coerceIn(3, h / 5)
+
+        var bestDx = 0
+        var bestDy = 0
+        var bestSad = Long.MAX_VALUE
+        var zeroSad = Long.MAX_VALUE
+
+        for (dy in -searchRadiusPx..searchRadiusPx step 2) {
+            for (dx in -searchRadiusPx..searchRadiusPx step 2) {
+                var sad = 0L
+                var cnt = 0
+                for (oy in -radY..radY step 2) {
+                    val y0 = py + oy
+                    val y1 = y0 + dy
+                    if (y0 !in 0 until h || y1 !in 0 until h) continue
+                    for (ox in -radX..radX step 2) {
+                        val x0 = px + ox
+                        val x1 = x0 + dx
+                        if (x0 !in 0 until w || x1 !in 0 until w) continue
+                        val i0 = (y0 * w + x0) * 3
+                        val i1 = (y1 * w + x1) * 3
+                        sad += abs((prev.rgb[i0].toInt() and 0xFF) - (cur.rgb[i1].toInt() and 0xFF)) +
+                            abs((prev.rgb[i0 + 1].toInt() and 0xFF) - (cur.rgb[i1 + 1].toInt() and 0xFF)) +
+                            abs((prev.rgb[i0 + 2].toInt() and 0xFF) - (cur.rgb[i1 + 2].toInt() and 0xFF))
+                        cnt++
+                    }
+                }
+                if (cnt >= 6) {
+                    val normSad = sad / cnt
+                    if (dx == 0 && dy == 0) zeroSad = normSad
+                    if (normSad < bestSad) {
+                        bestSad = normSad
+                        bestDx = dx
+                        bestDy = dy
+                    }
+                }
+            }
+        }
+
+        if (bestSad == Long.MAX_VALUE || bestSad > 110L) {
+            return Triple(normCenterX, normCenterY, 0.1f)
+        }
+        val nextX = ((px + bestDx).toFloat() / w).coerceIn(0.08f, 0.92f)
+        val nextY = ((py + bestDy).toFloat() / h).coerceIn(0.14f, 0.80f)
+        val conf = (1f - (bestSad / 120f)).coerceIn(0.15f, 0.92f)
+        return Triple(nextX, nextY, conf)
+    }
+
+    private fun associationCost(tr: ActiveTrackState, f: DetectedFaceSample, detHist: FloatArray?): Float {
+        // 1. Box IoU cost
+        val iou = boxIoU(tr.cx, tr.cy, tr.w, tr.h, f.normX, f.normY, f.normW, f.normH)
+        // 2. Normalized center distance
+        val dist = hypot((tr.cx - f.normX).toDouble(), (tr.cy - f.normY).toDouble()).toFloat()
+        val distCost = (dist / max(0.18f, (tr.w + f.normW) * 1.15f)).coerceIn(0f, 1.5f)
+        // 3. Scale consistency
+        val areaA = (tr.w * tr.h).coerceAtLeast(0.0005f)
+        val areaB = (f.normW * f.normH).coerceAtLeast(0.0005f)
+        val scaleRatio = min(areaA, areaB) / max(areaA, areaB)
+        val scaleCost = (1f - scaleRatio).coerceIn(0f, 1f)
+        // 4. Shot-local appearance cosine distance (clothing + skin/hair patch — strictly shot-local!)
+        val appCost = if (tr.appearanceHist != null && detHist != null) {
+            1f - cosineSim(tr.appearanceHist!!, detHist)
+        } else 0.30f
+        // 5. Same ML Kit trackingId bonus (soft cue, NEVER overrides crossing collision!)
+        val mlKitBonus = if (tr.mlKitId != null && f.trackingId != null && tr.mlKitId == f.trackingId && dist < 0.24f) -0.14f else 0f
+
+        return ((1f - iou) * 0.34f + distCost * 0.34f + scaleCost * 0.12f + appCost * 0.20f + mlKitBonus).coerceAtLeast(0f)
+    }
+
+    private fun extractLocalAppearanceHist(frame: DecodedRgbFrame, cx: Float, cy: Float, fw: Float, fh: Float): FloatArray {
+        // Sample face + upper shoulders region into a tiny 12-bin RGB histogram (4 bins per channel)
+        val hist = FloatArray(12)
+        val x0 = ((cx - fw * 0.75f) * frame.width).toInt().coerceIn(0, frame.width - 1)
+        val x1 = ((cx + fw * 0.75f) * frame.width).toInt().coerceIn(x0, frame.width - 1)
+        val y0 = ((cy - fh * 0.45f) * frame.height).toInt().coerceIn(0, frame.height - 1)
+        val y1 = ((cy + fh * 1.15f) * frame.height).toInt().coerceIn(y0, frame.height - 1)
+        var cnt = 0f
+        for (y in y0..y1) {
+            val row = y * frame.width
+            for (x in x0..x1) {
+                val b = (row + x) * 3
+                val r = (frame.rgb[b].toInt() and 0xFF) ushr 6
+                val g = (frame.rgb[b + 1].toInt() and 0xFF) ushr 6
+                val bl = (frame.rgb[b + 2].toInt() and 0xFF) ushr 6
+                hist[r] += 1f
+                hist[4 + g] += 1f
+                hist[8 + bl] += 1f
+                cnt += 1f
+            }
+        }
+        if (cnt > 0f) {
+            for (i in hist.indices) hist[i] /= cnt
+        }
+        return hist
+    }
+
+    private fun blendHist(old: FloatArray?, cur: FloatArray, alpha: Float): FloatArray {
+        if (old == null || old.size != cur.size) return cur
+        return FloatArray(cur.size) { i -> old[i] * (1f - alpha) + cur[i] * alpha }
+    }
+
+    private fun cosineSim(a: FloatArray, b: FloatArray): Float {
+        var dot = 0f
+        var na = 0f
+        var nb = 0f
+        for (i in a.indices) {
+            dot += a[i] * b[i]
+            na += a[i] * a[i]
+            nb += b[i] * b[i]
+        }
+        val denom = sqrt((na * nb).toDouble()).toFloat()
+        return if (denom > 1e-5f) (dot / denom).coerceIn(0f, 1f) else 0f
+    }
+
+    private fun boxIoU(cx1: Float, cy1: Float, w1: Float, h1: Float, cx2: Float, cy2: Float, w2: Float, h2: Float): Float {
+        val l1 = cx1 - w1 * 0.5f; val r1 = cx1 + w1 * 0.5f; val t1 = cy1 - h1 * 0.5f; val b1 = cy1 + h1 * 0.5f
+        val l2 = cx2 - w2 * 0.5f; val r2 = cx2 + w2 * 0.5f; val t2 = cy2 - h2 * 0.5f; val b2 = cy2 + h2 * 0.5f
+        val iw = (min(r1, r2) - max(l1, l2)).coerceAtLeast(0f)
+        val ih = (min(b1, b2) - max(t1, t2)).coerceAtLeast(0f)
+        val inter = iw * ih
+        if (inter <= 0f) return 0f
+        val union = (w1 * h1) + (w2 * h2) - inter
+        return if (union > 0f) (inter / union).coerceIn(0f, 1f) else 0f
+    }
+
+    private fun estimateDetectionConfidence(f: DetectedFaceSample): Float {
+        val yawPenalty = (abs(f.headYawDeg) / 90f).coerceIn(0f, 1f) * 0.25f
+        val sizeFactor = ((f.normW * f.normH) / 0.008f).coerceIn(0.45f, 1.0f)
+        return (0.95f * sizeFactor - yawPenalty).coerceIn(0.30f, 0.98f)
+    }
+
+    private fun isCornerWebcamBox(f: DetectedFaceSample): Boolean {
+        val inH = f.normX <= 0.26f || f.normX >= 0.74f
+        val inV = f.normY <= 0.34f || f.normY >= 0.66f
+        return inH && inV && f.normW in 0.04f..0.22f && f.normH <= 0.34f
+    }
+}

@@ -659,10 +659,15 @@ fun ClipEditorDialog(
 
             Button(
                 onClick = {
-                    val updated = clip.copy(
-                        title = title.ifBlank { clip.title },
+                    val (safeStart, safeEnd) = com.ravnex.clip.director.ClipBoundaryValidator.clampManualTrim(
                         startMs = startMs,
                         endMs = endMs,
+                        sourceDurationMs = source.durationMs
+                    )
+                    val updated = clip.copy(
+                        title = title.ifBlank { clip.title },
+                        startMs = safeStart,
+                        endMs = safeEnd,
                         cropMode = cropMode,
                         manualFocusX = focusX,
                         manualFocusY = focusY,

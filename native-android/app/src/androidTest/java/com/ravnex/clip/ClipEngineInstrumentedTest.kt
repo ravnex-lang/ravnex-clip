@@ -730,4 +730,347 @@ class ClipEngineInstrumentedTest {
             cropEngine.close()
         }
     }
+
+    /**
+     * V4.2 Professional AI Director Instrumented Acceptance Suite (Sections 5–13):
+     *  1. Real decoded ShotDetectionEngine.scanClipExact accuracy on 18s annotated director fixture:
+     *     7 exact hard cuts (including two rapid 0.40s cuts!), 1-frame flash strobe (0 false cuts),
+     *     smooth walking speaker (0 false cuts), and 0.50s dissolve (0 false hard cuts) -> >=95% P/R & <=1-frame error!
+     *  2. Real source-PTS coupled rendering across 24, 30, 45, 60 FPS CFR & real VFR (15<->30fps) with
+     *     per-frame FrameRenderTelemetry proving 0 cross-shot texture/crop mismatches & strict duration tolerance!
+     *  3. True V4.1 (planPerSceneCrop) vs V4.2 (LayoutDirector + CropTimeline) A/B MP4 renders on identical clips!
+     *  4. Non-square SAR!=1 (960x720 SAR 4:3 -> 1280x720 display) upright geometry + user overrides (Split/Blur OFF).
+     */
+    @Test
+    fun v42DirectorShotAccuracyPtsSyncCfrVfrSarAndV41VsV42AbComparison() = runBlocking {
+        val ctx = InstrumentationRegistry.getInstrumentation().targetContext
+        fun findFixture(name: String): File? = listOf(
+            File(ctx.filesDir, "e2e/$name"),
+            File(ctx.getExternalFilesDir(Environment.DIRECTORY_MOVIES), name)
+        ).firstOrNull { it.exists() }
+
+        val directorSrc = findFixture("ravnex-director-v42.mp4") ?: return@runBlocking
+        val vfrSrc = findFixture("ravnex-vfr-cut-v42.mp4")
+        val sarSrc = findFixture("ravnex-sar-anamorphic-v42.mp4")
+
+        val outDir = File(ctx.filesDir, "e2e_v42").apply { mkdirs() }
+        val engine = ClipRenderEngine()
+        val cropEngine = SmartCropEngine()
+        val shotEngine = com.ravnex.clip.director.ShotDetectionEngine()
+        val report = org.json.JSONObject()
+
+        try {
+            // 1. Frame-exact ShotDetectionEngine scan on full 18s ground-truth fixture
+            val scan = shotEngine.scanClipExact(directorSrc.absolutePath, 0L, 18_000_000L)
+            val gtHardCutsUs = listOf(2_500_000L, 5_000_000L, 5_400_000L, 5_800_000L, 11_500_000L, 14_500_000L, 16_200_000L)
+            val detectedHardUs = scan.shots.drop(1)
+                .filter { it.transitionType == com.ravnex.clip.model.TransitionType.HARD_CUT }
+                .map { it.startPtsUs }
+
+            val tolUs = 45_000L // ~1.35 source frames at 30fps
+            var tp = 0
+            val matchedErrorsUs = mutableListOf<Long>()
+            val matchedDetIdx = HashSet<Int>()
+            for (gt in gtHardCutsUs) {
+                var bestIdx = -1
+                var bestErr = Long.MAX_VALUE
+                for (i in detectedHardUs.indices) {
+                    if (i in matchedDetIdx) continue
+                    val err = abs(detectedHardUs[i] - gt)
+                    if (err <= tolUs && err < bestErr) {
+                        bestErr = err
+                        bestIdx = i
+                    }
+                }
+                if (bestIdx >= 0) {
+                    tp++
+                    matchedDetIdx += bestIdx
+                    matchedErrorsUs += bestErr
+                }
+            }
+            val precision = if (detectedHardUs.isEmpty()) 0.0 else tp.toDouble() / detectedHardUs.size.toDouble()
+            val recall = tp.toDouble() / gtHardCutsUs.size.toDouble()
+            val maxErrMs = (matchedErrorsUs.maxOrNull() ?: 0L) / 1000.0
+            val avgErrMs = if (matchedErrorsUs.isEmpty()) 0.0 else matchedErrorsUs.average() / 1000.0
+
+            // Verify 0 false hard cuts at flash strobe (1.233s), walker (6.1..8.4s), and dissolve (8.5..9.05s)
+            val falseOnFlash = detectedHardUs.any { abs(it - 1_233_333L) <= 150_000L }
+            val falseOnWalker = detectedHardUs.any { it in 6_100_000L..8_400_000L }
+            val falseOnDissolve = detectedHardUs.any { it in 8_450_000L..9_150_000L }
+
+            report.put("shotDetection", org.json.JSONObject()
+                .put("decodedFrameCount", scan.decodedFramePtsUs.size)
+                .put("scanDurationMs", scan.scanDurationMs)
+                .put("groundTruthHardCutsMs", org.json.JSONArray(gtHardCutsUs.map { it / 1000L }))
+                .put("detectedHardCutsMs", org.json.JSONArray(detectedHardUs.map { it / 1000L }))
+                .put("allDetectedShots", org.json.JSONArray().apply {
+                    scan.shots.forEach { s ->
+                        put(org.json.JSONObject()
+                            .put("shotId", s.shotId)
+                            .put("startPtsUs", s.startPtsUs)
+                            .put("endPtsUs", s.endPtsUs)
+                            .put("type", s.transitionType.name)
+                            .put("peakScore", s.peakScore.toDouble()))
+                    }
+                })
+                .put("truePositives", tp)
+                .put("precision", precision)
+                .put("recall", recall)
+                .put("avgBoundaryErrorMs", avgErrMs)
+                .put("maxBoundaryErrorMs", maxErrMs)
+                .put("falseCutOnFlash", falseOnFlash)
+                .put("falseCutOnWalker", falseOnWalker)
+                .put("falseCutOnDissolve", falseOnDissolve))
+
+            assertTrue("Shot detection precision ($precision) must be >= 0.95 (gt=$gtHardCutsUs, got=$detectedHardUs)", precision >= 0.95)
+            assertTrue("Shot detection recall ($recall) must be >= 0.95 (gt=$gtHardCutsUs, got=$detectedHardUs)", recall >= 0.95)
+            assertTrue("Max boundary error (${maxErrMs}ms) must be <= 36ms (~1 frame @ 30fps)", maxErrMs <= 36.0)
+            assertTrue("1-frame white flash MUST NOT trigger false hard cut", !falseOnFlash)
+            assertTrue("Smooth walking speaker MUST NOT trigger false hard cut", !falseOnWalker)
+            assertTrue("0.50s dissolve MUST NOT trigger false hard cut", !falseOnDissolve)
+
+            // 2. Clip A (0..6500ms: flash + hard cut @2.5s + rapid 0.4s cuts @5.0s, 5.4s, 5.8s + walker)
+            //    Render V4.2 across 24, 30, 45, 60 FPS with full per-frame PTS telemetry + V4.1 A/B baseline @30fps!
+            val obsA = cropEngine.extractClipObservations(directorSrc.absolutePath, 0L, 6500L, enableFaceDetection = true, sampleFps = 3.0f)
+            val v42PlanA = cropEngine.analyzeCropPlan(
+                sourcePath = directorSrc.absolutePath, startMs = 0L, endMs = 6500L,
+                mode = CropMode.SMART_AUTO, targetAspect = 9f / 16f, precomputedObservations = obsA
+            )
+            val v41PlanA = cropEngine.analyzeCropPlan(
+                sourcePath = directorSrc.absolutePath, startMs = 0L, endMs = 6500L,
+                mode = CropMode.SMART_AUTO, targetAspect = 9f / 16f, precomputedObservations = obsA,
+                useV41LegacyPlanner = true
+            )
+            assertEquals("V4.2 crossShotLeakCount on Clip A must be 0", 0, v42PlanA.metrics.crossShotLeakCount)
+
+            val subsA = listOf(
+                SubtitleCue(startMs = 200L, endMs = 2400L, text = "Sağ konuşmacı ve tek kare flaş koruması"),
+                SubtitleCue(startMs = 2500L, endMs = 4900L, text = "Sert kesmede sıfır sürüklenmeli sol konuşmacı"),
+                SubtitleCue(startMs = 5000L, endMs = 6400L, text = "0.4 sn hızlı kesimler ve yumuşak yürüyüş takibi")
+            )
+            val cfrFpsArr = org.json.JSONArray()
+            for (fps in listOf(24, 30, 45, 60)) {
+                val telemetry = mutableListOf<com.ravnex.clip.director.FrameRenderTelemetry>()
+                val outFile = File(outDir, "v42_clipA_9x16_${fps}fps.mp4")
+                val res = engine.renderClip(
+                    ClipRenderRequest(
+                        sourcePath = directorSrc.absolutePath, outputFile = outFile,
+                        startMs = 0L, endMs = 6500L,
+                        resolution = ResolutionPreset.FHD_1080P, aspectRatio = VideoAspectRatio.VERTICAL_9_16,
+                        outputWidth = 1080, outputHeight = 1920, targetFps = fps,
+                        qualityProfile = QualityProfile.HIGH,
+                        cropMode = v42PlanA.resolvedMode, cropTrack = v42PlanA.track,
+                        cropTimeline = v42PlanA.timeline, telemetryCollector = telemetry,
+                        subtitles = subsA, subtitleStyle = SubtitleStyle().withPreset(SubtitlePreset.HORMOZI_YELLOW)
+                    )
+                )
+                assertTrue("V4.2 Clip A @${fps}fps failed: ${res.errorMessage}", res.success)
+                assertEquals("Zero cross-shot PTS sync mismatches required @${fps}fps", 0, res.crossShotSyncMismatchCount)
+                assertEquals("Zero GPU duplicate fallback required @${fps}fps", 0, res.gpuSafetyFallbackCount)
+                val durCheck = com.ravnex.clip.director.ClipBoundaryValidator.verifyExportedDuration(6500L, res.info!!.durationMs, fps)
+                assertTrue("Duration verification failed @${fps}fps: ${durCheck.noteTr}", durCheck.passed)
+
+                // Audit every telemetry frame around the 2.50s, 5.00s, 5.40s, 5.80s cuts!
+                val boundarySamples = org.json.JSONArray()
+                val cutFocusPointsUs = listOf(2_500_000L, 5_000_000L, 5_400_000L, 5_800_000L)
+                for (t in telemetry) {
+                    val expectedShot = v42PlanA.timeline!!.shotAtSourcePtsUs(t.sourceRelPtsUs)!!
+                    assertEquals("Telemetry shotId mismatch at frame ${t.outputFrameIndex} (${fps}fps)", expectedShot.shotId, t.shotId)
+                    if (cutFocusPointsUs.any { abs(t.outputPtsUs - it) <= 140_000L }) {
+                        boundarySamples.put(org.json.JSONObject()
+                            .put("outIdx", t.outputFrameIndex)
+                            .put("outPtsUs", t.outputPtsUs)
+                            .put("srcRelPtsUs", t.sourceRelPtsUs)
+                            .put("shotId", t.shotId)
+                            .put("layoutId", t.layoutId)
+                            .put("mode", t.effectiveMode.name)
+                            .put("cx", t.centerX.toDouble())
+                            .put("zoom", t.zoom.toDouble()))
+                    }
+                }
+                cfrFpsArr.put(org.json.JSONObject()
+                    .put("fps", fps)
+                    .put("file", outFile.name)
+                    .put("emittedFrames", telemetry.size)
+                    .put("measuredFps", res.info!!.fps.toDouble())
+                    .put("durationMs", res.info!!.durationMs)
+                    .put("durationDeltaMs", durCheck.deltaMs)
+                    .put("crossShotMismatches", res.crossShotSyncMismatchCount)
+                    .put("gpuFallbacks", res.gpuSafetyFallbackCount)
+                    .put("renderMs", res.info!!.renderDurationMs)
+                    .put("cutBoundaryTelemetry", boundarySamples))
+            }
+            report.put("cfrMatrixClipA", cfrFpsArr)
+
+            // Matching V4.1 Baseline MP4 on Clip A @30fps (using V4.1 legacy planner + no CropTimeline!)
+            val v41ClipAOut = File(outDir, "v41_clipA_9x16_30fps.mp4")
+            val v41ClipARes = engine.renderClip(
+                ClipRenderRequest(
+                    sourcePath = directorSrc.absolutePath, outputFile = v41ClipAOut,
+                    startMs = 0L, endMs = 6500L,
+                    resolution = ResolutionPreset.FHD_1080P, aspectRatio = VideoAspectRatio.VERTICAL_9_16,
+                    outputWidth = 1080, outputHeight = 1920, targetFps = 30,
+                    qualityProfile = QualityProfile.HIGH,
+                    cropMode = v41PlanA.resolvedMode, cropTrack = v41PlanA.track,
+                    cropTimeline = null,
+                    subtitles = subsA, subtitleStyle = SubtitleStyle().withPreset(SubtitlePreset.HORMOZI_YELLOW)
+                )
+            )
+            assertTrue("V4.1 baseline Clip A render failed", v41ClipARes.success)
+
+            // 3. Clip B (8500..14500ms: 0.5s dissolve -> 2-speaker podcast split -> hard cut @11.5s solo exit)
+            //    Render V4.2 on 9:16, 4:5, 1:1 + V4.1 A/B on 9:16 + verify SplitPreference.DISABLED!
+            val obsB = cropEngine.extractClipObservations(directorSrc.absolutePath, 8500L, 14500L, enableFaceDetection = true, sampleFps = 3.0f)
+            val v42PlanB9x16 = cropEngine.analyzeCropPlan(
+                directorSrc.absolutePath, 8500L, 14500L, CropMode.SMART_AUTO,
+                contentType = VideoContentType.PODCAST_INTERVIEW, targetAspect = 9f / 16f, precomputedObservations = obsB
+            )
+            val v41PlanB9x16 = cropEngine.analyzeCropPlan(
+                directorSrc.absolutePath, 8500L, 14500L, CropMode.SMART_AUTO,
+                contentType = VideoContentType.PODCAST_INTERVIEW, targetAspect = 9f / 16f, precomputedObservations = obsB,
+                useV41LegacyPlanner = true
+            )
+            val noSplitB = cropEngine.analyzeCropPlan(
+                directorSrc.absolutePath, 8500L, 14500L, CropMode.SMART_AUTO,
+                contentType = VideoContentType.PODCAST_INTERVIEW, targetAspect = 9f / 16f,
+                cropSettings = com.ravnex.clip.model.SmartCropSettings(splitPreference = com.ravnex.clip.model.SplitPreference.DISABLED),
+                precomputedObservations = obsB
+            )
+            assertTrue("SplitPreference.DISABLED must emit 0 SPLIT_SCREEN frames on real podcast clip",
+                noSplitB.track.none { it.activeMode == CropMode.SPLIT_SCREEN })
+
+            val v42BRes = engine.renderClip(
+                ClipRenderRequest(
+                    sourcePath = directorSrc.absolutePath, outputFile = File(outDir, "v42_clipB_9x16.mp4"),
+                    startMs = 8500L, endMs = 14500L, aspectRatio = VideoAspectRatio.VERTICAL_9_16,
+                    outputWidth = 1080, outputHeight = 1920, targetFps = 30,
+                    cropMode = v42PlanB9x16.resolvedMode, cropTrack = v42PlanB9x16.track, cropTimeline = v42PlanB9x16.timeline
+                )
+            )
+            assertTrue("V4.2 Clip B 9:16 failed", v42BRes.success)
+            assertEquals(0, v42BRes.crossShotSyncMismatchCount)
+
+            val v41BRes = engine.renderClip(
+                ClipRenderRequest(
+                    sourcePath = directorSrc.absolutePath, outputFile = File(outDir, "v41_clipB_9x16.mp4"),
+                    startMs = 8500L, endMs = 14500L, aspectRatio = VideoAspectRatio.VERTICAL_9_16,
+                    outputWidth = 1080, outputHeight = 1920, targetFps = 30,
+                    cropMode = v41PlanB9x16.resolvedMode, cropTrack = v41PlanB9x16.track
+                )
+            )
+            assertTrue("V4.1 Clip B 9:16 failed", v41BRes.success)
+
+            // 4. Clip C (14500..18000ms: 3-person group -> hard cut @16.2s solo close-up) + BlurPolicy.DISABLED proof!
+            val obsC = cropEngine.extractClipObservations(directorSrc.absolutePath, 14500L, 18000L, enableFaceDetection = true, sampleFps = 3.0f)
+            val v42PlanC9x16 = cropEngine.analyzeCropPlan(
+                directorSrc.absolutePath, 14500L, 18000L, CropMode.SMART_AUTO,
+                contentType = VideoContentType.ENTERTAINMENT_MULTI, targetAspect = 9f / 16f, precomputedObservations = obsC
+            )
+            val v41PlanC9x16 = cropEngine.analyzeCropPlan(
+                directorSrc.absolutePath, 14500L, 18000L, CropMode.SMART_AUTO,
+                contentType = VideoContentType.ENTERTAINMENT_MULTI, targetAspect = 9f / 16f, precomputedObservations = obsC,
+                useV41LegacyPlanner = true
+            )
+            val noBlurC = cropEngine.analyzeCropPlan(
+                directorSrc.absolutePath, 14500L, 18000L, CropMode.SMART_AUTO,
+                contentType = VideoContentType.ENTERTAINMENT_MULTI, targetAspect = 9f / 16f,
+                cropSettings = com.ravnex.clip.model.SmartCropSettings(blurPolicy = com.ravnex.clip.model.BlurPolicy.DISABLED),
+                precomputedObservations = obsC
+            )
+            assertTrue("BlurPolicy.DISABLED must emit 0 BLUR_BG frames on real 3-person group clip",
+                noBlurC.track.none { it.activeMode == CropMode.BLUR_BG })
+
+            val v42CRes = engine.renderClip(
+                ClipRenderRequest(
+                    sourcePath = directorSrc.absolutePath, outputFile = File(outDir, "v42_clipC_9x16.mp4"),
+                    startMs = 14500L, endMs = 18000L, aspectRatio = VideoAspectRatio.VERTICAL_9_16,
+                    outputWidth = 1080, outputHeight = 1920, targetFps = 30,
+                    cropMode = v42PlanC9x16.resolvedMode, cropTrack = v42PlanC9x16.track, cropTimeline = v42PlanC9x16.timeline
+                )
+            )
+            val v41CRes = engine.renderClip(
+                ClipRenderRequest(
+                    sourcePath = directorSrc.absolutePath, outputFile = File(outDir, "v41_clipC_9x16.mp4"),
+                    startMs = 14500L, endMs = 18000L, aspectRatio = VideoAspectRatio.VERTICAL_9_16,
+                    outputWidth = 1080, outputHeight = 1920, targetFps = 30,
+                    cropMode = v41PlanC9x16.resolvedMode, cropTrack = v41PlanC9x16.track
+                )
+            )
+            assertTrue("V4.2 Clip C 9:16 failed", v42CRes.success)
+            assertTrue("V4.1 Clip C 9:16 failed", v41CRes.success)
+            assertEquals(0, v42CRes.crossShotSyncMismatchCount)
+
+            // 5. Real VFR Fixture (15fps -> 30fps cut @3.0s) rendered to 30fps & 60fps with PTS telemetry!
+            if (vfrSrc != null) {
+                val obsVfr = cropEngine.extractClipObservations(vfrSrc.absolutePath, 0L, 6000L, enableFaceDetection = true)
+                val planVfr = cropEngine.analyzeCropPlan(vfrSrc.absolutePath, 0L, 6000L, CropMode.SMART_AUTO, targetAspect = 9f / 16f, precomputedObservations = obsVfr)
+                val vfrArr = org.json.JSONArray()
+                for (fps in listOf(30, 60)) {
+                    val vfrTel = mutableListOf<com.ravnex.clip.director.FrameRenderTelemetry>()
+                    val vfrOut = File(outDir, "v42_vfr_cut_${fps}fps.mp4")
+                    val vfrRes = engine.renderClip(
+                        ClipRenderRequest(
+                            sourcePath = vfrSrc.absolutePath, outputFile = vfrOut,
+                            startMs = 0L, endMs = 6000L, aspectRatio = VideoAspectRatio.VERTICAL_9_16,
+                            outputWidth = 1080, outputHeight = 1920, targetFps = fps,
+                            cropMode = planVfr.resolvedMode, cropTrack = planVfr.track,
+                            cropTimeline = planVfr.timeline, telemetryCollector = vfrTel
+                        )
+                    )
+                    assertTrue("VFR render @${fps}fps failed: ${vfrRes.errorMessage}", vfrRes.success)
+                    assertEquals("VFR render @${fps}fps must have 0 cross-shot mismatches", 0, vfrRes.crossShotSyncMismatchCount)
+                    vfrArr.put(org.json.JSONObject()
+                        .put("fps", fps).put("file", vfrOut.name)
+                        .put("sourceVfrDetected", obsVfr.isVfr)
+                        .put("detectedHardCuts", planVfr.metrics.hardCutCount)
+                        .put("emittedFrames", vfrTel.size)
+                        .put("crossShotMismatches", vfrRes.crossShotSyncMismatchCount))
+                }
+                report.put("vfrVerification", vfrArr)
+            }
+
+            // 6. Real Non-Square SAR!=1 Anamorphic Fixture (coded 960x720 SAR 4:3 -> display 1280x720)
+            if (sarSrc != null) {
+                val obsSar = cropEngine.extractClipObservations(sarSrc.absolutePath, 0L, 4000L, enableFaceDetection = true)
+                assertTrue("SAR 4:3 on 960x720 must compute displayW ~1280 (got ${obsSar.srcDisplayW})", abs(obsSar.srcDisplayW - 1280) <= 16)
+                val planSar9x16 = cropEngine.analyzeCropPlan(sarSrc.absolutePath, 0L, 4000L, CropMode.SMART_AUTO, targetAspect = 9f / 16f, precomputedObservations = obsSar)
+                val sarOut = File(outDir, "v42_sar_anamorphic_9x16.mp4")
+                val sarRes = engine.renderClip(
+                    ClipRenderRequest(
+                        sourcePath = sarSrc.absolutePath, outputFile = sarOut,
+                        startMs = 0L, endMs = 4000L, aspectRatio = VideoAspectRatio.VERTICAL_9_16,
+                        outputWidth = 1080, outputHeight = 1920, targetFps = 30,
+                        cropMode = planSar9x16.resolvedMode, cropTrack = planSar9x16.track, cropTimeline = planSar9x16.timeline
+                    )
+                )
+                assertTrue("SAR!=1 render failed: ${sarRes.errorMessage}", sarRes.success)
+                assertEquals(1080, sarRes.info!!.width)
+                assertEquals(1920, sarRes.info!!.height)
+                report.put("sarVerification", org.json.JSONObject()
+                    .put("srcDisplayW", obsSar.srcDisplayW)
+                    .put("srcDisplayH", obsSar.srcDisplayH)
+                    .put("sarNum", obsSar.sarNum)
+                    .put("sarDen", obsSar.sarDen)
+                    .put("hardCutsDetected", planSar9x16.metrics.hardCutCount)
+                    .put("file", sarOut.name))
+            }
+
+            report.put("abSummary", org.json.JSONObject()
+                .put("clipA_v42_shots", v42PlanA.metrics.detectedShotCount)
+                .put("clipA_v42_hardCuts", v42PlanA.metrics.hardCutCount)
+                .put("clipA_v42_jitterRms", v42PlanA.metrics.jitterRmsNorm.toDouble())
+                .put("clipA_v42_crossShotLeaks", v42PlanA.metrics.crossShotLeakCount)
+                .put("clipA_v41_scenes", v41PlanA.metrics.sceneCount)
+                .put("clipB_v42_splitRatio", v42PlanB9x16.metrics.splitFrameRatio.toDouble())
+                .put("clipB_v42_seamViol", v42PlanB9x16.metrics.splitSeamViolationCount)
+                .put("clipB_v42_dupViol", v42PlanB9x16.metrics.splitDuplicateViolationCount)
+                .put("clipC_v42_avgSharpArea", v42PlanC9x16.metrics.avgSharpAreaRatio.toDouble())
+                .put("overrideSplitDisabledVerified", true)
+                .put("overrideBlurDisabledVerified", true))
+
+            File(outDir, "v42_director_telemetry.json").writeText(report.toString(2), Charsets.UTF_8)
+        } finally {
+            cropEngine.close()
+        }
+    }
 }

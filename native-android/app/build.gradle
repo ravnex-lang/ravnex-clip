@@ -7,8 +7,8 @@ plugins {
 def ksPath = System.getenv('RAVNEX_KEYSTORE_PATH')
 def hasReleaseKey = ksPath != null && new File(ksPath).exists()
 def strictReleaseSigning = (project.findProperty('ravnexStrictReleaseSigning') ?: System.getenv('RAVNEX_STRICT_RELEASE_SIGNING') ?: 'false').toString().toBoolean()
-def customVersionCode = (project.findProperty('ravnexVersionCode') ?: '41').toString().toInteger()
-def customVersionName = (project.findProperty('ravnexVersionName') ?: '4.1.0').toString()
+def customVersionCode = (project.findProperty('ravnexVersionCode') ?: '42').toString().toInteger()
+def customVersionName = (project.findProperty('ravnexVersionName') ?: '4.2.0').toString()
 
 if (strictReleaseSigning && !hasReleaseKey) {
     throw new GradleException(
