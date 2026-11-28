@@ -479,3 +479,93 @@ jobs:
             /tmp/ravnex-evidence/
           if-no-files-found: warn
           retention-days: 30
+
+  real_footage_ab:
+    name: V4.2 Real Live-Action Footage A/B (Cinema Cuts, Dialogue, Passerby, 6-Person Panel, Walking & Burned-Text Guard)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.13'
+      - name: Free Runner Disk Space for Android Emulator AVD & Real Footage A/B
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/local/lib/android/sdk/ndk /usr/share/swift || true
+          sudo apt-get clean || true
+          df -h /
+      - name: KVM permission
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Fetch Open-Licensed Real Live-Action Clips (Blender Tears of Steel CC-BY 3.0 & Wikimedia HD Panel CC-BY)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg python3-pil fonts-dejavu-core
+          sudo apt-get clean || true
+
+          UA="RavnexClipCI/4.2 (https://github.com/ravnex-lang/ravnex-clip)"
+          TOS_URL="https://download.blender.org/demo/movies/ToS/tears_of_steel_720p.mov"
+          WIKI_PANEL_URL="https://upload.wikimedia.org/wikipedia/commons/4/42/20160912_Defying_the_Nazis_Panel_Discussion_HD.webm"
+
+          # 1) Tears of Steel lab multi-actor cinema with 3 exact real hard cuts (1.08s, 6.50s, 9.17s) + sniper occlusion
+          ffmpeg -hide_banner -loglevel error -y -user_agent "$UA" -ss 00:03:12 -i "$TOS_URL" -t 12 \
+            -c:v libx264 -preset fast -crf 20 -pix_fmt yuv420p -g 24 -c:a aac -b:a 128k /tmp/real_cinema_cuts.mp4
+
+          # 2) Tears of Steel continuous 2-person outdoor bridge dialogue (0 real cuts, +-75 deg head turns)
+          ffmpeg -hide_banner -loglevel error -y -user_agent "$UA" -ss 00:00:25 -i "$TOS_URL" -t 12 \
+            -c:v libx264 -preset fast -crf 20 -pix_fmt yuv420p -g 24 -c:a aac -b:a 128k /tmp/real_dialogue_bridge.mp4
+
+          # 3) Tears of Steel continuous walking actor + tracking camera pan (0 real cuts)
+          ffmpeg -hide_banner -loglevel error -y -user_agent "$UA" -ss 00:04:30 -i "$TOS_URL" -t 10 \
+            -c:v libx264 -preset fast -crf 20 -pix_fmt yuv420p -g 24 -c:a aac -b:a 128k /tmp/real_cinema_walking.mp4
+
+          # 4) Real cinema clip with baked lower-third burned English subtitles (proves automatic Y=0.66 anti-collision shift!)
+          ffmpeg -hide_banner -loglevel error -y -i /tmp/real_dialogue_bridge.mp4 -t 6 \
+            -vf "drawbox=x=160:y=560:w=960:h=86:color=black@0.85:t=fill,drawtext=fontfile=/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf:text='SOURCE BURNED LOWER-THIRD SUBTITLE LINE':fontcolor=white:fontsize=34:x=(w-text_w)/2:y=588" \
+            -c:v libx264 -preset fast -crf 20 -pix_fmt yuv420p -c:a copy /tmp/real_burned_sub_source.mp4
+
+          # 5) Wikimedia CC-BY HD real solo podium speaker + real passerby walking directly across frame (0 real cuts)
+          ffmpeg -hide_banner -loglevel error -y -user_agent "$UA" -ss 00:01:00 -i "$WIKI_PANEL_URL" -t 12 \
+            -vf "scale=1280:720" -r 30 -c:v libx264 -preset fast -crf 21 -pix_fmt yuv420p -g 30 -c:a aac -b:a 128k /tmp/real_panel_passerby.mp4 || true
+          sleep 2
+
+          # 6) Wikimedia CC-BY HD real 6-person wide seated panel cutting to crowd at 14.37s (1 real cut)
+          ffmpeg -hide_banner -loglevel error -y -user_agent "$UA" -ss 00:12:00 -i "$WIKI_PANEL_URL" -t 16 \
+            -vf "scale=1280:720" -r 30 -c:v libx264 -preset fast -crf 21 -pix_fmt yuv420p -g 30 -c:a aac -b:a 128k /tmp/real_panel_6person.mp4 || true
+
+          ls -lh /tmp/real_*.mp4
+      - name: Install Android API 36
+        run: |
+          SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -path '*/bin/sdkmanager' | sort -V | tail -n 1)"
+          yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+          "$SDKMANAGER" "platforms;android-36" "build-tools;36.0.0"
+      - name: Build Debug v42 & AndroidTest APKs
+        working-directory: native-android
+        run: |
+          gradle :app:assembleDebug :app:assembleDebugAndroidTest -PravnexVersionCode=42 -PravnexVersionName=4.2.0 --no-daemon --stacktrace
+      - name: Run Real Live-Action Footage A/B Instrumented Suite (V4.1 Legacy vs V4.2-Fixed)
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 30
+          arch: x86_64
+          target: google_apis
+          ram-size: 4096M
+          disk-size: 4000M
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+          script: bash .github/scripts/offline_mp4_test.sh real_footage_ab
+      - name: Upload RAVNEX-CLIP-V4.2-RealFootage-AB-Evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: RAVNEX-CLIP-V4.2-RealFootage-AB-Evidence
+          path: |
+            /tmp/ravnex-evidence/
+          if-no-files-found: warn
+          retention-days: 30

@@ -66,6 +66,7 @@ data class PipelineState(
     val asrErrorDetail: String? = null,
     val pendingAsrFailureReason: String? = null,
     val burnedSubtitleRiskWarning: String? = null,
+    val detectedBurnedTextZone: MediaInspector.BurnedTextZone = MediaInspector.BurnedTextZone.NONE,
     val activeJobId: String? = null,
     val clips: List<ClipCandidate> = emptyList(),
     val jobHistory: List<JobRecord> = emptyList(),
@@ -259,7 +260,8 @@ object ClipPipelineController {
                     errorMessage = null,
                     asrErrorDetail = null,
                     pendingAsrFailureReason = null,
-                    burnedSubtitleRiskWarning = null
+                    burnedSubtitleRiskWarning = null,
+                    detectedBurnedTextZone = MediaInspector.BurnedTextZone.NONE
                 )
             }
             try {
@@ -277,12 +279,16 @@ object ClipPipelineController {
                     customH = cfg.customHeight
                 )
                 val shortWarn = buildShortSourceWarning(meta, cfg)
-                val hasBurnedSubRisk = runCatching {
-                    MediaInspector.detectExistingBurnedSubtitleRisk(meta.localFilePath, meta.durationMs)
-                }.getOrDefault(false)
-                val burnedSubWarn = if (hasBurnedSubRisk) {
-                    "Kaynak videonun alt kısmında gömülü (yakılı) altyazı tespit edildi. Gömülü altyazılar otomatik silinemez; üst üste binmeyi önlemek için altyazı konumunu 'Üst/Orta' yapabilir veya otomatik altyazıyı kapatabilirsiniz."
-                } else null
+                val burnedZone = runCatching {
+                    MediaInspector.detectExistingBurnedTextZone(meta.localFilePath, meta.durationMs)
+                }.getOrDefault(MediaInspector.BurnedTextZone.NONE)
+                val burnedSubWarn = when (burnedZone) {
+                    MediaInspector.BurnedTextZone.BOTTOM ->
+                        "Kaynak videonun alt kısmında gömülü (yakılı) altyazı/yazı tespit edildi. Yeni altyazılar çakışmayı önlemek için otomatik olarak üstteki güvenli banda (Y=%66) kaydırılacak; dilerseniz konumu elle değiştirebilirsiniz."
+                    MediaInspector.BurnedTextZone.TOP ->
+                        "Kaynak videonun üst kısmında gömülü yazı tespit edildi. Üst konum seçiliyse yeni altyazılar çakışmaması için otomatik olarak alt güvenli banda taşınacak."
+                    MediaInspector.BurnedTextZone.NONE -> null
+                }
                 val prevCount = JobHistoryStore.excludedRangesForSource(appCtx, meta.fingerprint).size
                 val sameSource = _state.value.globalSubtitlesFingerprint == meta.fingerprint
                 if (!sameSource && cachedShotIndex?.sourceFingerprint != meta.fingerprint) {
@@ -300,6 +306,7 @@ object ClipPipelineController {
                         asrErrorDetail = null,
                         pendingAsrFailureReason = null,
                         burnedSubtitleRiskWarning = burnedSubWarn,
+                        detectedBurnedTextZone = burnedZone,
                         isBusy = false,
                         overallProgress = 0f,
                         warnings = warns,
@@ -516,8 +523,13 @@ object ClipPipelineController {
                     }
                 }
 
-                // Step 2: Optional Auto-Translation (shared across ALL output aspect ratios!)
-                var effectiveSubStyle = cfg.subtitleStyle
+                // Step 2: Burned-text collision guard + Optional Auto-Translation (shared across ALL output aspect ratios!)
+                val (safeBurnedStyle, burnedShiftNote) = com.ravnex.clip.subtitle.SubtitleLayoutMath.resolveBurnedTextSafeStyle(
+                    cfg.subtitleStyle,
+                    current.detectedBurnedTextZone
+                )
+                var effectiveSubStyle = safeBurnedStyle
+                if (burnedShiftNote != null) runWarnings += burnedShiftNote
                 if (globalCues.isNotEmpty() && cfg.translateTo != LanguageOption.NONE) {
                     updatePhase(appCtx, jobSeq, "Altyazılar ${cfg.translateTo.labelTr} diline çevriliyor…", 0.21f)
                     globalCues = translateCuesResilient(globalCues, cfg.translateTo, cfg.speechLanguage, orchestrator) { st ->

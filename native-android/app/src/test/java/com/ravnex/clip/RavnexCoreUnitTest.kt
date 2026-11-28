@@ -2340,5 +2340,282 @@ class RavnexCoreUnitTest {
             tmpMp4.delete()
         }
     }
+
+    // 57. V4.2 Critical Quality: Broadcast Tripod Lock (0.000 Jitter on Stationary Speaker) + Dead-Zone Walking Follow + Occlusion Hold
+    @Test
+    fun v42CriticalQualityTripodLockZeroJitterAndDeadZoneMovingFollowAndOcclusionHold() {
+        // Part A: Stationary talking head with realistic ML Kit jitter (+-0.025 X/Y, +-30 deg head yaw, +-0.02 box noise) + 0.9s full dropout
+        val shotStatic = com.ravnex.clip.director.Shot(0, 0L, 6_000_000L, com.ravnex.clip.model.TransitionType.START)
+        val jitterX = floatArrayOf(0f, 0.018f, -0.022f, 0.015f, -0.019f, 0.024f, -0.012f, 0.008f, -0.021f, 0.017f, 0f, 0f, 0f, -0.016f, 0.020f, -0.014f, 0.011f, -0.009f)
+        val jitterY = floatArrayOf(0f, -0.012f, 0.016f, -0.010f, 0.014f, -0.015f, 0.011f, -0.008f, 0.013f, -0.011f, 0f, 0f, 0f, 0.012f, -0.014f, 0.010f, -0.007f, 0.009f)
+        val yawSeq = floatArrayOf(0f, 22f, -28f, 34f, -18f, 26f, -32f, 12f, -24f, 30f, 0f, 0f, 0f, -20f, 28f, -15f, 18f, -10f)
+        val staticObs = (0 until 18).map { i ->
+            val occluded = i in 10..12 // ~1.0s complete face loss!
+            val faces = if (occluded) emptyList() else listOf(
+                DetectedFaceSample(
+                    normX = 0.68f + jitterX[i],
+                    normY = 0.36f + jitterY[i],
+                    normW = 0.11f + (if (i % 2 == 0) 0.012f else -0.010f),
+                    normH = 0.20f + (if (i % 3 == 0) 0.015f else -0.012f),
+                    headYawDeg = yawSeq[i],
+                    lipApertureNorm = if (i % 2 == 0) 0.06f else 0.02f,
+                    trackingId = 7
+                )
+            )
+            com.ravnex.clip.crop.FrameObservation(
+                relMs = i * 333L, faces = faces, motionPos = null, saliencyPos = 0.5f to 0.44f,
+                isSceneCut = i == 0, audioRms = 0.50f, ptsUs = i * 333_333L
+            )
+        }
+        val staticSet = com.ravnex.clip.crop.ClipObservationSet(
+            "static_interview.mp4", 0L, 6000L, 1280, 720,
+            observations = staticObs, motionFrameRatio = 0.1f, analysisTimeMs = 10L, shots = listOf(shotStatic)
+        )
+        val staticOut = com.ravnex.clip.director.LayoutDirector.planTimeline(
+            staticSet, listOf(shotStatic), CropMode.SMART_AUTO, targetAspect = 9f / 16f
+        )
+        assertEquals(CropMode.FACE_TRACK, staticOut.cropPlan.resolvedMode)
+        val xs = staticOut.timeline.poses.map { it.centerX }
+        val ys = staticOut.timeline.poses.map { it.centerY }
+        assertTrue("Stationary speaker MUST engage Broadcast Tripod Lock (max X spread=${xs.max() - xs.min()})",
+            (xs.max() - xs.min()) < 0.0005f)
+        assertTrue("Stationary speaker MUST lock Y completely (max Y spread=${ys.max() - ys.min()})",
+            (ys.max() - ys.min()) < 0.0005f)
+        assertEquals("Stationary jitter RMS must be strictly 0.0", 0f, staticOut.cropPlan.metrics.jitterRmsNorm, 0.0001f)
+        assertTrue("Locked camera must stay centered near speaker x=0.68 (got ${xs.first()})",
+            kotlin.math.abs(xs.first() - 0.68f) < 0.025f)
+
+        // Part B: Walking actor moving steadily from x=0.18 -> 0.82 over 6s with 0.9s occlusion mid-walk
+        val walkObs = (0 until 18).map { i ->
+            val occluded = i in 8..10
+            val x = 0.18f + (i / 17f) * 0.64f
+            val faces = if (occluded) emptyList() else listOf(
+                DetectedFaceSample(normX = x, normY = 0.38f, normW = 0.10f, normH = 0.18f, trackingId = 9)
+            )
+            com.ravnex.clip.crop.FrameObservation(
+                relMs = i * 333L, faces = faces, motionPos = x to 0.42f, saliencyPos = x to 0.42f,
+                isSceneCut = i == 0, audioRms = 0.40f, ptsUs = i * 333_333L
+            )
+        }
+        val walkSet = com.ravnex.clip.crop.ClipObservationSet(
+            "walking_actor.mp4", 0L, 6000L, 1280, 720,
+            observations = walkObs, motionFrameRatio = 0.9f, analysisTimeMs = 10L, shots = listOf(shotStatic)
+        )
+        val walkOut = com.ravnex.clip.director.LayoutDirector.planTimeline(
+            walkSet, listOf(shotStatic), CropMode.SMART_AUTO, targetAspect = 9f / 16f
+        )
+        val walkPoses = walkOut.timeline.poses
+        assertTrue("Walking actor must be followed smoothly across frame (start=${walkPoses.first().centerX}, end=${walkPoses.last().centerX})",
+            walkPoses.first().centerX < 0.25f && walkPoses.last().centerX > 0.70f)
+        // During occlusion frames 8..10, camera MUST hold strictly steady (never drift randomly!)
+        val occDelta = kotlin.math.abs(walkPoses[10].centerX - walkPoses[8].centerX)
+        assertTrue("Camera must freeze cleanly during temporary occlusion (occDelta=$occDelta)", occDelta < 0.001f)
+    }
+
+    // 58. V4.2 Critical Quality: Passerby Rejection, Zero UNCERTAIN_OFFSCREEN Midpoint Slam & Pre-Render Anti-Flicker Validator
+    @Test
+    fun v42CriticalQualityPasserbyNoSplitAndUncertainOffscreenNoMidpointSlamAndAntiFlicker() {
+        // Part A: Podium solo speaker at x=0.45 while a smaller passerby walks behind for 1.3s (frames 6..9) and exits
+        val shot = com.ravnex.clip.director.Shot(0, 0L, 6_000_000L, com.ravnex.clip.model.TransitionType.START)
+        val podiumObs = (0 until 18).map { i ->
+            val faces = mutableListOf(
+                DetectedFaceSample(normX = 0.45f, normY = 0.35f, normW = 0.13f, normH = 0.22f, lipApertureNorm = if (i % 2 == 0) 0.07f else 0.02f, trackingId = 1)
+            )
+            if (i in 6..9) {
+                faces += DetectedFaceSample(normX = 0.80f - (i - 6) * 0.04f, normY = 0.38f, normW = 0.07f, normH = 0.12f, trackingId = 2)
+            }
+            com.ravnex.clip.crop.FrameObservation(
+                relMs = i * 333L, faces = faces, motionPos = null, saliencyPos = 0.45f to 0.40f,
+                isSceneCut = i == 0, audioRms = 0.55f, ptsUs = i * 333_333L
+            )
+        }
+        val podiumSet = com.ravnex.clip.crop.ClipObservationSet(
+            "podium_passerby.mp4", 0L, 6000L, 1280, 720,
+            observations = podiumObs, motionFrameRatio = 0.2f, analysisTimeMs = 10L, shots = listOf(shot)
+        )
+        val podiumOut = com.ravnex.clip.director.LayoutDirector.planTimeline(
+            podiumSet, listOf(shot), CropMode.SMART_AUTO, targetAspect = 9f / 16f, contentType = VideoContentType.AUTO
+        )
+        assertTrue("Passerby behind solo speaker MUST NEVER trigger SPLIT_SCREEN",
+            podiumOut.timeline.poses.none { it.activeMode == CropMode.SPLIT_SCREEN })
+        assertTrue("Passerby behind solo speaker MUST NEVER trigger BLUR_BG",
+            podiumOut.timeline.poses.none { it.activeMode == CropMode.BLUR_BG })
+        assertTrue("Camera must stay locked near podium speaker x=0.45",
+            podiumOut.timeline.poses.all { kotlin.math.abs(it.centerX - 0.45f) < 0.04f })
+
+        // Part B: 2-person AUTO shot with zero speech confidence (off-screen narrator / silence -> UNCERTAIN_OFFSCREEN)
+        // Must hold steady on a real speaker (x~0.20 or x~0.80) and NEVER slam to empty midpoint x=0.50!
+        val duoSilentObs = (0 until 12).map { i ->
+            val faces = listOf(
+                DetectedFaceSample(normX = 0.20f, normY = 0.38f, normW = 0.12f, normH = 0.20f, lipApertureNorm = 0.01f, trackingId = 10),
+                DetectedFaceSample(normX = 0.80f, normY = 0.38f, normW = 0.11f, normH = 0.19f, lipApertureNorm = 0.01f, trackingId = 20)
+            )
+            com.ravnex.clip.crop.FrameObservation(
+                relMs = i * 333L, faces = faces, motionPos = null, saliencyPos = 0.50f to 0.42f,
+                isSceneCut = i == 0, audioRms = 0.02f, ptsUs = i * 333_333L
+            )
+        }
+        val duoSilentSet = com.ravnex.clip.crop.ClipObservationSet(
+            "duo_uncertain.mp4", 0L, 4000L, 1280, 720,
+            observations = duoSilentObs, motionFrameRatio = 0.1f, analysisTimeMs = 10L, shots = listOf(shot)
+        )
+        val duoSilentOut = com.ravnex.clip.director.LayoutDirector.planTimeline(
+            duoSilentSet, listOf(shot), CropMode.FACE_TRACK, targetAspect = 9f / 16f
+        )
+        assertTrue("UNCERTAIN_OFFSCREEN MUST NEVER slam to empty midpoint x=0.50 between far-apart faces!",
+            duoSilentOut.timeline.poses.none { it.centerX in 0.35f..0.65f })
+
+        // Part C: Pre-render validator suppresses isolated 0.6s BLUR_BG flicker island inside same shot & repairs STEP_HOLD
+        val segs = listOf(
+            com.ravnex.clip.director.LayoutSegment(0, 0, 0L, 2_000_000L, CropMode.FACE_TRACK, reason = "solo"),
+            com.ravnex.clip.director.LayoutSegment(1, 0, 2_000_000L, 2_600_000L, CropMode.BLUR_BG, sharpAreaRatio = 0.40f, reason = "brief_blur_island"),
+            com.ravnex.clip.director.LayoutSegment(2, 0, 2_600_000L, 5_000_000L, CropMode.FACE_TRACK, reason = "solo"),
+            com.ravnex.clip.director.LayoutSegment(3, 1, 5_000_000L, 7_000_000L, CropMode.FACE_TRACK, reason = "new_shot")
+        )
+        val rawPoses = listOf(
+            com.ravnex.clip.director.CropPose(0L, 0, 0, CropMode.FACE_TRACK, 0.30f, 0.40f, 1f, interpolation = com.ravnex.clip.model.InterpolationMode.STEP_HOLD),
+            com.ravnex.clip.director.CropPose(2_000_000L, 0, 1, CropMode.BLUR_BG, 0.50f, 0.50f, 1f, interpolation = com.ravnex.clip.model.InterpolationMode.STEP_HOLD),
+            com.ravnex.clip.director.CropPose(2_600_000L, 0, 2, CropMode.FACE_TRACK, 0.31f, 0.40f, 1f, interpolation = com.ravnex.clip.model.InterpolationMode.STEP_HOLD),
+            // Intentionally wrong SMOOTH on shot boundary -> validator MUST repair to STEP_HOLD!
+            com.ravnex.clip.director.CropPose(5_000_000L, 1, 3, CropMode.FACE_TRACK, 0.78f, 0.40f, 1f, interpolation = com.ravnex.clip.model.InterpolationMode.SMOOTH)
+        )
+        val shots2 = listOf(
+            com.ravnex.clip.director.Shot(0, 0L, 5_000_000L, com.ravnex.clip.model.TransitionType.START),
+            com.ravnex.clip.director.Shot(1, 5_000_000L, 7_000_000L, com.ravnex.clip.model.TransitionType.HARD_CUT)
+        )
+        val (cleanSegs, cleanPoses) = com.ravnex.clip.director.LayoutDirector.validateAndSanitizePlan(shots2, segs, rawPoses)
+        assertTrue("Isolated 0.6s BLUR_BG island must be suppressed to FACE_TRACK",
+            cleanSegs.none { it.layout == CropMode.BLUR_BG } && cleanPoses.none { it.activeMode == CropMode.BLUR_BG })
+        assertEquals("Shot boundary pose MUST be repaired to strict STEP_HOLD",
+            com.ravnex.clip.model.InterpolationMode.STEP_HOLD, cleanPoses.last().interpolation)
+    }
+
+    // 59. V4.2 Critical Quality: Turkish Complete-Sentence Boundary Snapping, Burned-Text Auto-Shift & Non-Overlapping Word Clamping
+    @Test
+    fun v42CriticalQualityTurkishSentenceSnappingBurnedTextAutoShiftAndSubtitleClamp() {
+        // Part A: Unpunctuated Turkish cues with 520ms speech pause, continuation word ("ve") and dangling ending ("çünkü")
+        val cues = listOf(
+            SubtitleCue(startMs = 0L, endMs = 3_800L, text = "Önceki konu burada bitiyor"),
+            // 600ms natural pause before clean sentence start at 4400ms
+            SubtitleCue(startMs = 4_400L, endMs = 8_200L, text = "Başarı için en kritik adım budur."),
+            SubtitleCue(startMs = 8_350L, endMs = 11_900L, text = "Ve devamında detayları anlatıyorum"),
+            SubtitleCue(startMs = 12_050L, endMs = 16_500L, text = "Gerçek sonuçlar bunu açıkça gösteriyor."),
+            SubtitleCue(startMs = 16_650L, endMs = 19_200L, text = "Bu yüzden dikkat etmelisiniz çünkü")
+        )
+        // Proposal starts mid-continuation (8350ms "Ve...") and ends on dangling "çünkü" (19200ms) -> snap MUST pick clean sentence [4400..16500]!
+        val rawProp = com.ravnex.clip.ai.AiHighlightProposal("Test", 7_500L, 19_000L, 85f, "test")
+        val snapped = com.ravnex.clip.ai.HighlightSelectionMath.snapProposalToCueBoundaries(rawProp, cues, durationMs = 25_000L, minSec = 10, maxSec = 20)
+        assertTrue("Start must snap to clean post-pause sentence start (~4260ms), avoiding 'Ve' continuation (got ${snapped.startMs})",
+            snapped.startMs in 4_000L..4_500L)
+        assertTrue("End must snap to complete sentence end (~16700ms), avoiding dangling 'çünkü' (got ${snapped.endMs})",
+            snapped.endMs in 16_400L..16_900L)
+
+        // Part B: Burned-text zone detection classifier + automatic default subtitle shift avoiding collision!
+        assertEquals(com.ravnex.clip.video.MediaInspector.BurnedTextZone.BOTTOM,
+            com.ravnex.clip.video.MediaInspector.classifyBurnedTextBands(bottomHitFrames = 3, topHitFrames = 0))
+        assertEquals(com.ravnex.clip.video.MediaInspector.BurnedTextZone.TOP,
+            com.ravnex.clip.video.MediaInspector.classifyBurnedTextBands(bottomHitFrames = 0, topHitFrames = 2))
+        assertEquals(com.ravnex.clip.video.MediaInspector.BurnedTextZone.NONE,
+            com.ravnex.clip.video.MediaInspector.classifyBurnedTextBands(bottomHitFrames = 1, topHitFrames = 1))
+
+        val defaultBottom = SubtitleStyle(enabled = true, position = com.ravnex.clip.model.SubtitlePosition.BOTTOM, customVerticalY = null)
+        val (shifted, note) = com.ravnex.clip.subtitle.SubtitleLayoutMath.resolveBurnedTextSafeStyle(
+            defaultBottom, com.ravnex.clip.video.MediaInspector.BurnedTextZone.BOTTOM
+        )
+        assertEquals("BOTTOM burned text must auto-shift default BOTTOM subtitle to safe Y=0.66f", 0.66f, shifted.customVerticalY ?: -1f, 0.01f)
+        assertTrue("Auto-shift must emit honest Turkish note", note != null && note.contains("gömülü"))
+
+        val manualStyle = defaultBottom.copy(customVerticalY = 0.48f)
+        val (keptManual, manualNote) = com.ravnex.clip.subtitle.SubtitleLayoutMath.resolveBurnedTextSafeStyle(
+            manualStyle, com.ravnex.clip.video.MediaInspector.BurnedTextZone.BOTTOM
+        )
+        assertEquals("User manual customVerticalY must NEVER be overridden", 0.48f, keptManual.customVerticalY ?: -1f, 0.001f)
+        org.junit.Assert.assertNull(manualNote)
+
+        // Part C: SubtitleParser.sliceForClip enforces >=20ms clearance and strict per-word clamping inside cue window
+        val overlapping = listOf(
+            SubtitleCue(
+                startMs = 1_000L, endMs = 3_200L, text = "Birinci cümle",
+                words = listOf(SubtitleWord("Birinci", 1_000L, 2_000L), SubtitleWord("cümle", 2_000L, 3_400L))
+            ),
+            SubtitleCue(
+                startMs = 3_100L, endMs = 5_000L, text = "İkinci cümle",
+                words = listOf(SubtitleWord("İkinci", 3_050L, 4_000L), SubtitleWord("cümle", 4_000L, 5_300L))
+            )
+        )
+        val sliced = SubtitleParser.sliceForClip(overlapping, 1_000L, 5_000L)
+        assertEquals(2, sliced.size)
+        assertTrue("Consecutive sliced cues must have >= 15ms separation (prevEnd=${sliced[0].endMs}, nextStart=${sliced[1].startMs})",
+            sliced[1].startMs >= sliced[0].endMs + 15L)
+        for (c in sliced) {
+            for (w in c.words) {
+                assertTrue("Word '${w.text}' start ${w.startMs} must be >= cue.startMs ${c.startMs}", w.startMs >= c.startMs)
+                assertTrue("Word '${w.text}' end ${w.endMs} must be <= cue.endMs ${c.endMs}", w.endMs <= c.endMs)
+            }
+        }
+    }
+
+    // 60. V4.2 Real Live-Action Footage Benchmark (Tears of Steel Cinema + Wikimedia Panel/Interview CC-BY)
+    @Test
+    fun v42RealLiveActionCinemaPanelShotDetectorBenchmark() {
+        val benchDir = java.io.File("/tmp/real_bench")
+        if (!benchDir.exists() || !java.io.File(benchDir, "tos_lab_cuts.mp4").exists()) {
+            // Skips silently on clean CI runners where /tmp/real_bench isn't pre-staged (covered by Android real_footage_ab CI job!)
+            return
+        }
+        fun detectRealMp4Shots(mp4: java.io.File, fps: Double): List<com.ravnex.clip.director.Shot> {
+            val pb = ProcessBuilder(
+                "ffmpeg", "-hide_banner", "-loglevel", "error",
+                "-i", mp4.absolutePath,
+                "-vf", "scale=32:18",
+                "-f", "rawvideo", "-pix_fmt", "rgb24", "-"
+            )
+            val proc = pb.start()
+            val bytes = proc.inputStream.readBytes()
+            proc.waitFor()
+            val frameSize = 32 * 18 * 3
+            val count = bytes.size / frameSize
+            val features = (0 until count).map { i ->
+                val slice = bytes.copyOfRange(i * frameSize, (i + 1) * frameSize)
+                val ptsUs = (i * (1_000_000.0 / fps)).toLong()
+                com.ravnex.clip.director.ShotDetectorMath.extractFeatures(ptsUs, slice, 32, 18)
+            }
+            val endUs = (count * (1_000_000.0 / fps)).toLong()
+            return com.ravnex.clip.director.ShotDetectorMath.detectShots(features, endUs)
+        }
+
+        // 1) Tears of Steel lab cuts (3 real ground-truth hard cuts @ 1.083s, 6.500s, 9.167s)
+        val labShots = detectRealMp4Shots(java.io.File(benchDir, "tos_lab_cuts.mp4"), 24.0)
+        val labCutsSec = labShots.drop(1).map { it.startPtsUs / 1_000_000.0 }
+        println("[REAL BENCH] tos_lab_cuts.mp4 detected cuts: $labCutsSec (expected ~[1.08, 6.50, 9.17])")
+        for (gt in listOf(1.083, 6.500, 9.167)) {
+            assertTrue("Must detect real cinema cut near ${gt}s (detected=$labCutsSec)",
+                labCutsSec.any { kotlin.math.abs(it - gt) <= 0.25 })
+        }
+        assertTrue("tos_lab_cuts must not explode with false cuts (got ${labCutsSec.size}: $labCutsSec)", labCutsSec.size <= 5)
+
+        // 2) Tears of Steel continuous 2-person bridge dialogue (0 real cuts!)
+        val bridgeShots = detectRealMp4Shots(java.io.File(benchDir, "tos_real_dialogue_25_40.mp4"), 24.0)
+        println("[REAL BENCH] tos_real_dialogue_25_40.mp4 detected cuts: ${bridgeShots.drop(1).map { it.startPtsUs / 1e6 }} (expected 0)")
+        assertEquals("Continuous real 2-person dialogue MUST have 0 false cuts", 1, bridgeShots.size)
+
+        // 3) Real podium solo + passerby walking across frame (0 real cuts!)
+        val podiumShots = detectRealMp4Shots(java.io.File(benchDir, "real_panel_multi.mp4"), 30.0)
+        println("[REAL BENCH] real_panel_multi.mp4 detected cuts: ${podiumShots.drop(1).map { it.startPtsUs / 1e6 }} (expected 0)")
+        assertEquals("Continuous podium speaker + passerby MUST have 0 false cuts", 1, podiumShots.size)
+
+        // 4) Tears of Steel continuous walking/panning camera (0 real cuts!)
+        val actionShots = detectRealMp4Shots(java.io.File(benchDir, "tos_action_moving.mp4"), 24.0)
+        println("[REAL BENCH] tos_action_moving.mp4 detected cuts: ${actionShots.drop(1).map { it.startPtsUs / 1e6 }} (expected 0)")
+        assertEquals("Continuous tracking-camera walking shot MUST have 0 false cuts", 1, actionShots.size)
+
+        // 5) Real 6-person panel -> cut to audience @ 14.37s (1 real cut!)
+        val panelShots = detectRealMp4Shots(java.io.File(benchDir, "real_panel_seated.mp4"), 30.0)
+        val panelCutsSec = panelShots.drop(1).map { it.startPtsUs / 1_000_000.0 }
+        println("[REAL BENCH] real_panel_seated.mp4 detected cuts: $panelCutsSec (expected ~[14.37])")
+        assertTrue("Must detect real panel->audience cut near 14.37s (detected=$panelCutsSec)",
+            panelCutsSec.any { kotlin.math.abs(it - 14.367) <= 0.25 })
+        assertTrue("real_panel_seated must have <= 2 cuts (got $panelCutsSec)", panelCutsSec.size <= 2)
+    }
 }
 

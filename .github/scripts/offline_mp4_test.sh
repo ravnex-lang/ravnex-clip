@@ -26,6 +26,14 @@ case "$SUITE_MODE" in
   formats_psnr)
     FIXTURES=(ravnex-fixture.mp4 ravnex-podcast-2speaker.mp4 ravnex-group-3person.mp4 ravnex-gaming-hud.mp4 ravnex-portrait-9x16.mp4 ravnex-tutorial-screen.mp4 ravnex-short-17s.mp4)
     ;;
+  real_footage_ab)
+    FIXTURES=()
+    for name in real_cinema_cuts.mp4 real_dialogue_bridge.mp4 real_panel_passerby.mp4 real_panel_6person.mp4 real_cinema_walking.mp4 real_burned_sub_source.mp4; do
+      if [ -s "/tmp/$name" ]; then
+        FIXTURES+=("$name")
+      fi
+    done
+    ;;
   *)
     FIXTURES=(
       ravnex-fixture.mp4
@@ -46,7 +54,7 @@ esac
 for name in "${FIXTURES[@]}"; do
   adb push "/tmp/$name" "/data/local/tmp/$name"
 done
-adb shell "run-as com.ravnex.clip sh -c 'rm -rf files/ravnex_jobs files/RAVNEX_CLIP files/e2e_instrumented files/e2e_v41 files/e2e_v42 files/e2e && mkdir -p files/e2e'"
+adb shell "run-as com.ravnex.clip sh -c 'rm -rf files/ravnex_jobs files/RAVNEX_CLIP files/e2e_instrumented files/e2e_v41 files/e2e_v42 files/e2e_real_ab files/e2e && mkdir -p files/e2e'"
 for name in "${FIXTURES[@]}"; do
   adb shell "cat /data/local/tmp/$name | run-as com.ravnex.clip sh -c 'cat > files/e2e/$name'"
 done
@@ -63,6 +71,9 @@ case "$SUITE_MODE" in
     ;;
   formats_psnr)
     INSTR_CLASS="com.ravnex.clip.ClipEngineInstrumentedTest#renderEngineExportsAllMandatoryFormatsResolutionsFpsScenesAndMultiRatioCovers"
+    ;;
+  real_footage_ab)
+    INSTR_CLASS="com.ravnex.clip.ClipEngineInstrumentedTest#v42RealFootageCinemaInterviewPanelAbComparison"
     ;;
 esac
 echo "=== 2. Running Instrumented Suite ($SUITE_MODE): $INSTR_CLASS ==="
@@ -587,7 +598,126 @@ print("V4.2_DIRECTOR_TELEMETRY_CUTSTRIPS_AND_AB_MP4S_VERIFIED_OK")
 PY
 fi
 
-if [ "$SUITE_MODE" = "instrumented" ] || [ "$SUITE_MODE" = "director" ] || [ "$SUITE_MODE" = "v41_multiscene" ] || [ "$SUITE_MODE" = "formats_psnr" ]; then
+if [ "$SUITE_MODE" = "real_footage_ab" ]; then
+echo "=== 3e. Pulling Real Live-Action V4.1 vs V4.2-Fixed MP4s, Generating Side-by-Side A/B MP4s & Visual Contact Sheets ==="
+mkdir -p "$EVIDENCE_DIR/real_ab"
+adb exec-out "run-as com.ravnex.clip cat files/e2e_real_ab/v42_real_footage_ab.json" > "$EVIDENCE_DIR/v42_real_footage_ab.json"
+test -s "$EVIDENCE_DIR/v42_real_footage_ab.json"
+cat "$EVIDENCE_DIR/v42_real_footage_ab.json"
+
+python3 - "$EVIDENCE_DIR/v42_real_footage_ab.json" "$EVIDENCE_DIR/real_ab" "$EVIDENCE_DIR/v42_real_footage_summary.txt" <<'PY'
+import json, os, subprocess, sys
+from PIL import Image, ImageDraw
+
+json_path, out_dir, summary_path = sys.argv[1], sys.argv[2], sys.argv[3]
+data = json.load(open(json_path, encoding="utf-8"))
+clips = data.get("clips", [])
+assert len(clips) >= 3, f"Expected >= 3 real live-action clips, got {len(clips)}"
+
+def pull_file(rel_name, dest):
+    with open(dest, "wb") as f:
+        subprocess.run(["adb", "exec-out", f"run-as com.ravnex.clip cat files/e2e_real_ab/{rel_name}"], stdout=f, check=True)
+    assert os.path.getsize(dest) > 20_000, f"Pulled file too small: {dest}"
+
+def probe_mp4(path):
+    vcodec = subprocess.check_output(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=codec_name", "-of", "csv=p=0", path], text=True).strip()
+    dims = subprocess.check_output(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height", "-of", "csv=p=0", path], text=True).strip()
+    assert vcodec == "h264", f"Expected h264 on {path}, got {vcodec}"
+    assert dims == "1080,1920", f"Expected 1080x1920 on {path}, got {dims}"
+
+lines = [
+    "=== RAVNEX CLIP V4.2 CRITICAL QUALITY FIX — REAL LIVE-ACTION FOOTAGE A/B COMPARISON (V4.1 vs V4.2-FIXED) ===",
+    f"{'Clip':<18} | {'Ver':<4} | {'Shots':<5} | {'Cuts':<4} | {'Moves':<5} | {'PathX':<6} | {'JitRMS':<6} | {'Face%':<5} | {'Split%':<6} | {'Blur%':<5} | {'Sharp%':<6} | Mode"
+]
+lines.append("-" * 125)
+
+for c in clips:
+    key = c["key"]
+    src_mp4 = os.path.join("/tmp", c["sourceFile"])
+    v41_mp4 = os.path.join(out_dir, c["v41Mp4"])
+    v42_mp4 = os.path.join(out_dir, c["v42Mp4"])
+    pull_file(c["v41Mp4"], v41_mp4)
+    pull_file(c["v42Mp4"], v42_mp4)
+    probe_mp4(v41_mp4)
+    probe_mp4(v42_mp4)
+
+    for tag, st in [("V4.1", c["v41"]), ("V4.2", c["v42"])]:
+        lines.append(
+            f"{key:<18} | {tag:<4} | {st['detectedShots']:<5} | {st['hardCuts']:<4} | "
+            f"{st['nonCutCropMoves']:<5} | {st['smoothCameraPathX']:<6.3f} | {st['stationaryJitterRms']:<6.4f} | "
+            f"{st['faceInFrameRatio']*100:<5.1f} | {st['splitPct']:<6.1f} | {st['blurPct']:<5.1f} | "
+            f"{st['avgSharpAreaPct']:<6.1f} | {st['resolvedMode']}"
+        )
+
+    # Render side-by-side comparison MP4 (Left: V4.1 Legacy | Right: V4.2-Fixed)
+    cmp_mp4 = os.path.join(out_dir, f"compare_v41_vs_v42_{key}.mp4")
+    subprocess.run([
+        "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+        "-i", v41_mp4, "-i", v42_mp4,
+        "-filter_complex",
+        "[0:v]scale=540:960,drawbox=x=0:y=0:w=540:h=46:color=black@0.72:t=fill,"
+        "drawtext=fontfile=/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf:text='V4.1 LEGACY':fontcolor=#FCA5A5:fontsize=24:x=18:y=11[l];"
+        "[1:v]scale=540:960,drawbox=x=0:y=0:w=540:h=46:color=black@0.72:t=fill,"
+        "drawtext=fontfile=/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf:text='V4.2 FIXED':fontcolor=#86EFAC:fontsize=24:x=18:y=11[r];"
+        "[l][r]hstack=inputs=2[v]",
+        "-map", "[v]", "-map", "1:a?",
+        "-c:v", "libx264", "-preset", "fast", "-crf", "23", "-pix_fmt", "yuv420p", "-c:a", "copy", cmp_mp4
+    ], check=True)
+
+    # Build 3-row visual inspection contact sheet (Row 1: Source 16:9, Row 2: V4.1 Legacy 9:16, Row 3: V4.2-Fixed 9:16) across 6 timestamps!
+    dur_s = c["durationMs"] / 1000.0
+    times = [round(dur_s * f, 2) for f in (0.06, 0.22, 0.40, 0.58, 0.76, 0.92)]
+    tw_src, th_src = 256, 144
+    tw_v, th_v = 180, 320
+    col_w = 266
+    canvas_w = 180 + len(times) * col_w + 16
+    canvas_h = 84 + th_src + 16 + th_v + 16 + th_v + 24
+    sheet = Image.new("RGB", (canvas_w, canvas_h), (15, 23, 42))
+    dr = ImageDraw.Draw(sheet)
+    v41s, v42s = c["v41"], c["v42"]
+    dr.text((16, 12), f"REAL LIVE-ACTION A/B: {key} ({c['srcDims']}, {dur_s:.1f}s) — Faces in {c['facesDetectedFrames']}/{c['totalSampleFrames']} frames", fill=(248, 250, 252))
+    dr.text((16, 34), f"V4.1: shots={v41s['detectedShots']} cuts={v41s['hardCuts']} moves={v41s['nonCutCropMoves']} pathX={v41s['smoothCameraPathX']:.3f} split={v41s['splitPct']:.0f}% blur={v41s['blurPct']:.0f}% [{v41s['resolvedMode']}]", fill=(252, 165, 165))
+    dr.text((16, 54), f"V4.2: shots={v42s['detectedShots']} cuts={v42s['hardCuts']} moves={v42s['nonCutCropMoves']} pathX={v42s['smoothCameraPathX']:.3f} jit={v42s['stationaryJitterRms']:.4f} split={v42s['splitPct']:.0f}% blur={v42s['blurPct']:.0f}% [{v42s['resolvedMode']}]", fill=(134, 239, 172))
+
+    y_src = 84
+    y_v41 = y_src + th_src + 16
+    y_v42 = y_v41 + th_v + 16
+    dr.text((14, y_src + 55), "SOURCE\n16:9", fill=(203, 213, 225))
+    dr.text((14, y_v41 + 135), "V4.1\nLEGACY\n9:16", fill=(252, 165, 165))
+    dr.text((14, y_v42 + 135), "V4.2\nFIXED\n9:16", fill=(134, 239, 172))
+
+    for idx_t, ts in enumerate(times):
+        x0 = 180 + idx_t * col_w
+        for row_tag, mp4_p, y_row, rw, rh in [
+            ("src", src_mp4, y_src, tw_src, th_src),
+            ("v41", v41_mp4, y_v41, tw_v, th_v),
+            ("v42", v42_mp4, y_v42, tw_v, th_v),
+        ]:
+            tmp_png = os.path.join(out_dir, f"_tmp_{key}_{row_tag}_{idx_t}.png")
+            subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-ss", f"{ts:.2f}", "-i", mp4_p, "-frames:v", "1", tmp_png], check=True)
+            im = Image.open(tmp_png).convert("RGB").resize((rw, rh), Image.LANCZOS)
+            sheet.paste(im, (x0 + (col_w - rw) // 2, y_row))
+            os.remove(tmp_png)
+        dr.text((x0 + 8, y_src - 16), f"t={ts:.2f}s", fill=(148, 163, 184))
+    sheet.save(os.path.join(out_dir, f"sheet_ab_{key}.png"))
+
+# Also pull burned-text guard MP4 & extract frame if present
+btg = data.get("burnedTextGuard")
+if btg and btg.get("mp4"):
+    bt_mp4 = os.path.join(out_dir, btg["mp4"])
+    pull_file(btg["mp4"], bt_mp4)
+    probe_mp4(bt_mp4)
+    subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-ss", "1.6", "-i", bt_mp4, "-frames:v", "1", os.path.join(out_dir, "frame_burned_text_safe.png")], check=True)
+    lines.append(f"\nBURNED-TEXT GUARD: detectedZone={btg['detectedZone']} -> auto-shifted Y={btg['shiftedY']:.2f} ({btg['noteTr']})")
+
+summary_txt = "\n".join(lines) + "\n"
+open(summary_path, "w", encoding="utf-8").write(summary_txt)
+print(summary_txt)
+print("V4.2_REAL_LIVE_ACTION_FOOTAGE_AB_VERIFIED_OK")
+PY
+fi
+
+if [ "$SUITE_MODE" = "instrumented" ] || [ "$SUITE_MODE" = "director" ] || [ "$SUITE_MODE" = "v41_multiscene" ] || [ "$SUITE_MODE" = "formats_psnr" ] || [ "$SUITE_MODE" = "real_footage_ab" ]; then
   echo "=== V4.2 INSTRUMENTED SUITE ($SUITE_MODE) PASSED! ==="
   exit 0
 fi

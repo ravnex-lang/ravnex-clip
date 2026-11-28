@@ -216,67 +216,86 @@ object MediaInspector {
         )
     }
 
+    enum class BurnedTextZone { NONE, BOTTOM, TOP }
+
+    /** Pure-Kotlin classifier for burned-in source text bands (100% JVM unit-testable!). */
+    fun classifyBurnedTextBands(
+        bottomHitFrames: Int,
+        topHitFrames: Int,
+        minHitFrames: Int = 2
+    ): BurnedTextZone = when {
+        bottomHitFrames >= minHitFrames -> BurnedTextZone.BOTTOM
+        topHitFrames >= minHitFrames -> BurnedTextZone.TOP
+        else -> BurnedTextZone.NONE
+    }
+
     /**
-     * Lightweight visual heuristic checking whether the source video likely ALREADY has burned-in
-     * captions in the lower-center band (high-contrast bright+dark edge clusters across multiple frames).
-     * Used ONLY to warn the user honestly against double-stacking subtitles (never claims auto-removal!).
+     * Lightweight visual detector locating existing burned-in captions / lower-thirds on the source video
+     * across 5 sampled frames (lower band y: 72%..92% and upper band y: 6%..22%).
+     * Used BOTH to warn the user honestly AND to automatically shift default subtitles cleanly away from
+     * existing burned text so captions NEVER double-stack unreadably!
      */
-    fun detectExistingBurnedSubtitleRisk(sourcePath: String, durationMs: Long): Boolean {
+    fun detectExistingBurnedTextZone(sourcePath: String, durationMs: Long): BurnedTextZone {
         val retriever = MediaMetadataRetriever()
         return try {
             retriever.setDataSource(sourcePath)
-            val fracs = floatArrayOf(0.22f, 0.48f, 0.74f)
-            var highContrastBandFrames = 0
+            val fracs = floatArrayOf(0.15f, 0.32f, 0.50f, 0.68f, 0.85f)
+            var bottomHits = 0
+            var topHits = 0
             for (f in fracs) {
-                val tsUs = (durationMs * f).toLong().coerceAtLeast(500L) * 1000L
+                val tsUs = (durationMs * f).toLong().coerceAtLeast(400L) * 1000L
                 val bmp = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
                     retriever.getScaledFrameAtTime(tsUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 240, 240)
                 } else {
                     retriever.getFrameAtTime(tsUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
                 } ?: continue
                 try {
-                    val w = bmp.width
-                    val h = bmp.height
-                    val x0 = (w * 0.14f).toInt()
-                    val x1 = (w * 0.86f).toInt()
-                    val y0 = (h * 0.72f).toInt()
-                    val y1 = (h * 0.90f).toInt()
-                    var brightTextPx = 0
-                    var sharpTransitions = 0
-                    var total = 0
-                    for (y in y0 until y1 step 2) {
-                        var prevLuma = -1
-                        for (x in x0 until x1 step 2) {
-                            val c = bmp.getPixel(x, y)
-                            val r = (c shr 16) and 0xFF
-                            val g = (c shr 8) and 0xFF
-                            val b = c and 0xFF
-                            val l = (r * 77 + g * 150 + b * 29) shr 8
-                            if (l > 225) brightTextPx++
-                            if (prevLuma >= 0 && kotlin.math.abs(l - prevLuma) > 135) sharpTransitions++
-                            prevLuma = l
-                            total++
-                        }
-                    }
-                    if (total > 100) {
-                        val brightRatio = brightTextPx.toFloat() / total
-                        val edgeRatio = sharpTransitions.toFloat() / total
-                        // Burned subtitles create sharp white/yellow-on-black text edges inside 1%..24% of the lower band
-                        if (brightRatio in 0.015f..0.28f && edgeRatio >= 0.045f) {
-                            highContrastBandFrames++
-                        }
-                    }
+                    if (hasBurnedTextSignature(bmp, 0.72f, 0.92f)) bottomHits++
+                    if (hasBurnedTextSignature(bmp, 0.06f, 0.22f)) topHits++
                 } finally {
                     bmp.recycle()
                 }
             }
-            highContrastBandFrames >= 2
+            classifyBurnedTextBands(bottomHits, topHits, minHitFrames = 2)
         } catch (_: Throwable) {
-            false
+            BurnedTextZone.NONE
         } finally {
             runCatching { retriever.release() }
         }
     }
+
+    private fun hasBurnedTextSignature(bmp: android.graphics.Bitmap, yStartFrac: Float, yEndFrac: Float): Boolean {
+        val w = bmp.width
+        val h = bmp.height
+        val x0 = (w * 0.14f).toInt().coerceIn(0, w)
+        val x1 = (w * 0.86f).toInt().coerceIn(x0, w)
+        val y0 = (h * yStartFrac).toInt().coerceIn(0, h)
+        val y1 = (h * yEndFrac).toInt().coerceIn(y0, h)
+        var brightTextPx = 0
+        var sharpTransitions = 0
+        var total = 0
+        for (y in y0 until y1 step 2) {
+            var prevLuma = -1
+            for (x in x0 until x1 step 2) {
+                val c = bmp.getPixel(x, y)
+                val r = (c shr 16) and 0xFF
+                val g = (c shr 8) and 0xFF
+                val b = c and 0xFF
+                val l = (r * 77 + g * 150 + b * 29) shr 8
+                if (l > 220) brightTextPx++
+                if (prevLuma >= 0 && kotlin.math.abs(l - prevLuma) > 130) sharpTransitions++
+                prevLuma = l
+                total++
+            }
+        }
+        if (total <= 100) return false
+        val brightRatio = brightTextPx.toFloat() / total
+        val edgeRatio = sharpTransitions.toFloat() / total
+        return brightRatio in 0.014f..0.30f && edgeRatio >= 0.042f
+    }
+
+    fun detectExistingBurnedSubtitleRisk(sourcePath: String, durationMs: Long): Boolean =
+        detectExistingBurnedTextZone(sourcePath, durationMs) != BurnedTextZone.NONE
 
     /**
      * Post-export frame health check: decodes 3 lightweight thumbnails (15%, 50%, 85%) to catch

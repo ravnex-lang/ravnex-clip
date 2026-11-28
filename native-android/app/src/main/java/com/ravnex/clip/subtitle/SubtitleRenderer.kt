@@ -127,6 +127,32 @@ object SubtitleLayoutMath {
     fun effectiveBaseFontPx(textSizePx: Float, canvasWidth: Float, canvasHeight: Float): Float =
         textSizePx * shortEdgeScale(canvasWidth, canvasHeight) * aspectLegibilityMultiplier(canvasWidth, canvasHeight)
 
+    /**
+     * Automatically protects newly burned RAVNEX subtitles from colliding with existing burned-in captions
+     * detected on the source video (`BOTTOM` or `TOP`), ONLY when the user has not set a manual `customVerticalY`!
+     */
+    fun resolveBurnedTextSafeStyle(
+        style: SubtitleStyle,
+        detectedZone: com.ravnex.clip.video.MediaInspector.BurnedTextZone
+    ): Pair<SubtitleStyle, String?> {
+        if (!style.enabled || style.customVerticalY != null) return style to null
+        return when (detectedZone) {
+            com.ravnex.clip.video.MediaInspector.BurnedTextZone.BOTTOM -> {
+                if (style.position == SubtitlePosition.BOTTOM) {
+                    style.copy(customVerticalY = 0.66f) to
+                        "Kaynakta alt gömülü yazı algılandı -> çakışmayı önlemek için altyazı konumu otomatik Y=%66 güvenli banda taşındı."
+                } else style to null
+            }
+            com.ravnex.clip.video.MediaInspector.BurnedTextZone.TOP -> {
+                if (style.position == SubtitlePosition.TOP) {
+                    style.copy(customVerticalY = 0.80f) to
+                        "Kaynakta üst gömülü yazı algılandı -> çakışmayı önlemek için altyazı konumu otomatik alt güvenli banda taşındı."
+                } else style to null
+            }
+            com.ravnex.clip.video.MediaInspector.BurnedTextZone.NONE -> style to null
+        }
+    }
+
     data class SubtitleCoverageStats(
         val cueCount: Int,
         val coveredMs: Long,

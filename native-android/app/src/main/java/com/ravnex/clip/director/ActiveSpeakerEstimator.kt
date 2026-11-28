@@ -40,6 +40,7 @@ object ActiveSpeakerEstimator {
         if (shotFrames.isEmpty()) return emptyList()
 
         val lipWindowByTrack = HashMap<Int, ArrayDeque<Pair<Long, Float>>>()
+        val rgbMotionWindowByTrack = HashMap<Int, ArrayDeque<Pair<Long, Float>>>()
         val results = ArrayList<ActiveSpeakerFrameResult>(shotFrames.size)
 
         for ((ptsUs, obsList) in shotFrames) {
@@ -47,12 +48,17 @@ object ActiveSpeakerEstimator {
             val audioRms = audioRmsByPtsUs[ptsUs] ?: 0f
             val vadActive = audioRms >= 0.14f
 
-            // Update per-track sliding lip history (~750 ms window)
+            // Update per-track sliding lip + mouth-RGB motion history (~850 ms window)
             for (o in realObs) {
                 val q = lipWindowByTrack.getOrPut(o.localTrackId) { ArrayDeque() }
                 q.addLast(ptsUs to o.lipApertureNorm)
-                while (q.isNotEmpty() && ptsUs - q.first().first > 780_000L) {
+                while (q.isNotEmpty() && ptsUs - q.first().first > 850_000L) {
                     q.removeFirst()
+                }
+                val mq = rgbMotionWindowByTrack.getOrPut(o.localTrackId) { ArrayDeque() }
+                mq.addLast(ptsUs to o.lipMotionEnergy)
+                while (mq.isNotEmpty() && ptsUs - mq.first().first > 850_000L) {
+                    mq.removeFirst()
                 }
             }
 
@@ -86,21 +92,24 @@ object ActiveSpeakerEstimator {
                 continue
             }
 
-            // Multi-face shot: score EVERY track on syllabic lip modulation (NOT raw face area!)
+            // Multi-face shot: fuse syllabic lip oscillation + mouth-ROI visual RGB delta (NOT raw face area!)
             val scores = LinkedHashMap<Int, Float>()
             val mods = LinkedHashMap<Int, LipModulationStats>()
             for (o in realObs) {
                 val mod = computeSyllabicModulation(lipWindowByTrack[o.localTrackId])
                 mods[o.localTrackId] = mod
+                val avgMouthRgb = rgbMotionWindowByTrack[o.localTrackId]
+                    ?.takeLast(4)?.map { it.second }?.average()?.toFloat() ?: 0f
                 val speechScore = if (vadActive) {
                     val audioGain = ((audioRms - 0.10f) / 0.55f).coerceIn(0.45f, 1.25f)
-                    // Gently discount extreme yaw profiles where lip contours are partially occluded
                     val visWeight = (1f - (abs(o.headYawDeg) / 110f).coerceIn(0f, 0.35f))
-                    // Penalize sustained wide open mouth without syllabic oscillation (yawn / static smile!)
                     val yawnPenalty = if (mod.isStaticOpenMouth) 0.25f else 1.0f
-                    (mod.speechScore * audioGain * visWeight * yawnPenalty).coerceIn(0f, 2.0f)
+                    // Mouth RGB motion only helps when lip contour is not locked open in a static yawn
+                    val visualMouthBoost = if (!mod.isStaticOpenMouth && avgMouthRgb >= 0.020f) {
+                        ((avgMouthRgb - 0.015f) * 8.5f).coerceIn(0f, 0.55f)
+                    } else 0f
+                    ((mod.speechScore + visualMouthBoost) * audioGain * visWeight * yawnPenalty).coerceIn(0f, 2.0f)
                 } else {
-                    // Audio is silent -> lip movement cannot be credited as spoken audio!
                     0f
                 }
                 scores[o.localTrackId] = speechScore
@@ -115,7 +124,6 @@ object ActiveSpeakerEstimator {
 
             when {
                 !vadActive -> {
-                    // Silent pause: do NOT pick a random speaker; report SILENT so director holds steady or stays wide
                     results += ActiveSpeakerFrameResult(
                         ptsUs = ptsUs,
                         activeTrackId = null,
@@ -125,8 +133,7 @@ object ActiveSpeakerEstimator {
                         reason = "audio_vad_silent"
                     )
                 }
-                topScore < 0.26f -> {
-                    // Audio is active (voiceover / narrator / music / off-screen speaker) but NO visible face has syllabic lip motion!
+                topScore < 0.28f -> {
                     results += ActiveSpeakerFrameResult(
                         ptsUs = ptsUs,
                         activeTrackId = null,
@@ -136,28 +143,27 @@ object ActiveSpeakerEstimator {
                         reason = "offscreen_narrator_or_music_no_lip_sync"
                     )
                 }
-                margin >= 0.22f && topScore >= 0.45f -> {
+                margin >= 0.25f && topScore >= 0.45f -> {
                     results += ActiveSpeakerFrameResult(
                         ptsUs = ptsUs,
                         activeTrackId = top.localTrackId,
                         certainty = SpeakerCertainty.SPEAKING_HIGH,
-                        confidence = (0.76f + (margin * 0.35f)).coerceIn(0.76f, 0.96f),
+                        confidence = (0.78f + (margin * 0.32f)).coerceIn(0.78f, 0.96f),
                         speechScoreByTrack = scores,
                         reason = "av_lip_sync_clear(top=${"%.2f".format(topScore)},margin=${"%.2f".format(margin)})"
                     )
                 }
-                margin >= 0.10f -> {
+                margin >= 0.14f -> {
                     results += ActiveSpeakerFrameResult(
                         ptsUs = ptsUs,
                         activeTrackId = top.localTrackId,
                         certainty = SpeakerCertainty.SPEAKING_MEDIUM,
-                        confidence = (0.58f + margin * 0.50f).coerceIn(0.58f, 0.78f),
+                        confidence = (0.58f + margin * 0.45f).coerceIn(0.58f, 0.78f),
                         speechScoreByTrack = scores,
                         reason = "av_lip_sync_moderate(top=${"%.2f".format(topScore)})"
                     )
                 }
                 else -> {
-                    // Cross-talk (both speaking equally): uncertain winner -> director keeps wide/split or holds current!
                     results += ActiveSpeakerFrameResult(
                         ptsUs = ptsUs,
                         activeTrackId = null,
@@ -173,10 +179,10 @@ object ActiveSpeakerEstimator {
     }
 
     /**
-     * Converts raw per-frame active speaker estimates inside ONE shot into stable, editor-grade
+     * Converts raw per-frame active speaker estimates inside ONE shot into calm, broadcast-grade
      * speaker turns using offline look-ahead:
-     *  - Minimum speech evidence (`evidenceUs`) prevents cutting on brief laughs/reactions ("evet!").
-     *  - Minimum virtual shot dwell (`minDwellUs`) prevents rapid ping-pong back-and-forth.
+     *  - Minimum speech evidence (`0.60s` PRO_DIRECTOR / `0.45s` SPEAKER_CUT) prevents cutting on brief laughs/nods.
+     *  - Minimum virtual shot dwell (`1.80s` PRO_DIRECTOR / `1.20s` SPEAKER_CUT) eliminates rapid ping-ponging!
      *  - Offline look-ahead places the editorial cut cleanly at the START of the confirmed new turn!
      */
     fun planEditorialSpeakerTurns(
@@ -186,13 +192,13 @@ object ActiveSpeakerEstimator {
         if (frameResults.isEmpty()) return emptyList()
 
         val allowEditorialCuts = editMode == DirectorEditMode.PRO_DIRECTOR || editMode == DirectorEditMode.SPEAKER_CUT
-        val minEvidenceUs = if (editMode == DirectorEditMode.SPEAKER_CUT) 300_000L else 420_000L
-        val minDwellUs = if (editMode == DirectorEditMode.SPEAKER_CUT) 800_000L else 1_100_000L
+        val minEvidenceUs = if (editMode == DirectorEditMode.SPEAKER_CUT) 450_000L else 600_000L
+        val minDwellUs = if (editMode == DirectorEditMode.SPEAKER_CUT) 1_200_000L else 1_800_000L
 
-        // Initial speaker chosen via offline look-ahead inside the first ~650 ms of this shot
+        // Initial speaker chosen via offline look-ahead inside the first ~1.0s of this shot (more robust than 650ms!)
         val startPtsUs = frameResults.first().ptsUs
         val initialTarget = frameResults
-            .filter { it.ptsUs - startPtsUs <= 650_000L && it.activeTrackId != null }
+            .filter { it.ptsUs - startPtsUs <= 1_000_000L && it.activeTrackId != null }
             .groupBy { it.activeTrackId!! }
             .maxByOrNull { (_, list) -> list.sumOf { it.confidence.toDouble() } }
             ?.key ?: frameResults.firstOrNull { it.activeTrackId != null }?.activeTrackId
@@ -219,27 +225,25 @@ object ActiveSpeakerEstimator {
             ) {
                 val dwellMet = (r.ptsUs - currentTurnStartUs) >= minDwellUs
                 if (dwellMet) {
-                    // Offline look-ahead: verify candidate holds speech evidence for >= minEvidenceUs without bouncing back
                     var j = i
                     var supportCount = 0
                     var supportWindowUs = 0L
                     var strongHits = 0
-                    while (j < frameResults.size && (frameResults[j].ptsUs - r.ptsUs) <= minEvidenceUs + 220_000L) {
+                    while (j < frameResults.size && (frameResults[j].ptsUs - r.ptsUs) <= minEvidenceUs + 300_000L) {
                         val fj = frameResults[j]
                         if (fj.activeTrackId == candId) {
                             supportCount++
                             supportWindowUs = fj.ptsUs - r.ptsUs
                             if (fj.certainty == SpeakerCertainty.SPEAKING_HIGH) strongHits++
                         } else if (fj.activeTrackId == currentSpeakerId && fj.certainty == SpeakerCertainty.SPEAKING_HIGH) {
-                            // Bounced right back to current speaker -> brief reaction, ignore!
                             supportCount = 0
                             break
                         }
                         j++
                     }
 
-                    val confirmedTurn = (supportWindowUs >= minEvidenceUs && supportCount >= 2) ||
-                        (strongHits >= 2 && supportWindowUs >= minEvidenceUs * 0.72f)
+                    val confirmedTurn = (supportWindowUs >= minEvidenceUs && supportCount >= 3) ||
+                        (strongHits >= 2 && supportCount >= 2 && supportWindowUs >= minEvidenceUs * 0.78f)
                     if (confirmedTurn) {
                         currentSpeakerId = candId
                         currentTurnStartUs = r.ptsUs

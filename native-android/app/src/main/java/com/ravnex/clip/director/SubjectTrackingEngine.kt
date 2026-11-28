@@ -104,7 +104,7 @@ object SubjectTrackingEngine {
         shotId: Int,
         frameDetections: List<Pair<Long, List<DetectedFaceSample>>>,
         rgbByPtsUs: Map<Long, DecodedRgbFrame> = emptyMap(),
-        maxOcclusionCoastUs: Long = 450_000L
+        maxOcclusionCoastUs: Long = 1_100_000L
     ): ShotTrackingOutput {
         if (frameDetections.isEmpty()) {
             return ShotTrackingOutput(shotId, emptyList(), emptyMap(), 0)
@@ -116,17 +116,34 @@ object SubjectTrackingEngine {
         var nextLocalId = 1
         var prevTrackCount = 0
         var idSwitchEvents = 0
+        var prevRgbFrame: DecodedRgbFrame? = null
 
         for ((ptsUs, rawFaces) in frameDetections.sortedBy { it.first }) {
             val rgbFrame = rgbByPtsUs[ptsUs]
             val faces = rawFaces.filter { it.normW >= 0.030f && it.normH >= 0.036f }
 
-            // Predict all active tracks forward using constant-velocity model (damped during occlusion)
+            // Predict all active tracks forward using damped constant-velocity model.
+            // During temporary occlusion (missCount > 0), clamp drift strictly within ±3.5% of last REAL sighting
+            // so a stationary person turning into side profile NEVER causes the track to wander off-subject!
             for (tr in activeTracks) {
                 val dtSec = ((ptsUs - tr.lastPtsUs).coerceIn(0L, 1_000_000L)) / 1_000_000f
-                val damp = if (tr.missCount > 0) 0.55f else 0.85f
-                tr.cx = (tr.cx + tr.vx * dtSec * damp).coerceIn(0.02f, 0.98f)
-                tr.cy = (tr.cy + tr.vy * dtSec * damp).coerceIn(0.02f, 0.98f)
+                val damp = if (tr.missCount > 0) 0.25f else 0.78f
+                val predX = (tr.cx + tr.vx * dtSec * damp).coerceIn(0.02f, 0.98f)
+                val predY = (tr.cy + tr.vy * dtSec * damp).coerceIn(0.02f, 0.98f)
+                if (tr.missCount > 0) {
+                    val lastReal = tr.observations.lastOrNull { !it.isCoastedOcclusion }
+                    if (lastReal != null) {
+                        tr.cx = predX.coerceIn(lastReal.faceCenterX - 0.035f, lastReal.faceCenterX + 0.035f)
+                        tr.cy = predY.coerceIn(lastReal.faceCenterY - 0.030f, lastReal.faceCenterY + 0.030f)
+                    } else {
+                        tr.cx = predX; tr.cy = predY
+                    }
+                    tr.vx *= 0.45f
+                    tr.vy *= 0.45f
+                } else {
+                    tr.cx = predX
+                    tr.cy = predY
+                }
                 tr.lastPtsUs = ptsUs
             }
 
@@ -164,7 +181,7 @@ object SubjectTrackingEngine {
             val highConfIdx = faces.indices.filter { faces[it].normW >= 0.048f && abs(faces[it].headYawDeg) <= 42f }
             val lowConfIdx = faces.indices.filter { it !in highConfIdx }
             runAssociationPass(highConfIdx, maxCost = 0.72f)
-            runAssociationPass(lowConfIdx, maxCost = 0.85f)
+            runAssociationPass(lowConfIdx, maxCost = 0.88f)
 
             val frameObs = obsByTime.getOrPut(ptsUs) { mutableListOf() }
 
@@ -172,15 +189,15 @@ object SubjectTrackingEngine {
             for ((tr, di) in assignments) {
                 val f = faces[di]
                 val dtSec = ((ptsUs - tr.lastSeenPtsUs).coerceAtLeast(16_000L)) / 1_000_000f
-                val prevObs = tr.observations.lastOrNull()
+                val prevObs = tr.observations.lastOrNull { !it.isCoastedOcclusion }
                 val rawVx = if (prevObs != null) (f.normX - prevObs.faceCenterX) / dtSec else 0f
                 val rawVy = if (prevObs != null) (f.normY - prevObs.faceCenterY) / dtSec else 0f
-                tr.vx = (tr.vx * 0.45f + rawVx * 0.55f).coerceIn(-1.2f, 1.2f)
-                tr.vy = (tr.vy * 0.45f + rawVy * 0.55f).coerceIn(-0.9f, 0.9f)
+                tr.vx = (tr.vx * 0.50f + rawVx * 0.50f).coerceIn(-1.1f, 1.1f)
+                tr.vy = (tr.vy * 0.50f + rawVy * 0.50f).coerceIn(-0.85f, 0.85f)
                 tr.cx = f.normX
                 tr.cy = f.normY
-                tr.w = tr.w * 0.35f + f.normW * 0.65f
-                tr.h = tr.h * 0.35f + f.normH * 0.65f
+                tr.w = tr.w * 0.45f + f.normW * 0.55f
+                tr.h = tr.h * 0.45f + f.normH * 0.55f
                 tr.lastSeenPtsUs = ptsUs
                 tr.missCount = 0
                 tr.hitCount++
@@ -192,7 +209,16 @@ object SubjectTrackingEngine {
                 }
 
                 val lipDelta = if (prevObs != null) abs(f.lipApertureNorm - prevObs.lipApertureNorm) else 0f
-                val (fcx, fcy) = computeHeadShouldersFramingAnchor(f)
+                val mouthRgbDelta = if (prevRgbFrame != null && rgbFrame != null && prevObs != null &&
+                    abs(f.normX - prevObs.faceCenterX) < 0.045f && abs(f.normY - prevObs.faceCenterY) < 0.045f
+                ) {
+                    computeMouthRoiRgbDelta(prevRgbFrame!!, rgbFrame, f)
+                } else 0f
+                val combinedLipEnergy = max(lipDelta, mouthRgbDelta * 0.45f)
+
+                // Use wobble-free stable head+shoulders center (ZERO per-frame yaw rocking!)
+                val stableAnchorX = f.normX.coerceIn(0.06f, 0.94f)
+                val stableAnchorY = (f.normY + f.normH * 0.14f).coerceIn(0.18f, 0.72f)
                 val obs = SubjectObservation(
                     ptsUs = ptsUs,
                     shotId = shotId,
@@ -201,12 +227,12 @@ object SubjectTrackingEngine {
                     faceCenterY = f.normY,
                     faceW = f.normW,
                     faceH = f.normH,
-                    frameCenterX = fcx,
-                    frameCenterY = fcy,
+                    frameCenterX = stableAnchorX,
+                    frameCenterY = stableAnchorY,
                     headYawDeg = f.headYawDeg,
                     headRollDeg = f.headRollDeg,
                     lipApertureNorm = f.lipApertureNorm,
-                    lipMotionEnergy = lipDelta,
+                    lipMotionEnergy = combinedLipEnergy,
                     confidence = estimateDetectionConfidence(f),
                     isCoastedOcclusion = false,
                     isCornerWebcam = isCornerWebcamBox(f)
@@ -219,16 +245,16 @@ object SubjectTrackingEngine {
             for (di in faces.indices) {
                 if (di in matchedDetIndices) continue
                 val f = faces[di]
-                // Estimate spurious ID switch if a brand-new track spawns right next to a recently vanished track
                 val nearLost = activeTracks.any {
                     it.localTrackId !in matchedTrackIds &&
-                        it.missCount in 1..2 &&
+                        it.missCount in 1..3 &&
                         hypot((it.cx - f.normX).toDouble(), (it.cy - f.normY).toDouble()) < 0.14
                 }
                 if (nearLost) idSwitchEvents++
 
                 val id = nextLocalId++
-                val (fcx, fcy) = computeHeadShouldersFramingAnchor(f)
+                val stableAnchorX = f.normX.coerceIn(0.06f, 0.94f)
+                val stableAnchorY = (f.normY + f.normH * 0.14f).coerceIn(0.18f, 0.72f)
                 val obs = SubjectObservation(
                     ptsUs = ptsUs,
                     shotId = shotId,
@@ -237,8 +263,8 @@ object SubjectTrackingEngine {
                     faceCenterY = f.normY,
                     faceW = f.normW,
                     faceH = f.normH,
-                    frameCenterX = fcx,
-                    frameCenterY = fcy,
+                    frameCenterX = stableAnchorX,
+                    frameCenterY = stableAnchorY,
                     headYawDeg = f.headYawDeg,
                     headRollDeg = f.headRollDeg,
                     lipApertureNorm = f.lipApertureNorm,
@@ -266,7 +292,7 @@ object SubjectTrackingEngine {
                 frameObs += obs
             }
 
-            // Coast briefly occluded tracks (<= maxOcclusionCoastUs) with lowered confidence & gently widened box; expire stale tracks
+            // Coast briefly occluded tracks (<= maxOcclusionCoastUs) strictly anchored near last real sighting; expire stale tracks
             val iter = activeTracks.iterator()
             while (iter.hasNext()) {
                 val tr = iter.next()
@@ -275,23 +301,22 @@ object SubjectTrackingEngine {
                 val occludedUs = ptsUs - tr.lastSeenPtsUs
                 if (occludedUs <= maxOcclusionCoastUs && tr.hitCount >= 2) {
                     val decay = (1f - occludedUs.toFloat() / maxOcclusionCoastUs.toFloat()).coerceIn(0.25f, 0.72f)
-                    val last = tr.observations.lastOrNull()
+                    val last = tr.observations.lastOrNull { !it.isCoastedOcclusion } ?: tr.observations.lastOrNull()
                     val coastObs = SubjectObservation(
                         ptsUs = ptsUs,
                         shotId = shotId,
                         localTrackId = tr.localTrackId,
                         faceCenterX = tr.cx,
                         faceCenterY = tr.cy,
-                        // Widen face extent slightly during occlusion so crop safely widens instead of zooming in!
-                        faceW = (tr.w * 1.12f).coerceAtMost(0.55f),
-                        faceH = (tr.h * 1.12f).coerceAtMost(0.65f),
+                        faceW = (tr.w * 1.06f).coerceAtMost(0.55f),
+                        faceH = (tr.h * 1.06f).coerceAtMost(0.65f),
                         frameCenterX = tr.cx,
-                        frameCenterY = (tr.cy + tr.h * 0.14f).coerceIn(0.15f, 0.78f),
+                        frameCenterY = (tr.cy + tr.h * 0.14f).coerceIn(0.18f, 0.72f),
                         headYawDeg = last?.headYawDeg ?: 0f,
                         headRollDeg = last?.headRollDeg ?: 0f,
                         lipApertureNorm = 0f,
                         lipMotionEnergy = 0f,
-                        confidence = 0.42f * decay,
+                        confidence = 0.45f * decay,
                         isCoastedOcclusion = true,
                         isCornerWebcam = last?.isCornerWebcam ?: false
                     )
@@ -303,6 +328,7 @@ object SubjectTrackingEngine {
                 }
             }
             prevTrackCount = activeTracks.size
+            if (rgbFrame != null) prevRgbFrame = rgbFrame
         }
 
         val allTracks = (finishedTracks + activeTracks).map { tr ->
@@ -497,4 +523,42 @@ object SubjectTrackingEngine {
         val inV = f.normY <= 0.34f || f.normY >= 0.66f
         return inH && inV && f.normW in 0.04f..0.22f && f.normH <= 0.34f
     }
+
+    /**
+     * Measures normalized temporal RGB change inside the lower-face mouth ROI (relative to upper forehead baseline
+     * to reject lighting/exposure changes), providing real-video speech articulation cues even under profile yaw.
+     */
+    private fun computeMouthRoiRgbDelta(prev: DecodedRgbFrame, cur: DecodedRgbFrame, f: DetectedFaceSample): Float {
+        if (prev.width != cur.width || prev.height != cur.height || prev.width < 32 || prev.height < 18) return 0f
+        val w = prev.width
+        val h = prev.height
+        val x0 = ((f.normX - f.normW * 0.28f) * w).toInt().coerceIn(0, w - 1)
+        val x1 = ((f.normX + f.normW * 0.28f) * w).toInt().coerceIn(x0 + 1, w)
+        val mouthY0 = ((f.normY + f.normH * 0.12f) * h).toInt().coerceIn(0, h - 1)
+        val mouthY1 = ((f.normY + f.normH * 0.44f) * h).toInt().coerceIn(mouthY0 + 1, h)
+        val browY0 = ((f.normY - f.normH * 0.38f) * h).toInt().coerceIn(0, h - 1)
+        val browY1 = ((f.normY - f.normH * 0.10f) * h).toInt().coerceIn(browY0 + 1, h)
+
+        fun boxMad(yStart: Int, yEnd: Int): Float {
+            var sum = 0L
+            var cnt = 0
+            for (y in yStart until yEnd) {
+                for (x in x0 until x1) {
+                    val idx = (y * w + x) * 3
+                    if (idx + 2 >= prev.rgb.size || idx + 2 >= cur.rgb.size) continue
+                    sum += abs((prev.rgb[idx].toInt() and 0xFF) - (cur.rgb[idx].toInt() and 0xFF)) +
+                        abs((prev.rgb[idx + 1].toInt() and 0xFF) - (cur.rgb[idx + 1].toInt() and 0xFF)) +
+                        abs((prev.rgb[idx + 2].toInt() and 0xFF) - (cur.rgb[idx + 2].toInt() and 0xFF))
+                    cnt++
+                }
+            }
+            return if (cnt > 0) sum.toFloat() / (cnt * 3f * 255f) else 0f
+        }
+
+        val mouthMad = boxMad(mouthY0, mouthY1)
+        val browMad = boxMad(browY0, browY1)
+        // Subtract forehead baseline motion/lighting drift so only genuine mouth articulation scores positively
+        return (mouthMad - browMad * 0.65f).coerceIn(0f, 0.35f)
+    }
 }
+

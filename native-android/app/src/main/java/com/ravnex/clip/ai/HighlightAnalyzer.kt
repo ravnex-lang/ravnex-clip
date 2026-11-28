@@ -295,9 +295,9 @@ object HighlightSelectionMath {
             var start = 0L
             while (start + hardMinMs <= safeDur) {
                 val rawEnd = (start + targetLen).coerceAtMost(safeDur)
-                var snappedStart = snapToNearestBoundary(start, boundaries, 2_000L)
+                var snappedStart = snapToNearestBoundary(start, boundaries, 3_200L)
                     .coerceIn(0L, (safeDur - hardMinMs).coerceAtLeast(0L))
-                var snappedEnd = snapToNearestBoundary(rawEnd, boundaries, 2_400L)
+                var snappedEnd = snapToNearestBoundary(rawEnd, boundaries, 3_600L)
                     .coerceIn(snappedStart + hardMinMs, (snappedStart + hardMaxMs).coerceAtMost(safeDur))
 
                 if (rmsEnvelope.isNotEmpty() && windowMs > 0) {
@@ -320,6 +320,16 @@ object HighlightSelectionMath {
                     val hasStartPause = pauseTimestampsMs.any { abs(it - snappedStart) <= 850L }
                     val hasEndPause = pauseTimestampsMs.any { abs(it - snappedEnd) <= 850L }
 
+                    // Penalize cutting directly through active speech (mid-word / mid-sentence cuts!)
+                    val startEdgeRms = if (snappedStart > 350L && rmsEnvelope.isNotEmpty() && windowMs > 0) {
+                        averageEnergy(rmsEnvelope, windowMs, (snappedStart - 180L).coerceAtLeast(0L), (snappedStart + 180L).coerceAtMost(safeDur))
+                    } else 0f
+                    val endEdgeRms = if (snappedEnd < safeDur - 350L && rmsEnvelope.isNotEmpty() && windowMs > 0) {
+                        averageEnergy(rmsEnvelope, windowMs, (snappedEnd - 180L).coerceAtLeast(0L), (snappedEnd + 180L).coerceAtMost(safeDur))
+                    } else 0f
+                    val midSpeechCutPenalty = (if (!hasStartPause && startEdgeRms >= 0.24f) 10f else 0f) +
+                        (if (!hasEndPause && endEdgeRms >= 0.24f) 10f else 0f)
+
                     // 5 normalized factors in [0..100]
                     val narrFactor = (activeSpeechRatio * 75f + (if (hasStartPause) 15f else 0f) + (if (hasEndPause) 10f else 0f)).coerceIn(0f, 100f)
                     val hookFactor = (hookEnergy * 95f + (if (hasStartPause) 12f else 0f)).coerceIn(0f, 100f)
@@ -329,7 +339,7 @@ object HighlightSelectionMath {
 
                     val deadAirPenalty = ((1f - activeSpeechRatio) * 14f).coerceAtMost(12f)
                     val rawScore = (narrFactor * wNarr + hookFactor * wHook + payoffFactor * wPayoff +
-                        avFactor * wAv + uniqFactor * wUniq - deadAirPenalty).coerceIn(40f, 96f)
+                        avFactor * wAv + uniqFactor * wUniq - deadAirPenalty - midSpeechCutPenalty).coerceIn(32f, 96f)
 
                     val reason = when {
                         hookEnergy > 0.52f && sceneCount >= 1 -> "Güçlü giriş, aktif konuşma yoğunluğu ve sahne geçişi"
@@ -402,9 +412,17 @@ object HighlightSelectionMath {
         }
     }
 
+    private val TR_CONTINUATION_STARTERS = setOf(
+        "ve", "ama", "fakat", "ancak", "çünkü", "lakin", "veya", "ya", "de", "da", "ki", "yani", "hatta"
+    )
+    private val TR_DANGLING_ENDERS = setOf(
+        "ve", "ama", "fakat", "ancak", "çünkü", "ile", "için", "bir", "bu", "şu", "o", "ki", "ya", "hem", "diye", "gibi", "kadar", "veya"
+    )
+
     /**
-     * Snaps AI-selected start/end timestamps cleanly to nearby cue sentence endings with natural 100–250ms breath
-     * buffers strictly bounded by `[minSec..maxSec]` so sentences are NEVER cut mid-word.
+     * Snaps AI/local start/end timestamps cleanly to complete Turkish sentence boundaries (terminal punctuation
+     * OR natural >= 420ms inter-cue speech pause) within ±4.5s, strictly bounded by `[minSec..maxSec]`,
+     * avoiding mid-sentence continuation starters (`ve/ama/çünkü`) and dangling ending words!
      */
     fun snapProposalToCueBoundaries(
         proposal: AiHighlightProposal,
@@ -418,25 +436,58 @@ object HighlightSelectionMath {
         val maxMs = (maxSec * 1000L).coerceAtLeast(minMs)
 
         val sortedCues = cues.sortedBy { it.startMs }
-        val nearStarts = sortedCues.filter { abs(it.startMs - proposal.startMs) <= 2_500L }
-        val sentenceStart = nearStarts.firstOrNull { c ->
-            val idx = sortedCues.indexOf(c)
-            idx == 0 || (idx > 0 && sortedCues[idx - 1].text.trim().lastOrNull() in setOf('.', '!', '?'))
+
+        fun firstWordOf(cue: SubtitleCue): String =
+            cue.text.trim().lowercase(TR_LOCALE).replace(Regex("[^a-zçğıöşü0-9\\s]"), " ")
+                .trim().substringBefore(' ')
+
+        fun lastWordOf(cue: SubtitleCue): String =
+            cue.text.trim().lowercase(TR_LOCALE).replace(Regex("[^a-zçğıöşü0-9\\s]"), " ")
+                .trim().substringAfterLast(' ')
+
+        fun isSentenceBreakBefore(idx: Int): Boolean {
+            if (idx <= 0) return true
+            val prev = sortedCues[idx - 1]
+            val cur = sortedCues[idx]
+            val endsPunct = prev.text.trim().lastOrNull() in setOf('.', '!', '?', '…')
+            val longPause = (cur.startMs - prev.endMs) >= 420L
+            return endsPunct || longPause
         }
-        val bestStartCue = sentenceStart ?: nearStarts.minByOrNull { abs(it.startMs - proposal.startMs) }
-        val rawStart = bestStartCue?.let { (it.startMs - 120L).coerceAtLeast(0L) } ?: proposal.startMs
+
+        fun isSentenceEndAt(idx: Int): Boolean {
+            val cur = sortedCues[idx]
+            val endsPunct = cur.text.trim().lastOrNull() in setOf('.', '!', '?', '…')
+            val longPauseAfter = idx == sortedCues.lastIndex || (sortedCues[idx + 1].startMs - cur.endMs) >= 420L
+            return endsPunct || longPauseAfter
+        }
+
+        // 1. Choose best complete-sentence start within ±4.5s
+        val nearStartIndices = sortedCues.indices.filter { abs(sortedCues[it].startMs - proposal.startMs) <= 4_500L }
+        val bestStartIdx = nearStartIndices.minByOrNull { idx ->
+            val distSec = abs(sortedCues[idx].startMs - proposal.startMs) / 1000.0
+            val breakBonus = if (isSentenceBreakBefore(idx)) -4.0 else 0.0
+            val contPenalty = if (firstWordOf(sortedCues[idx]) in TR_CONTINUATION_STARTERS) 3.5 else 0.0
+            distSec + breakBonus + contPenalty
+        }
+        val rawStart = bestStartIdx?.let { (sortedCues[it].startMs - 140L).coerceAtLeast(0L) } ?: proposal.startMs
         val newStart = rawStart.coerceIn(0L, (durationMs - 2_000L).coerceAtLeast(0L))
 
-        val nearEnds = sortedCues.filter {
-            abs(it.endMs - proposal.endMs) <= 3_200L &&
-                (it.endMs + 180L).coerceAtMost(durationMs) >= newStart + minMs &&
-                it.endMs <= (newStart + maxMs).coerceAtMost(durationMs)
+        // 2. Choose best complete-sentence end within ±4.5s strictly respecting [minMs..maxMs]
+        val nearEndIndices = sortedCues.indices.filter { idx ->
+            val endWithBreath = (sortedCues[idx].endMs + 200L).coerceAtMost(durationMs)
+            abs(sortedCues[idx].endMs - proposal.endMs) <= 4_500L &&
+                endWithBreath >= newStart + minMs &&
+                sortedCues[idx].endMs <= (newStart + maxMs).coerceAtMost(durationMs)
         }
-        val punctEnd = nearEnds.filter { it.text.trim().lastOrNull() in setOf('.', '!', '?') }
-            .minByOrNull { abs(it.endMs - proposal.endMs) }
-        val bestEndCue = punctEnd ?: nearEnds.minByOrNull { abs(it.endMs - proposal.endMs) }
+        val bestEndIdx = nearEndIndices.minByOrNull { idx ->
+            val distSec = abs(sortedCues[idx].endMs - proposal.endMs) / 1000.0
+            val punctBonus = if (sortedCues[idx].text.trim().lastOrNull() in setOf('.', '!', '?', '…')) -4.8 else 0.0
+            val pauseBonus = if (isSentenceEndAt(idx)) -2.5 else 0.0
+            val danglePenalty = if (lastWordOf(sortedCues[idx]) in TR_DANGLING_ENDERS) 4.2 else 0.0
+            distSec + punctBonus + pauseBonus + danglePenalty
+        }
 
-        val rawEnd = bestEndCue?.let { (it.endMs + 180L).coerceAtMost(durationMs) } ?: proposal.endMs
+        val rawEnd = bestEndIdx?.let { (sortedCues[it].endMs + 200L).coerceAtMost(durationMs) } ?: proposal.endMs
         var newEnd = rawEnd.coerceIn(newStart + 2_000L, durationMs)
         if (newEnd - newStart > maxMs) newEnd = (newStart + maxMs).coerceAtMost(durationMs)
         return proposal.copy(startMs = newStart, endMs = newEnd)

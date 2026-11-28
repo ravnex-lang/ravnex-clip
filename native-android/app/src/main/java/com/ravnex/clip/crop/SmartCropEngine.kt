@@ -743,24 +743,26 @@ object CropTrackMath {
             return NormalizedCropRect(0f, 0f, 1f, 1f)
         }
 
-        // Generous union across the scene covering heads, shoulders, gestures & any salient nearby object
-        var minX = allProminent.minOf { (it.normX - it.normW * (0.85f + faceSafeMargin * 0.55f)).coerceAtLeast(0f) }
-        var maxX = allProminent.maxOf { (it.normX + it.normW * (0.85f + faceSafeMargin * 0.55f)).coerceAtMost(1f) }
-        // Also respect salient foreground objects (laptops, props, screens) when present in >= 35% of frames
+        // Robust union across prominent subjects (5th/95th percentiles ignore single-frame detector glitches)
+        val leftEdges = allProminent.map { (it.normX - it.normW * (0.72f + faceSafeMargin * 0.45f)).coerceAtLeast(0f) }.sorted()
+        val rightEdges = allProminent.map { (it.normX + it.normW * (0.72f + faceSafeMargin * 0.45f)).coerceAtMost(1f) }.sorted()
+        var minX = leftEdges[(leftEdges.size * 0.05f).toInt().coerceIn(0, leftEdges.lastIndex)]
+        var maxX = rightEdges[(rightEdges.size * 0.95f).toInt().coerceIn(0, rightEdges.lastIndex)]
+        // Also respect salient foreground objects (laptops, props, screens) when present in >= 40% of frames
         val boxes = sceneObservations.mapNotNull { it.salientBox }
-        if (boxes.size >= (sceneObservations.size * 0.35f).toInt().coerceAtLeast(1)) {
+        if (boxes.size >= (sceneObservations.size * 0.40f).toInt().coerceAtLeast(1)) {
             val sMinX = boxes.map { it.left }.sorted()[boxes.size / 4]
             val sMaxX = boxes.map { it.left + it.width }.sorted()[(boxes.size * 3) / 4]
             minX = min(minX, sMinX).coerceIn(0f, 1f)
             maxX = max(maxX, sMaxX).coerceIn(0f, 1f)
         }
 
-        val spanW = (maxX - minX).coerceIn(0.45f, 1.0f)
-        // If subjects span >= 88% of width, keep full 1.0 width cleanly without tiny asymmetric trimming
-        if (spanW >= 0.88f) {
+        val spanW = (maxX - minX).coerceIn(0.42f, 1.0f)
+        // If subjects span >= 90% of width, keep full 1.0 width cleanly without tiny asymmetric trimming
+        if (spanW >= 0.90f) {
             return NormalizedCropRect(0f, 0f, 1f, 1f)
         }
-        val targetW = (spanW + 0.06f).coerceIn(0.50f, 1.0f)
+        val targetW = (spanW + 0.04f).coerceIn(0.46f, 1.0f)
         val center = (minX + maxX) / 2f
         val left = (center - targetW / 2f).coerceIn(0f, (1f - targetW).coerceAtLeast(0f))
         return NormalizedCropRect(left = left, top = 0f, width = targetW, height = 1f)
@@ -1929,8 +1931,8 @@ object CropTrackMath {
 
         var left = (focusX - cropW / 2f).coerceIn(0f, (1f - cropW).coerceAtLeast(0f))
         val anchorFrac = when {
-            faceH > 0.02f && targetAspect < 1.0f -> 0.37f
-            faceH > 0.02f -> 0.41f
+            faceH > 0.02f && targetAspect < 1.0f -> 0.36f
+            faceH > 0.02f -> 0.40f
             else -> 0.44f
         }
         var top = (focusY - cropH * anchorFrac).coerceIn(0f, (1f - cropH).coerceAtLeast(0f))
@@ -1944,7 +1946,7 @@ object CropTrackMath {
             left = left.coerceIn(0f, (1f - cropW).coerceAtLeast(0f))
         }
         if (faceH > 0.02f) {
-            val padTop = faceH * (0.55f + marginFactor * 0.65f)
+            val padTop = faceH * (0.68f + marginFactor * 0.65f)
             val padBot = faceH * (0.55f + marginFactor * 0.45f)
             val reqTop = (focusY - padTop).coerceAtLeast(0f)
             val reqBot = (focusY + padBot).coerceAtMost(1f)

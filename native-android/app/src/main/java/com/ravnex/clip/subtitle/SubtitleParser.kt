@@ -251,25 +251,39 @@ object SubtitleParser {
         return enforceNonOverlapping(out)
     }
 
-    /** Guarantees strictly non-overlapping monotonic subtitle cues (prevents double-layered caption collision!). */
+    /** Guarantees strictly non-overlapping monotonic subtitle cues & clamped word timing (prevents double-layered caption collision!). */
     fun enforceNonOverlapping(cues: List<SubtitleCue>): List<SubtitleCue> {
-        if (cues.size <= 1) return cues
+        if (cues.isEmpty()) return cues
         val sorted = cues.sortedBy { it.startMs }
         val out = mutableListOf<SubtitleCue>()
-        for (c in sorted) {
+        for (raw in sorted) {
+            var c = raw
             val prev = out.lastOrNull()
-            if (prev != null && c.startMs < prev.endMs) {
-                val fixedPrevEnd = (c.startMs - 20L).coerceAtLeast(prev.startMs + 120L)
-                out[out.lastIndex] = prev.copy(endMs = fixedPrevEnd)
-                val fixedStart = maxOf(c.startMs, fixedPrevEnd + 10L)
-                if (c.endMs > fixedStart + 100L) {
-                    out += c.copy(startMs = fixedStart)
+            if (prev != null && c.startMs < prev.endMs + 25L) {
+                val fixedPrevEnd = (c.startMs - 25L).coerceAtLeast(prev.startMs + 140L)
+                out[out.lastIndex] = clampWordsToCue(prev.copy(endMs = fixedPrevEnd))
+                val fixedStart = maxOf(c.startMs, fixedPrevEnd + 20L)
+                if (c.endMs > fixedStart + 120L) {
+                    c = c.copy(startMs = fixedStart)
+                } else {
+                    continue
                 }
-            } else {
-                out += c
             }
+            out += clampWordsToCue(c)
         }
         return out
+    }
+
+    private fun clampWordsToCue(cue: SubtitleCue): SubtitleCue {
+        if (cue.words.isEmpty()) return cue
+        var cursor = cue.startMs
+        val fixedWords = cue.words.map { w ->
+            val ws = w.startMs.coerceIn(cursor, (cue.endMs - 40L).coerceAtLeast(cursor))
+            val we = w.endMs.coerceIn(ws + 40L, maxOf(ws + 40L, cue.endMs))
+            cursor = ws
+            w.copy(startMs = ws, endMs = we)
+        }
+        return cue.copy(words = fixedWords)
     }
 
     fun filterHallucinations(cues: List<SubtitleCue>): List<SubtitleCue> {
@@ -301,21 +315,27 @@ object SubtitleParser {
         val sliced = globalCues.mapNotNull { cue ->
             if (cue.endMs <= clipStartMs || cue.startMs >= clipEndMs) return@mapNotNull null
             var relStart = (cue.startMs - clipStartMs).coerceIn(0L, clipDur)
-            var relEnd = (cue.endMs - clipStartMs).coerceIn(relStart + 120L, clipDur)
-            if (relEnd <= relStart) return@mapNotNull null
+            var relEnd = (cue.endMs - clipStartMs).coerceIn(relStart, clipDur)
+            if (relEnd - relStart < 120L) {
+                // Drop tiny unreadable clipped boundary slivers (< 120ms) instead of flashing ghost words!
+                if (cue.words.isEmpty()) return@mapNotNull null
+                relEnd = (relStart + 180L).coerceAtMost(clipDur)
+                if (relEnd <= relStart) return@mapNotNull null
+            }
             val relWords = cue.words.mapNotNull { w ->
                 if (w.endMs <= clipStartMs || w.startMs >= clipEndMs) null
-                else SubtitleWord(
-                    text = w.text,
-                    startMs = (w.startMs - clipStartMs).coerceIn(0L, clipDur),
-                    endMs = (w.endMs - clipStartMs).coerceIn(0L, clipDur)
-                )
+                else {
+                    val ws = (w.startMs - clipStartMs).coerceIn(0L, clipDur)
+                    val we = (w.endMs - clipStartMs).coerceIn(ws + 40L, maxOf(ws + 40L, clipDur)).coerceAtMost(clipDur)
+                    SubtitleWord(text = w.text, startMs = ws, endMs = we)
+                }
             }
-            // If clip boundary sliced mid-cue, synchronize cue text & bounds with surviving words so
-            // pagination never drops words or leaves blank trailing frames!
+            // If clip boundary sliced mid-cue and ZERO words survived inside the clip, skip the ghost cue!
+            if (cue.words.isNotEmpty() && relWords.isEmpty()) return@mapNotNull null
+
             val syncedText = if (cue.words.isNotEmpty() && relWords.isNotEmpty() && relWords.size < cue.words.size) {
                 relStart = minOf(relStart, relWords.first().startMs)
-                relEnd = maxOf(relEnd, relWords.last().endMs).coerceIn(relStart + 120L, clipDur)
+                relEnd = maxOf(relEnd, relWords.last().endMs).coerceIn(relStart + 160L, clipDur)
                 relWords.joinToString(" ") { it.text }.replace(Regex("\\s+([,.!?;:…])"), "$1").trim()
             } else {
                 cue.text

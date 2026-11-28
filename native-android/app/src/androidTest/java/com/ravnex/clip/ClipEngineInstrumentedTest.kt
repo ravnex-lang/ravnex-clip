@@ -1073,4 +1073,220 @@ class ClipEngineInstrumentedTest {
             cropEngine.close()
         }
     }
+
+    /**
+     * V4.2 Critical Quality Fix — Real Open-Licensed Live-Action Footage A/B Comparison (V4.1 Legacy vs V4.2-Fixed):
+     * Runs REAL Android ML Kit Face Detection, ShotDetectionEngine, LayoutDirector, and GPU ClipRenderEngine
+     * on real live-action cinema, dialogue, solo podium + passerby, 6-person panel, walking tracking-shot, and
+     * source-with-burned-captions MP4s, exporting side-by-side comparable 1080x1920 MP4s & full 7-metric JSON!
+     */
+    @Test
+    fun v42RealFootageCinemaInterviewPanelAbComparison() = runBlocking {
+        val ctx = InstrumentationRegistry.getInstrumentation().targetContext
+        val e2eDir = File(ctx.filesDir, "e2e")
+        val outDir = File(ctx.filesDir, "e2e_real_ab").apply { mkdirs() }
+
+        data class RealClipCase(
+            val key: String,
+            val fileName: String,
+            val maxDurMs: Long,
+            val contentType: VideoContentType,
+            val expectedNoFalseCuts: Boolean,
+            val expectedNoSplit: Boolean,
+            val expectedNoBlur: Boolean
+        )
+
+        val cases = listOf(
+            RealClipCase("cinema_cuts", "real_cinema_cuts.mp4", 12_000L, VideoContentType.AUTO, expectedNoFalseCuts = false, expectedNoSplit = true, expectedNoBlur = false),
+            RealClipCase("dialogue_bridge", "real_dialogue_bridge.mp4", 12_000L, VideoContentType.AUTO, expectedNoFalseCuts = true, expectedNoSplit = true, expectedNoBlur = true),
+            RealClipCase("panel_passerby", "real_panel_passerby.mp4", 12_000L, VideoContentType.AUTO, expectedNoFalseCuts = true, expectedNoSplit = true, expectedNoBlur = true),
+            RealClipCase("panel_6person", "real_panel_6person.mp4", 16_000L, VideoContentType.ENTERTAINMENT_MULTI, expectedNoFalseCuts = false, expectedNoSplit = true, expectedNoBlur = false),
+            RealClipCase("cinema_walking", "real_cinema_walking.mp4", 10_000L, VideoContentType.AUTO, expectedNoFalseCuts = true, expectedNoSplit = true, expectedNoBlur = true)
+        )
+
+        fun planStatsJson(plan: com.ravnex.clip.crop.CropPlanResult, clipDurMs: Long): org.json.JSONObject {
+            val track = plan.track.sortedBy { it.timeMs }
+            var nonCutMoves = 0
+            var smoothPathX = 0.0
+            var splitMs = 0L
+            var blurMs = 0L
+            for (i in track.indices) {
+                val cur = track[i]
+                val nextT = if (i + 1 < track.size) track[i + 1].timeMs else clipDurMs
+                val dt = (nextT - cur.timeMs).coerceAtLeast(0L)
+                if (cur.activeMode == CropMode.SPLIT_SCREEN) splitMs += dt
+                if (cur.activeMode == CropMode.BLUR_BG) blurMs += dt
+                if (i > 0) {
+                    val prev = track[i - 1]
+                    val isCut = cur.isSceneCut || cur.interpolation == com.ravnex.clip.model.InterpolationMode.STEP_HOLD ||
+                        cur.sceneId != prev.sceneId || cur.layoutId != prev.layoutId
+                    if (!isCut) {
+                        val dx = abs(cur.centerX - prev.centerX)
+                        smoothPathX += dx.toDouble()
+                        if (dx > 0.008f) nonCutMoves++
+                    }
+                }
+            }
+            val dur = clipDurMs.coerceAtLeast(1L).toDouble()
+            return org.json.JSONObject()
+                .put("resolvedMode", plan.resolvedMode.name)
+                .put("detectedShots", plan.metrics.detectedShotCount)
+                .put("hardCuts", plan.metrics.hardCutCount)
+                .put("modeSwitches", plan.metrics.modeSwitchCount)
+                .put("speakerSwitches", plan.metrics.speakerSwitchCount)
+                .put("nonCutCropMoves", nonCutMoves)
+                .put("smoothCameraPathX", smoothPathX)
+                .put("stationaryJitterRms", plan.metrics.jitterRmsNorm.toDouble())
+                .put("faceInFrameRatio", plan.metrics.faceInFrameRatio.toDouble())
+                .put("splitPct", (splitMs * 100.0 / dur))
+                .put("blurPct", (blurMs * 100.0 / dur))
+                .put("avgSharpAreaPct", plan.metrics.avgSharpAreaRatio.toDouble() * 100.0)
+                .put("crossShotLeaks", plan.metrics.crossShotLeakCount)
+                .put("summaryTr", plan.sceneSummaryTr)
+        }
+
+        val cropEngine = SmartCropEngine()
+        val engine = ClipRenderEngine()
+        val report = org.json.JSONObject()
+        val resultsArr = org.json.JSONArray()
+
+        try {
+            var testedCount = 0
+            for (c in cases) {
+                val srcFile = File(e2eDir, c.fileName)
+                if (!srcFile.exists() || srcFile.length() < 50_000L) continue
+                testedCount++
+
+                val obs = cropEngine.extractClipObservations(
+                    sourcePath = srcFile.absolutePath,
+                    startMs = 0L,
+                    endMs = c.maxDurMs,
+                    enableFaceDetection = true,
+                    sampleFps = 3.0f
+                )
+                val durMs = obs.durationMs
+
+                val v41Plan = cropEngine.analyzeCropPlan(
+                    sourcePath = srcFile.absolutePath,
+                    startMs = 0L,
+                    endMs = durMs,
+                    mode = CropMode.SMART_AUTO,
+                    contentType = c.contentType,
+                    targetAspect = 9f / 16f,
+                    precomputedObservations = obs,
+                    useV41LegacyPlanner = true
+                )
+                val v42Plan = cropEngine.analyzeCropPlan(
+                    sourcePath = srcFile.absolutePath,
+                    startMs = 0L,
+                    endMs = durMs,
+                    mode = CropMode.SMART_AUTO,
+                    contentType = c.contentType,
+                    targetAspect = 9f / 16f,
+                    precomputedObservations = obs,
+                    useV41LegacyPlanner = false
+                )
+
+                val v41Stats = planStatsJson(v41Plan, durMs)
+                val v42Stats = planStatsJson(v42Plan, durMs)
+
+                // Render BOTH real 1080x1920 30fps MP4s (V4.1 Legacy vs V4.2-Fixed) on real GPU!
+                val v41Out = File(outDir, "real_v41_${c.key}.mp4")
+                val v41Res = engine.renderClip(
+                    ClipRenderRequest(
+                        sourcePath = srcFile.absolutePath, outputFile = v41Out,
+                        startMs = 0L, endMs = durMs,
+                        resolution = ResolutionPreset.FHD_1080P, aspectRatio = VideoAspectRatio.VERTICAL_9_16,
+                        outputWidth = 1080, outputHeight = 1920, targetFps = 30,
+                        qualityProfile = QualityProfile.BALANCED,
+                        cropMode = v41Plan.resolvedMode, cropTrack = v41Plan.track, cropTimeline = null
+                    )
+                )
+                assertTrue("V4.1 real-footage render failed for ${c.key}: ${v41Res.errorMessage}", v41Res.success)
+
+                val v42Out = File(outDir, "real_v42_${c.key}.mp4")
+                val v42Res = engine.renderClip(
+                    ClipRenderRequest(
+                        sourcePath = srcFile.absolutePath, outputFile = v42Out,
+                        startMs = 0L, endMs = durMs,
+                        resolution = ResolutionPreset.FHD_1080P, aspectRatio = VideoAspectRatio.VERTICAL_9_16,
+                        outputWidth = 1080, outputHeight = 1920, targetFps = 30,
+                        qualityProfile = QualityProfile.BALANCED,
+                        cropMode = v42Plan.resolvedMode, cropTrack = v42Plan.track, cropTimeline = v42Plan.timeline
+                    )
+                )
+                assertTrue("V4.2 real-footage render failed for ${c.key}: ${v42Res.errorMessage}", v42Res.success)
+                assertEquals("V4.2 real-footage ${c.key} must have 0 cross-shot PTS sync mismatches", 0, v42Res.crossShotSyncMismatchCount)
+                assertEquals("V4.2 real-footage ${c.key} must have 0 GPU safety fallbacks", 0, v42Res.gpuSafetyFallbackCount)
+                assertEquals("V4.2 real-footage ${c.key} must have 0 cross-shot leaks", 0, v42Plan.metrics.crossShotLeakCount)
+
+                // Real-footage behavioral guards:
+                if (c.expectedNoFalseCuts) {
+                    assertEquals("Continuous real footage ${c.key} must have 0 false hard cuts", 0, v42Plan.metrics.hardCutCount)
+                }
+                if (c.expectedNoSplit) {
+                    assertEquals("Real footage ${c.key} must NOT trigger unnecessary SPLIT_SCREEN", 0.0, v42Stats.getDouble("splitPct"), 0.01)
+                }
+                if (c.expectedNoBlur) {
+                    assertEquals("Real footage ${c.key} must NOT trigger unnecessary BLUR_BG", 0.0, v42Stats.getDouble("blurPct"), 0.01)
+                }
+
+                resultsArr.put(org.json.JSONObject()
+                    .put("key", c.key)
+                    .put("sourceFile", c.fileName)
+                    .put("durationMs", durMs)
+                    .put("srcDims", "${obs.srcDisplayW}x${obs.srcDisplayH}")
+                    .put("facesDetectedFrames", obs.observations.count { it.faces.isNotEmpty() })
+                    .put("totalSampleFrames", obs.observations.size)
+                    .put("v41", v41Stats)
+                    .put("v42", v42Stats)
+                    .put("v41Mp4", v41Out.name)
+                    .put("v42Mp4", v42Out.name))
+            }
+
+            assertTrue("At least 3 real live-action CC-BY MP4s must be tested in real_footage_ab suite (tested=$testedCount)", testedCount >= 3)
+
+            // Real burned-text source collision guard proof (source with baked lower-third captions -> auto-shift to Y=0.66!)
+            val burnedSrc = File(e2eDir, "real_burned_sub_source.mp4")
+            if (burnedSrc.exists() && burnedSrc.length() > 50_000L) {
+                val zone = com.ravnex.clip.video.MediaInspector.detectExistingBurnedTextZone(burnedSrc.absolutePath, 6_000L)
+                val baseStyle = SubtitleStyle(enabled = true, position = SubtitlePosition.BOTTOM, customVerticalY = null)
+                    .withPreset(SubtitlePreset.HORMOZI_YELLOW)
+                val (safeStyle, shiftNote) = com.ravnex.clip.subtitle.SubtitleLayoutMath.resolveBurnedTextSafeStyle(baseStyle, zone)
+                assertEquals("Source with baked bottom subtitles must detect BurnedTextZone.BOTTOM",
+                    com.ravnex.clip.video.MediaInspector.BurnedTextZone.BOTTOM, zone)
+                assertEquals("Auto-shifted subtitle must move cleanly to Y=0.66f above lower-third",
+                    0.66f, safeStyle.customVerticalY ?: -1f, 0.01f)
+                val burnedOut = File(outDir, "real_v42_burned_text_safe.mp4")
+                val obsB = cropEngine.extractClipObservations(burnedSrc.absolutePath, 0L, 6_000L, enableFaceDetection = true, sampleFps = 3.0f)
+                val planB = cropEngine.analyzeCropPlan(burnedSrc.absolutePath, 0L, 6_000L, CropMode.SMART_AUTO, targetAspect = 9f / 16f, precomputedObservations = obsB)
+                val cuesTr = listOf(
+                    SubtitleCue(startMs = 400L, endMs = 2_800L, text = "Gömülü yazı çakışmadan korundu"),
+                    SubtitleCue(startMs = 2_900L, endMs = 5_500L, text = "Yeni Türkçe altyazı güvenli bantta")
+                )
+                val bRes = engine.renderClip(
+                    ClipRenderRequest(
+                        sourcePath = burnedSrc.absolutePath, outputFile = burnedOut,
+                        startMs = 0L, endMs = 6_000L,
+                        resolution = ResolutionPreset.FHD_1080P, aspectRatio = VideoAspectRatio.VERTICAL_9_16,
+                        outputWidth = 1080, outputHeight = 1920, targetFps = 30,
+                        cropMode = planB.resolvedMode, cropTrack = planB.track, cropTimeline = planB.timeline,
+                        subtitles = cuesTr, subtitleStyle = safeStyle
+                    )
+                )
+                assertTrue("Burned-text safe render failed: ${bRes.errorMessage}", bRes.success)
+                report.put("burnedTextGuard", org.json.JSONObject()
+                    .put("detectedZone", zone.name)
+                    .put("shiftedY", safeStyle.customVerticalY?.toDouble() ?: -1.0)
+                    .put("noteTr", shiftNote ?: "")
+                    .put("mp4", burnedOut.name))
+            }
+
+            report.put("testedRealClipCount", testedCount)
+            report.put("clips", resultsArr)
+            File(outDir, "v42_real_footage_ab.json").writeText(report.toString(2), Charsets.UTF_8)
+        } finally {
+            cropEngine.close()
+        }
+    }
 }
