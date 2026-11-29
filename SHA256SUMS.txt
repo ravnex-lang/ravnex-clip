@@ -1,0 +1,2 @@
+66b6f3c800c707d38498926b8a23c3945253153ce2ddbf4a5da24ed71acb25e4  RAVNEX-Clip-V4.5-TEST-ONLY.apk
+dacb6a30dfaaee042eb28c8ec98dbea7d5afead945b24e7f6823399e138c7718  RAVNEX-Clip-V4.5-unit-test-results.tar.gz
