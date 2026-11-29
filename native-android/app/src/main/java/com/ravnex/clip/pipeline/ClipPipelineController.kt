@@ -452,7 +452,7 @@ object ClipPipelineController {
                 onUsageEvent = { ev -> recordUsageEvent(ev) }
             )
             activeOrchestrator = orchestrator
-            val cropEngine = SmartCropEngine()
+            val cropEngine = SmartCropEngine(appCtx)
             val activeRatios = cfg.outputAspectRatios.distinct().ifEmpty { listOf(VideoAspectRatio.VERTICAL_9_16) }
             val runWarnings = DeviceCapabilities.qualityWarningsForFormat(
                 sourceWidth = src.displayWidth,
@@ -594,7 +594,28 @@ object ClipPipelineController {
                 var effectiveSubStyle = safeBurnedStyle
                 if (burnedShiftNote != null) runWarnings += burnedShiftNote
 
-                val effectiveContentType = inferContentType(cfg.contentType, src, globalCues)
+                // V4.5+ visual/OCR pre-analysis must actually run in the production AUTO path.
+                val visualPreAnalysis = if (cfg.contentType == VideoContentType.AUTO) {
+                    updatePhase(appCtx, jobSeq, "Video türü, oyun alanı ve kamera görsel olarak analiz ediliyor…", 0.198f)
+                    cropEngine.preAnalyzeSource(
+                        sourcePath = src.localFilePath,
+                        durationMs = src.durationMs,
+                        cues = globalCues,
+                        explicitOverride = cfg.contentType
+                    )
+                } else null
+                val visualClassification = visualPreAnalysis?.classification
+                val effectiveContentType = if (cfg.contentType != VideoContentType.AUTO) {
+                    cfg.contentType
+                } else if (visualClassification != null && !visualClassification.isLowConfidence) {
+                    visualClassification.resolvedUiContentType
+                } else {
+                    // Uncertain visual evidence must not force a filename-only gaming classification.
+                    VideoContentType.AUTO
+                }
+                if (visualClassification != null) {
+                    runWarnings += visualClassification.evidenceSummaryTr
+                }
                 val excludedRanges = if (cfg.excludePreviousClips && customProposals.isNullOrEmpty()) {
                     JobHistoryStore.excludedRangesForSource(appCtx, src.fingerprint)
                 } else emptyList()
@@ -741,7 +762,8 @@ object ClipPipelineController {
                                 val detail = "İmla paketi ${prog.completedBatches}/${prog.totalBatches} · ${prog.completedCues}/${prog.totalCues} satır · ${prog.activeModel ?: "AI"} · ${elapsedSec} sn"
                                 updatePhase(appCtx, jobSeq, "Türkçe imla kontrolü (${prog.completedBatches}/${prog.totalBatches})…", 0.25f + frac * 0.025f, stageDetail = detail)
                             }
-                            scopedCues = polishOut.cues
+                            scopedCues = com.ravnex.clip.subtitle.SubtitleContextDisambiguator
+                                .disambiguateCues(polishOut.cues).first
                             polishOut.result?.let { pr ->
                                 trInfo = "${trInfo.orEmpty()} · İmla: ${pr.provider.displayName} (${polishOut.polishedBatchCount}/${polishOut.totalBatchCount} paket)".trim(' ', '·')
                             }
@@ -937,7 +959,7 @@ object ClipPipelineController {
 
         val jobSeq = activeJobSequence.incrementAndGet()
         activeJob = scope.launch {
-            val cropEngine = SmartCropEngine()
+            val cropEngine = SmartCropEngine(appCtx)
             try {
                 val meta = MediaInspector.inspectFile(Uri.fromFile(srcFile), cp.sourceDisplayName, srcFile)
                 val restoredCfg = cp.configSnapshotJson?.let { raw ->
@@ -1311,7 +1333,7 @@ object ClipPipelineController {
         val jobSeq = activeJobSequence.incrementAndGet()
 
         activeJob = scope.launch {
-            val cropEngine = SmartCropEngine()
+            val cropEngine = SmartCropEngine(appCtx)
             ClipProcessingService.start(appCtx, "Klip ${safeEdited.index} (${safeEdited.aspectRatio.shortLabel}) yeniden oluşturuluyor…")
             updateIfCurrent(jobSeq) { s ->
                 s.copy(
