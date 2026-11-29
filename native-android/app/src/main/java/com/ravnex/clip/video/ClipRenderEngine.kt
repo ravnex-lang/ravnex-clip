@@ -202,6 +202,7 @@ class ClipRenderEngine {
         var surfaceTexture: SurfaceTexture? = null
         var frameThread: HandlerThread? = null
         var tempTranscodedAudio: File? = null
+        var partFile: File? = null
 
         try {
             extractor.setDataSource(req.sourcePath)
@@ -370,7 +371,10 @@ class ClipRenderEngine {
             decoder.start()
 
             req.outputFile.parentFile?.mkdirs()
-            val activeMuxer = MediaMuxer(req.outputFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            val tmpPart = File(req.outputFile.parentFile, "${req.outputFile.name}.part")
+            tmpPart.delete()
+            partFile = tmpPart
+            val activeMuxer = MediaMuxer(tmpPart.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
             muxer = activeMuxer
             // Pixels are rendered strictly upright into outW x outH so orientationHint is ALWAYS 0.
             activeMuxer.setOrientationHint(0)
@@ -579,11 +583,13 @@ class ClipRenderEngine {
             }
 
             if (cancelled) {
+                partFile?.delete()
                 req.outputFile.delete()
                 return ClipRenderResult(false, null, errorMessage = "İşlem iptal edildi.")
             }
 
             if (!hasLoadedFrame) {
+                partFile?.delete()
                 return ClipRenderResult(false, null, errorMessage = "Belirtilen zaman aralığında video karesi çözümlenemedi.")
             }
 
@@ -607,13 +613,27 @@ class ClipRenderEngine {
             muxer.release()
             muxer = null
 
+            val candidateFile = partFile ?: req.outputFile
             val verified = MediaInspector.verifyExportedMp4(
-                file = req.outputFile,
+                file = candidateFile,
                 encoderUsed = actualEncoderName,
                 expectedAspect = outAspect,
                 aspectRatioLabel = req.aspectRatio.shortLabel,
                 audioModeUsed = resolvedAudioMode
-            ) ?: return ClipRenderResult(false, null, errorMessage = "MP4 dosyası oluşturuldu ancak doğrulanamadı.")
+            ) ?: run {
+                candidateFile.delete()
+                return ClipRenderResult(false, null, errorMessage = "MP4 dosyası oluşturuldu ancak doğrulanamadı.")
+            }
+
+            // Atomic promotion: final .mp4 only exists after full mux + MediaInspector verification!
+            if (candidateFile != req.outputFile) {
+                req.outputFile.delete()
+                if (!candidateFile.renameTo(req.outputFile)) {
+                    candidateFile.copyTo(req.outputFile, overwrite = true)
+                    candidateFile.delete()
+                }
+            }
+            partFile = null
 
             if (gpuSafetyFallbackCount > 0) {
                 Log.w(TAG, "GPU anti-duplicate split safety fallback triggered $gpuSafetyFallbackCount times on ${req.outputFile.name}")
@@ -628,6 +648,7 @@ class ClipRenderEngine {
             )
         } catch (e: Throwable) {
             Log.e(TAG, "renderWithAttempt failed", e)
+            partFile?.delete()
             req.outputFile.delete()
             return ClipRenderResult(false, null, errorMessage = "${e.javaClass.simpleName}: ${e.message}")
         } finally {
@@ -643,6 +664,7 @@ class ClipRenderEngine {
             runCatching { muxer?.release() }
             runCatching { extractor.release() }
             runCatching { tempTranscodedAudio?.delete() }
+            runCatching { partFile?.delete() }
         }
     }
 

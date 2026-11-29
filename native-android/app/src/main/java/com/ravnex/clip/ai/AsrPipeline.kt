@@ -63,9 +63,13 @@ class AsrPipeline(private val orchestrator: AIOrchestrator) {
             )
         }
 
-        val safeFingerprint = sourceFingerprint.replace(Regex("[^a-zA-Z0-9._-]"), "_").take(64)
-        val fpDir = File(checkpointDir, "v3_$safeFingerprint").apply { mkdirs() }
+        val safeFingerprint = sourceFingerprint.replace(Regex("[^a-zA-Z0-9._-]"), "_").take(56)
+        val cacheSig = orchestrator.resolveCacheSignatureForAsr(language)
+            .replace(Regex("[^a-zA-Z0-9._-]"), "_")
+            .take(40)
+        val fpDir = File(checkpointDir, "v45_${safeFingerprint}_${cacheSig}").apply { mkdirs() }
         val audioDir = File(fpDir, "audio").apply { mkdirs() }
+        val startedMs = System.currentTimeMillis()
 
         onProgress("Ses örtüşmeli parçalara ayrılıyor (6 dk + 4 sn sınır örtüşmesi)…", 0.05f)
         val chunks = AudioExtractor.extractAudioChunksForAsr(
@@ -98,6 +102,9 @@ class AsrPipeline(private val orchestrator: AIOrchestrator) {
 
         try {
             chunks.forEachIndexed { idx, chunk ->
+                if (orchestrator.isCancelled()) {
+                    throw java.util.concurrent.CancellationException("ASR kullanıcı tarafından iptal edildi.")
+                }
                 val cacheFile = File(fpDir, "chunk_${idx}_${chunk.offsetMs}.json")
                 val cached = loadChunkCheckpoint(cacheFile)
                 if (cached != null) {
@@ -106,16 +113,26 @@ class AsrPipeline(private val orchestrator: AIOrchestrator) {
                     lastProvider = cached.third.first.ifBlank { lastProvider }
                     lastModel = cached.third.second.ifBlank { lastModel }
                     succeeded++
-                    onProgress("Ses parçası ${idx + 1}/${chunks.size} kontrol noktasından yüklendi ✓", (idx + 1f) / chunks.size)
+                    onProgress(
+                        "Ses parçası ${idx + 1}/${chunks.size} önbellekten yüklendi ✓ (${cached.first.size} satır)",
+                        (idx + 1f) / chunks.size
+                    )
                     return@forEachIndexed
                 }
 
                 var chunkOk = false
                 var lastErr: String? = null
                 for (attempt in 0..MAX_RETRIES_PER_CHUNK) {
+                    if (orchestrator.isCancelled()) {
+                        throw java.util.concurrent.CancellationException("ASR kullanıcı tarafından iptal edildi.")
+                    }
                     try {
-                        val retryTag = if (attempt == 0) "" else " (tekrar ${attempt}/$MAX_RETRIES_PER_CHUNK)"
-                        onProgress("Ses transkripsiyonu (${idx + 1}/${chunks.size})$retryTag…", (idx + 0.3f) / chunks.size)
+                        val elapsedSec = ((System.currentTimeMillis() - startedMs) / 1000L).coerceAtLeast(0L)
+                        val retryTag = if (attempt == 0) "" else " · tekrar ${attempt}/$MAX_RETRIES_PER_CHUNK"
+                        onProgress(
+                            "Ses transkripsiyonu (${idx + 1}/${chunks.size}$retryTag · ${elapsedSec} sn)…",
+                            (idx + 0.3f) / chunks.size
+                        )
                         val res = orchestrator.transcribeSingleChunk(chunk, language)
                         allCues += res.cues
                         detectedLang = res.detectedLanguage
@@ -124,11 +141,17 @@ class AsrPipeline(private val orchestrator: AIOrchestrator) {
                         saveChunkCheckpoint(cacheFile, res.cues, detectedLang, lastProvider.orEmpty(), lastModel.orEmpty())
                         succeeded++
                         chunkOk = true
+                        onProgress(
+                            "Ses parçası ${idx + 1}/${chunks.size} tamamlandı (${res.model} · ${allCues.size} satır)",
+                            (idx + 1f) / chunks.size
+                        )
                         break
+                    } catch (e: java.util.concurrent.CancellationException) {
+                        throw e
                     } catch (e: Exception) {
-                        lastErr = e.message ?: e.javaClass.simpleName
+                        lastErr = ModelCatalogParser.redactSecrets(e.message ?: e.javaClass.simpleName)
                         Log.w(TAG, "Chunk $idx attempt $attempt failed: $lastErr")
-                        if (attempt < MAX_RETRIES_PER_CHUNK) {
+                        if (attempt < MAX_RETRIES_PER_CHUNK && !orchestrator.isCancelled()) {
                             runCatching { Thread.sleep(1300L * (attempt + 1)) }
                         }
                     }

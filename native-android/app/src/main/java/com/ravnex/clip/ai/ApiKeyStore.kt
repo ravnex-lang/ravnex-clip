@@ -94,6 +94,25 @@ class ApiKeyStore(context: Context) {
         return v
     }
 
+    /** V4.5 Cryptographic OAuth state token for CSRF protection on custom-scheme callbacks. */
+    fun saveOAuthState(provider: Provider, state: String) {
+        prefs.edit().putString("oauth_state_${provider.id}", state).apply()
+    }
+
+    fun consumeOAuthState(provider: Provider): String? {
+        val s = prefs.getString("oauth_state_${provider.id}", null)
+        prefs.edit().remove("oauth_state_${provider.id}").apply()
+        return s
+    }
+
+    /** V4.5 Live-catalog-backed AI quality profile (default BALANCED so heavy tasks use capable models). */
+    fun getAiQualityProfile(): AiQualityProfile =
+        AiQualityProfile.fromIdOrName(prefs.getString("v45_ai_quality_profile", AiQualityProfile.BALANCED.id))
+
+    fun setAiQualityProfile(profile: AiQualityProfile) {
+        prefs.edit().putString("v45_ai_quality_profile", profile.id).apply()
+    }
+
     // --- V2 Zero-Cost & Spending Safety Controls (Section 11) ---
     /** Default TRUE: blocks paid/unknown-cost providers & paid OpenRouter models unless explicitly unlocked. */
     fun isFreeOnlyMode(): Boolean = prefs.getBoolean("v2_free_only_mode", true)

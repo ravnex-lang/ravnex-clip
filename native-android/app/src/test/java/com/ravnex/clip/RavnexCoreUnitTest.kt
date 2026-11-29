@@ -2916,6 +2916,259 @@ class RavnexCoreUnitTest {
         assertTrue("Smart BLUR_BG foreground width must stay tight (got ${fgBox.width}) and sharp area >= 45% on 9:16 (got ${sharpArea * 100f}%)",
             fgBox.width < 0.80f && sharpArea >= 0.45f)
     }
+
+    // 64. V4.5 Multi-Model AI Quality Profiles (FAST/BALANCED/MAX_QUALITY), Task Routing & Honest Fallback Disclosure
+    @Test
+    fun v45AiQualityProfilesAndDynamicTaskRouting() {
+        val geminiLive = listOf(
+            "gemini-2.5-flash-lite",
+            "gemini-3.1-flash-lite",
+            "gemini-3.5-flash-lite",
+            "gemini-3.8-flash",
+            "gemini-3.8-pro"
+        )
+        // FAST picks lite first even for heavy analysis
+        val fastAnalysis = ModelCatalogParser.rankModelsFor(
+            Provider.GEMINI, geminiLive, com.ravnex.clip.ai.AiQualityProfile.FAST, Task.CONTENT_ANALYSIS
+        )
+        assertTrue("FAST profile must prioritize flash-lite (got ${fastAnalysis.first()})",
+            fastAnalysis.first().contains("lite"))
+
+        // BALANCED picks full Flash (NOT locked to flash-lite!) for heavy CONTENT_ANALYSIS / TRANSLATION / SEO,
+        // and uses flash-lite for light SUBTITLE_POLISH!
+        val balancedAnalysis = ModelCatalogParser.rankModelsFor(
+            Provider.GEMINI, geminiLive, com.ravnex.clip.ai.AiQualityProfile.BALANCED, Task.CONTENT_ANALYSIS
+        )
+        assertEquals("BALANCED CONTENT_ANALYSIS must choose strongest full Flash, not flash-lite",
+            "gemini-3.8-flash", balancedAnalysis.first())
+
+        val balancedPolish = ModelCatalogParser.rankModelsFor(
+            Provider.GEMINI, geminiLive, com.ravnex.clip.ai.AiQualityProfile.BALANCED, Task.SUBTITLE_POLISH
+        )
+        assertTrue("BALANCED SUBTITLE_POLISH should prefer fast lite tier (got ${balancedPolish.first()})",
+            balancedPolish.first().contains("lite"))
+
+        // MAX_QUALITY prioritizes Pro tier for deep analysis & translation
+        val maxQualityAnalysis = ModelCatalogParser.rankModelsFor(
+            Provider.GEMINI, geminiLive, com.ravnex.clip.ai.AiQualityProfile.MAX_QUALITY, Task.CONTENT_ANALYSIS
+        )
+        assertEquals("MAX_QUALITY CONTENT_ANALYSIS must prioritize Pro model",
+            "gemini-3.8-pro", maxQualityAnalysis.first())
+
+        // Groq task routing: BALANCED prefers 70B for heavy reasoning and 8B for light polish
+        val groqLive = listOf("llama-3.1-8b-instant", "llama-3.3-70b-versatile", "openai/gpt-oss-120b")
+        assertEquals(
+            "llama-3.3-70b-versatile",
+            ModelCatalogParser.rankModelsFor(Provider.GROQ, groqLive, com.ravnex.clip.ai.AiQualityProfile.BALANCED, Task.CONTENT_ANALYSIS).first()
+        )
+        assertEquals(
+            "openai/gpt-oss-120b",
+            ModelCatalogParser.rankModelsFor(Provider.GROQ, groqLive, com.ravnex.clip.ai.AiQualityProfile.MAX_QUALITY, Task.CONTENT_ANALYSIS).first()
+        )
+
+        // Fallback disclosure test: BALANCED tries gemini-3.8-flash first -> 429 -> transparently falls back with wasFallback=true!
+        val server = MockWebServer()
+        server.start()
+        try {
+            server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+                override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): MockResponse {
+                    val path = request.path.orEmpty()
+                    return when {
+                        path.contains("/models") && request.method == "GET" ->
+                            MockResponse().setResponseCode(200).setBody(
+                                """{"models":[{"name":"models/gemini-3.8-flash","supportedGenerationMethods":["generateContent"]},{"name":"models/gemini-3.5-flash-lite","supportedGenerationMethods":["generateContent"]}]}"""
+                            )
+                        path.contains("gemini-3.8-flash:generateContent") ->
+                            MockResponse().setResponseCode(429).setHeader("Retry-After", "0").setBody("""{"error":{"message":"Quota exceeded"}}""")
+                        path.contains("gemini-3.5-flash-lite:generateContent") ->
+                            MockResponse().setResponseCode(200).setBody("""{"candidates":[{"content":{"parts":[{"text":"OK_FALLBACK"}]}}]}""")
+                        else -> MockResponse().setResponseCode(404)
+                    }
+                }
+            }
+            val orch = AIOrchestrator(
+                keyProvider = { p -> if (p == Provider.GEMINI) "AIzaFakeTestKey" else null },
+                customBaseUrlProvider = { "" },
+                primaryProvider = { Provider.GEMINI },
+                freeOnlyModeProvider = { true },
+                providerEnabledProvider = { true },
+                paidAllowedProvider = { false },
+                qualityProfileProvider = { com.ravnex.clip.ai.AiQualityProfile.BALANCED },
+                baseUrlOverrides = mapOf(Provider.GEMINI to server.url("/v1beta").toString().trimEnd('/')),
+                catalog = ModelCatalog(OkHttpClient()),
+                http = OkHttpClient(),
+                retryBackoffBaseMs = 10L
+            )
+            val res = orch.complete(Task.CONTENT_ANALYSIS, "Analyze clip")
+            assertEquals("OK_FALLBACK", res.text)
+            assertEquals("gemini-3.5-flash-lite", res.model)
+            assertTrue("Primary attempted model must reference gemini-3.8-flash (got ${res.primaryAttemptedModel})",
+                res.primaryAttemptedModel.contains("gemini-3.8-flash"))
+            assertTrue("Fallback must be transparently flagged", res.wasFallback)
+            assertTrue("Fallback reason must explain downgrade", !res.fallbackReason.isNullOrBlank())
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    // 65. V4.5 Fast Turkish Polish: Dynamic Batching, Disk Checkpoint Resume, Partial Recovery, Time Budget & Cancel
+    @Test
+    fun v45TurkishPolishDynamicBatchingCheckpointBudgetCancelAndPartialRecovery() {
+        val cues = (0 until 210).map { i ->
+            SubtitleCue(
+                startMs = i * 1000L,
+                endMs = i * 1000L + 900L,
+                text = "turkce satir $i deneme",
+                words = listOf(
+                    SubtitleWord("turkce", i * 1000L, i * 1000L + 300L),
+                    SubtitleWord("satir", i * 1000L + 300L, i * 1000L + 550L),
+                    SubtitleWord("$i", i * 1000L + 550L, i * 1000L + 700L),
+                    SubtitleWord("deneme", i * 1000L + 700L, i * 1000L + 900L)
+                ),
+                hasRealWordTimestamps = true
+            )
+        }
+        val cpRoot = java.io.File.createTempFile("ravnex_polish_cp_", "").apply { delete(); mkdirs() }
+        val server = MockWebServer()
+        server.start()
+        val callCount = java.util.concurrent.atomic.AtomicInteger(0)
+        try {
+            server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+                override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): MockResponse {
+                    val path = request.path.orEmpty()
+                    if (path.contains("/models") && request.method == "GET") {
+                        return MockResponse().setResponseCode(200).setBody(
+                            """{"models":[{"name":"models/gemini-3.5-flash-lite","supportedGenerationMethods":["generateContent"]}]}"""
+                        )
+                    }
+                    val reqBody = request.body.readUtf8()
+                    callCount.incrementAndGet()
+                    // Batch 0 contains "turkce satir 0 deneme" -> succeeds! Batch 1 contains cue 110 -> malformed JSON to test partial preservation!
+                    return if (reqBody.contains("turkce satir 0 deneme")) {
+                        val arr = org.json.JSONArray()
+                        for (idx in 0 until 110) {
+                            arr.put(org.json.JSONObject().put("i", idx).put("t", "Türkçe satır $idx deneme."))
+                        }
+                        val escaped = org.json.JSONObject.quote(arr.toString())
+                        MockResponse().setResponseCode(200).setBody("""{"candidates":[{"content":{"parts":[{"text":$escaped}]}}]}""")
+                    } else {
+                        MockResponse().setResponseCode(200).setBody("""{"candidates":[{"content":{"parts":[{"text":"NOT_JSON_MALFORMED"}]}}]}""")
+                    }
+                }
+            }
+            val orch = AIOrchestrator(
+                keyProvider = { p -> if (p == Provider.GEMINI) "AIzaFakeTestKey" else null },
+                customBaseUrlProvider = { "" },
+                primaryProvider = { Provider.GEMINI },
+                freeOnlyModeProvider = { true },
+                providerEnabledProvider = { true },
+                paidAllowedProvider = { false },
+                qualityProfileProvider = { com.ravnex.clip.ai.AiQualityProfile.BALANCED },
+                baseUrlOverrides = mapOf(Provider.GEMINI to server.url("/v1beta").toString().trimEnd('/')),
+                catalog = ModelCatalog(OkHttpClient()),
+                http = OkHttpClient(),
+                retryBackoffBaseMs = 10L
+            )
+
+            // Run 1: 210 cues -> packed dynamically into 2 batches (vs 6 legacy batches!). Batch 0 succeeds, Batch 1 fails safely.
+            val progressSnapshots = mutableListOf<com.ravnex.clip.ai.SubtitleBatchProgress>()
+            val run1 = orch.polishTurkishSubtitlesResilient(
+                cues = cues,
+                maxConcurrency = 1,
+                maxTotalBudgetMs = 30_000L,
+                checkpointDir = cpRoot,
+                cacheKey = "test_job_v45",
+                onBatchProgress = { synchronized(progressSnapshots) { progressSnapshots += it } }
+            )
+            assertEquals("210 short cues must dynamically pack into 2 batches (110 + 100)", 2, run1.totalBatchCount)
+            assertEquals("Batch 0 must succeed", 1, run1.polishedBatchCount)
+            assertEquals("Türkçe satır 0 deneme.", run1.cues[0].text)
+            assertEquals("Word timestamps must stay intact on polished cues", "Türkçe", run1.cues[0].words.first().text)
+            assertEquals("Failed Batch 1 cues MUST preserve original ASR text untouched", "turkce satir 150 deneme", run1.cues[150].text)
+            assertTrue("Progress callback must emit per-batch updates", progressSnapshots.size >= 2)
+
+            // Run 2 with same cacheKey: Batch 0 MUST load from disk checkpoint (0 API call for Batch 0!)
+            val callsBeforeRun2 = callCount.get()
+            val run2 = orch.polishTurkishSubtitlesResilient(
+                cues = cues,
+                maxConcurrency = 1,
+                maxTotalBudgetMs = 30_000L,
+                checkpointDir = cpRoot,
+                cacheKey = "test_job_v45"
+            )
+            assertEquals("Batch 0 must be served from disk checkpoint", 1, run2.cachedBatchCount)
+            assertEquals("Only uncached Batch 1 should hit network", callsBeforeRun2 + 1, callCount.get())
+
+            // Run 3: Tight budget (maxTotalBudgetMs = 1ms) on fresh key gracefully skips without crashing and preserves original ASR!
+            val runBudget = orch.polishTurkishSubtitlesResilient(
+                cues = cues.take(5),
+                maxConcurrency = 1,
+                maxTotalBudgetMs = 1L
+            )
+            assertEquals("Original cue count must be preserved even if budget expires", 5, runBudget.cues.size)
+
+            // Run 4: Real cancellation via cancelActiveCalls() stops immediately with CancellationException!
+            orch.cancelActiveCalls()
+            var threwCancel = false
+            try {
+                orch.polishTurkishSubtitlesResilient(cues = cues.take(5), maxConcurrency = 1)
+            } catch (_: java.util.concurrent.CancellationException) {
+                threwCancel = true
+            }
+            assertTrue("polishTurkishSubtitlesResilient must throw CancellationException when cancelled", threwCancel)
+        } finally {
+            server.shutdown()
+            cpRoot.deleteRecursively()
+        }
+    }
+
+    // 66. V4.5 Studio Preferences Store & 12-Language LanguageOption Round-Trip
+    @Test
+    fun v45StudioPreferencesAndLanguageOption12RoundTrip() {
+        // Verify ALL 12 mandatory translation target languages + NONE exist with distinct codes & proper CJK/RTL flags
+        assertEquals("Must support NONE + 12 languages = 13 entries", 13, com.ravnex.clip.model.LanguageOption.entries.size)
+        assertTrue(com.ravnex.clip.model.LanguageOption.ARABIC.isRtl)
+        assertTrue(com.ravnex.clip.model.LanguageOption.CHINESE_SIMPLIFIED.isCjk)
+        assertTrue(com.ravnex.clip.model.LanguageOption.JAPANESE.isCjk)
+        assertTrue(com.ravnex.clip.model.LanguageOption.KOREAN.isCjk)
+        assertEquals("en-GB", com.ravnex.clip.model.LanguageOption.ENGLISH_GB.code)
+        assertEquals("en-US", com.ravnex.clip.model.LanguageOption.ENGLISH.code)
+        assertEquals("zh-CN", com.ravnex.clip.model.LanguageOption.CHINESE_SIMPLIFIED.code)
+        // Legacy migration compatibility ("en" -> ENGLISH, "tr" -> TURKISH)
+        assertEquals(com.ravnex.clip.model.LanguageOption.ENGLISH, com.ravnex.clip.model.LanguageOption.fromCodeOrName("en"))
+        assertEquals(com.ravnex.clip.model.LanguageOption.ENGLISH_GB, com.ravnex.clip.model.LanguageOption.fromCodeOrName("en-GB"))
+        assertEquals(com.ravnex.clip.model.LanguageOption.TURKISH, com.ravnex.clip.model.LanguageOption.fromCodeOrName("tr"))
+
+        val original = com.ravnex.clip.model.ExportConfig(
+            autoProMode = false,
+            contentType = VideoContentType.PODCAST_INTERVIEW,
+            targetPlatform = com.ravnex.clip.model.TargetPlatform.TIKTOK,
+            outputAspectRatios = listOf(com.ravnex.clip.model.VideoAspectRatio.VERTICAL_9_16, com.ravnex.clip.model.VideoAspectRatio.PORTRAIT_4_5),
+            resolution = com.ravnex.clip.model.ResolutionPreset.FHD_1080P,
+            fps = com.ravnex.clip.model.FpsOption.FPS_60,
+            clipCount = 5,
+            minDurationSec = 15,
+            maxDurationSec = 45,
+            cropMode = CropMode.FACE_TRACK,
+            subtitleStyle = SubtitleStyle().withPreset(com.ravnex.clip.model.SubtitlePreset.WORD_PILL_ACCENT).copy(maxLines = 2),
+            translateTo = com.ravnex.clip.model.LanguageOption.JAPANESE,
+            polishTurkishSubtitlesWithAi = true,
+            aiQualityProfile = com.ravnex.clip.ai.AiQualityProfile.MAX_QUALITY
+        )
+        val json = com.ravnex.clip.storage.StudioPreferencesStore.toJson(original)
+        val restored = com.ravnex.clip.storage.StudioPreferencesStore.fromJson(json)
+        assertEquals(original.autoProMode, restored.autoProMode)
+        assertEquals(original.contentType, restored.contentType)
+        assertEquals(original.targetPlatform, restored.targetPlatform)
+        assertEquals(original.outputAspectRatios, restored.outputAspectRatios)
+        assertEquals(original.fps, restored.fps)
+        assertEquals(original.clipCount, restored.clipCount)
+        assertEquals(original.subtitleStyle.preset, restored.subtitleStyle.preset)
+        assertEquals(com.ravnex.clip.model.LanguageOption.JAPANESE, restored.translateTo)
+        assertEquals(true, restored.polishTurkishSubtitlesWithAi)
+        assertEquals(com.ravnex.clip.ai.AiQualityProfile.MAX_QUALITY, restored.aiQualityProfile)
+    }
 }
+
 
 

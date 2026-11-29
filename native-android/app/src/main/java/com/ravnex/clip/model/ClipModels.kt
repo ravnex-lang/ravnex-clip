@@ -570,15 +570,55 @@ enum class TranslationDisplayMode(val labelTr: String) {
     DUAL_BILINGUAL("Çift Dil (Alt Alta)")
 }
 
-enum class LanguageOption(val code: String, val labelTr: String) {
-    NONE("none", "Çeviri Yok"),
-    TURKISH("tr", "Türkçe"),
-    ENGLISH("en", "İngilizce"),
-    GERMAN("de", "Almanca"),
-    FRENCH("fr", "Fransızca"),
-    SPANISH("es", "İspanyolca"),
-    ARABIC("ar", "Arapça"),
-    RUSSIAN("ru", "Rusça")
+/**
+ * V4.5 All 12 Mandatory Subtitle Translation Targets + NONE (Section 11):
+ * Preserves legacy enum names (`ENGLISH` -> `en-US`, `TURKISH`, `GERMAN`, `FRENCH`, `SPANISH`, `ARABIC`, `RUSSIAN`)
+ * while adding `ENGLISH_GB` (`en-GB`), `CHINESE_SIMPLIFIED` (`zh-CN`), `JAPANESE` (`ja-JP`), `KOREAN` (`ko-KR`), and `ITALIAN` (`it-IT`).
+ */
+enum class LanguageOption(
+    val code: String,
+    val labelTr: String,
+    val nativeLabel: String,
+    val baseIsoCode: String,
+    val isRtl: Boolean = false,
+    val isCjk: Boolean = false
+) {
+    NONE("none", "Çeviri Yok", "None", "none"),
+    TURKISH("tr-TR", "Türkçe", "Türkçe", "tr"),
+    ENGLISH("en-US", "İngilizce (ABD)", "English (US)", "en"),
+    ENGLISH_GB("en-GB", "İngilizce (İngiltere)", "English (UK)", "en"),
+    CHINESE_SIMPLIFIED("zh-CN", "Çince (Basitleştirilmiş)", "简体中文", "zh", isCjk = true),
+    JAPANESE("ja-JP", "Japonca", "日本語", "ja", isCjk = true),
+    KOREAN("ko-KR", "Korece", "한국어", "ko", isCjk = true),
+    RUSSIAN("ru-RU", "Rusça", "Русский", "ru"),
+    SPANISH("es-ES", "İspanyolca", "Español", "es"),
+    ITALIAN("it-IT", "İtalyanca", "Italiano", "it"),
+    ARABIC("ar", "Arapça", "العربية", "ar", isRtl = true),
+    GERMAN("de-DE", "Almanca", "Deutsch", "de"),
+    FRENCH("fr-FR", "Fransızca", "Français", "fr");
+
+    companion object {
+        val translationTargets: List<LanguageOption> = entries.filter { it != NONE }
+
+        fun fromCodeOrName(value: String?): LanguageOption {
+            if (value.isNullOrBlank()) return NONE
+            val norm = value.trim().replace('_', '-')
+            return entries.firstOrNull {
+                it.code.equals(norm, ignoreCase = true) ||
+                    it.name.equals(norm, ignoreCase = true) ||
+                    (norm.equals("en", ignoreCase = true) && it == ENGLISH) ||
+                    (norm.equals("tr", ignoreCase = true) && it == TURKISH) ||
+                    (norm.equals("zh", ignoreCase = true) && it == CHINESE_SIMPLIFIED) ||
+                    (norm.equals("ja", ignoreCase = true) && it == JAPANESE) ||
+                    (norm.equals("ko", ignoreCase = true) && it == KOREAN) ||
+                    (norm.equals("ru", ignoreCase = true) && it == RUSSIAN) ||
+                    (norm.equals("es", ignoreCase = true) && it == SPANISH) ||
+                    (norm.equals("it", ignoreCase = true) && it == ITALIAN) ||
+                    (norm.equals("de", ignoreCase = true) && it == GERMAN) ||
+                    (norm.equals("fr", ignoreCase = true) && it == FRENCH)
+            } ?: NONE
+        }
+    }
 }
 
 data class SubtitleStyle(
@@ -976,6 +1016,7 @@ data class ExportConfig(
     val speechLanguage: String = "auto",
     val translateTo: LanguageOption = LanguageOption.NONE,
     val polishTurkishSubtitlesWithAi: Boolean = false,
+    val aiQualityProfile: com.ravnex.clip.ai.AiQualityProfile = com.ravnex.clip.ai.AiQualityProfile.BALANCED,
     val enhancement: EnhancementConfig = EnhancementConfig(),
     val generateSeoAndCover: Boolean = true
 ) {

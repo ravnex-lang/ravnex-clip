@@ -6,5 +6,7 @@
     <string name="notification_processing_text">Klipler hazırlanıyor…</string>
     <string name="notification_complete_title">RAVNEX Clip Hazır</string>
     <string name="notification_complete_text">%1$d klip başarıyla oluşturuldu</string>
+    <string name="notification_timeout_paused">Sistem süre sınırı nedeniyle duraklatıldı. Kontrol noktası kaydedildi; uygulamayı açıp devam edebilirsiniz.</string>
+    <string name="action_cancel">İptal Et</string>
     <string name="status_failed">İşlem başarısız</string>
 </resources>

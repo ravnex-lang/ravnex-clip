@@ -298,6 +298,200 @@ object ModelCatalogParser {
             else -> 12
         }
     }
+
+    /**
+     * V4.5 Dynamic Task- & Profile-Based Live Model Router (Section 6):
+     * Ranks models returned from live `/models` according to [profile] (`FAST`/`BALANCED`/`MAX_QUALITY`)
+     * and [task] so heavy reasoning/translation/SEO is NEVER trapped on `gemini-3.1-flash-lite` while
+     * high-throughput subtitle polish still gets fast low-latency models!
+     */
+    fun rankModelsFor(
+        provider: Provider,
+        models: List<String>,
+        profile: AiQualityProfile,
+        task: Task
+    ): List<String> {
+        if (models.size <= 1) return models
+        val isLightTask = task == Task.SUBTITLE_POLISH
+        return when (provider) {
+            Provider.GEMINI -> models.sortedWith(compareBy(
+                { geminiProfileRank(it, profile, isLightTask) },
+                { it.contains("preview") || it.contains("exp") },
+                { -extractGeminiVersionNumber(it) },
+                { it }
+            ))
+            Provider.GROQ -> models.sortedWith(compareBy(
+                { groqProfileRank(it, profile, isLightTask) },
+                { it }
+            ))
+            Provider.NVIDIA -> models.sortedWith(compareBy(
+                { nvidiaProfileRank(it, profile, isLightTask) },
+                { it }
+            ))
+            Provider.CLAUDE -> models.sortedWith(compareBy(
+                { claudeProfileRank(it, profile, isLightTask) },
+                { -it.length }
+            ))
+            Provider.OPENAI -> models.sortedWith(compareBy(
+                { openAiProfileRank(it, profile, isLightTask) },
+                { it }
+            ))
+            Provider.OPENROUTER -> models.sortedWith(compareBy(
+                { openRouterProfileRank(it, profile, isLightTask) },
+                { it }
+            ))
+            else -> models
+        }.distinct()
+    }
+
+    private fun extractGeminiVersionNumber(id: String): Double {
+        val m = Regex("""gemini-(\d+(?:\.\d+)?)""").find(id.lowercase()) ?: return 0.0
+        return m.groupValues[1].toDoubleOrNull() ?: 0.0
+    }
+
+    private fun geminiProfileRank(id: String, profile: AiQualityProfile, isLightTask: Boolean): Int {
+        val l = id.lowercase()
+        val isLite = l.contains("flash-lite")
+        val isFlash = l.contains("flash") && !isLite && !l.contains("thinking")
+        val isPro = l.contains("pro")
+        val ver = extractGeminiVersionNumber(l)
+        val isModern = ver >= 2.5
+
+        return when {
+            profile == AiQualityProfile.FAST || (profile == AiQualityProfile.BALANCED && isLightTask) -> when {
+                isLite && ver >= 3.0 -> 0
+                isLite && isModern -> 1
+                isFlash && ver >= 3.0 -> 2
+                isFlash && isModern -> 3
+                l.contains("2.0-flash") -> 4
+                isPro && isModern -> 5
+                else -> 10
+            }
+            profile == AiQualityProfile.BALANCED -> when {
+                isFlash && ver >= 3.0 -> 0
+                isFlash && isModern -> 1
+                isPro && ver >= 3.0 -> 2
+                isLite && ver >= 3.0 -> 3
+                isLite && isModern -> 4
+                isPro && isModern -> 5
+                l.contains("2.0-flash") -> 6
+                else -> 10
+            }
+            else -> when { // MAX_QUALITY
+                isPro && ver >= 3.0 -> 0
+                isPro && isModern -> 1
+                isFlash && ver >= 3.0 -> 2
+                isFlash && isModern -> 3
+                isLite && ver >= 3.0 -> 4
+                isLite && isModern -> 5
+                else -> 10
+            }
+        }
+    }
+
+    private fun groqProfileRank(id: String, profile: AiQualityProfile, isLightTask: Boolean): Int {
+        val l = id.lowercase()
+        return when {
+            profile == AiQualityProfile.FAST || (profile == AiQualityProfile.BALANCED && isLightTask) -> when {
+                l == "llama-3.1-8b-instant" -> 0
+                l == "openai/gpt-oss-20b" -> 1
+                l == "llama-3.3-70b-versatile" -> 2
+                l == "openai/gpt-oss-120b" -> 3
+                else -> groqRank(id) + 4
+            }
+            profile == AiQualityProfile.MAX_QUALITY -> when {
+                l == "openai/gpt-oss-120b" -> 0
+                l == "llama-3.3-70b-versatile" -> 1
+                l.contains("qwen") && l.contains("32b") -> 2
+                l == "openai/gpt-oss-20b" -> 3
+                l == "llama-3.1-8b-instant" -> 4
+                else -> groqRank(id) + 5
+            }
+            else -> groqRank(id)
+        }
+    }
+
+    private fun nvidiaProfileRank(id: String, profile: AiQualityProfile, isLightTask: Boolean): Int {
+        val l = id.lowercase()
+        return when {
+            profile == AiQualityProfile.FAST || (profile == AiQualityProfile.BALANCED && isLightTask) -> when {
+                l.contains("8b") || l.contains("mini") || l.contains("small") -> 0
+                l == "meta/llama-3.3-70b-instruct" -> 1
+                else -> nvidiaRank(id) + 2
+            }
+            profile == AiQualityProfile.MAX_QUALITY -> when {
+                l.contains("qwen3") || l.contains("qwen2.5-72b") -> 0
+                l == "meta/llama-3.3-70b-instruct" -> 1
+                l.contains("deepseek-r1") || l.contains("deepseek-v3") -> 2
+                else -> nvidiaRank(id) + 3
+            }
+            else -> nvidiaRank(id)
+        }
+    }
+
+    private fun claudeProfileRank(id: String, profile: AiQualityProfile, isLightTask: Boolean): Int {
+        val l = id.lowercase()
+        return when {
+            profile == AiQualityProfile.FAST || (profile == AiQualityProfile.BALANCED && isLightTask) -> when {
+                "haiku" in l -> 0; "sonnet" in l -> 1; "opus" in l -> 2; else -> 5
+            }
+            profile == AiQualityProfile.MAX_QUALITY -> when {
+                "opus" in l -> 0; "sonnet" in l -> 1; "haiku" in l -> 2; else -> 5
+            }
+            else -> when {
+                "sonnet" in l -> 0; "haiku" in l -> 1; "opus" in l -> 2; else -> 5
+            }
+        }
+    }
+
+    private fun openAiProfileRank(id: String, profile: AiQualityProfile, isLightTask: Boolean): Int {
+        val l = id.lowercase()
+        return when {
+            profile == AiQualityProfile.FAST || (profile == AiQualityProfile.BALANCED && isLightTask) -> when {
+                l.startsWith("gpt-4.1-nano") || l == "gpt-4o-mini" -> 0
+                l.startsWith("gpt-4.1-mini") -> 1
+                l == "gpt-4o" -> 2
+                else -> 10
+            }
+            profile == AiQualityProfile.MAX_QUALITY -> when {
+                l.startsWith("gpt-4.1") && !l.contains("mini") && !l.contains("nano") -> 0
+                l == "gpt-4o" -> 1
+                l.startsWith("gpt-4.1-mini") -> 2
+                l == "gpt-4o-mini" -> 3
+                else -> 10
+            }
+            else -> when {
+                l.startsWith("gpt-4.1-mini") -> 0
+                l == "gpt-4o-mini" -> 1
+                l == "gpt-4o" -> 2
+                else -> 10
+            }
+        }
+    }
+
+    private fun openRouterProfileRank(id: String, profile: AiQualityProfile, isLightTask: Boolean): Int {
+        val l = id.lowercase()
+        return when {
+            profile == AiQualityProfile.FAST || (profile == AiQualityProfile.BALANCED && isLightTask) -> when {
+                l == "openrouter/free" -> 0
+                l.contains("flash") || l.contains("8b") || l.contains("mini") -> 1
+                l.endsWith(":free") -> 2
+                else -> 5
+            }
+            profile == AiQualityProfile.MAX_QUALITY -> when {
+                l.contains("70b") || l.contains("72b") || l.contains("deepseek") || l.contains("pro") || l.contains("qwen") -> 0
+                l == "openrouter/free" -> 1
+                l.endsWith(":free") -> 2
+                else -> 5
+            }
+            else -> when {
+                l == "openrouter/free" -> 0
+                l.contains("llama-3.3") || l.contains("gemini") || l.contains("deepseek") || l.contains("qwen") -> 1
+                l.endsWith(":free") -> 2
+                else -> 5
+            }
+        }
+    }
 }
 
 class ModelCatalog(private val http: OkHttpClient = defaultClient()) {
@@ -355,10 +549,13 @@ class ModelCatalog(private val http: OkHttpClient = defaultClient()) {
         provider: Provider,
         key: String?,
         baseUrlOverride: String? = null,
-        freeOnly: Boolean = true
+        freeOnly: Boolean = true,
+        profile: AiQualityProfile = AiQualityProfile.FAST,
+        task: Task = Task.CONTENT_ANALYSIS
     ): List<String> {
         val entry = getEntry(provider, key, baseUrlOverride)
-        return if (freeOnly && provider == Provider.OPENROUTER) entry.freeChatModels else entry.chatModels
+        val raw = if (freeOnly && provider == Provider.OPENROUTER) entry.freeChatModels else entry.chatModels
+        return ModelCatalogParser.rankModelsFor(provider, raw, profile, task)
     }
 
     fun whisperModels(provider: Provider, key: String?, baseUrlOverride: String? = null): List<String> =

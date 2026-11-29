@@ -3,9 +3,31 @@ package com.ravnex.clip.ai
 enum class Task {
     TRANSCRIPTION,
     CONTENT_ANALYSIS,
+    SUBTITLE_POLISH,
     VISION,
     TRANSLATION,
     SEO
+}
+
+/**
+ * V4.5 Live-Catalog-Backed AI Quality Profile (Section 6):
+ *  - FAST: Lowest latency & highest free RPM (Flash-Lite / 8B Instant / Haiku).
+ *  - BALANCED (default): Smart task-based routing — Flash-Lite for high-volume subtitle polish,
+ *    full Flash / 70B models for clip selection, translation, vision, and SEO!
+ *  - MAX_QUALITY: Highest permitted reasoning/translation model within user's Free-Only & provider settings.
+ */
+enum class AiQualityProfile(val id: String, val labelTr: String, val descTr: String) {
+    FAST("fast", "Hızlı", "En hızlı ve yüksek kotalı modeller (Flash-Lite / 8B Instant)"),
+    BALANCED("balanced", "Dengeli (Önerilen)", "Görev bazlı akıllı seçim: hızlı imla, güçlü klip analizi & çeviri"),
+    MAX_QUALITY("max_quality", "Maksimum Kalite", "Ücretsiz mod ve izinler içinde en güçlü modeller (Pro / 3.8-Flash / 70B–120B)");
+
+    companion object {
+        fun fromIdOrName(value: String?): AiQualityProfile {
+            if (value.isNullOrBlank()) return BALANCED
+            return entries.firstOrNull { it.id.equals(value, ignoreCase = true) || it.name.equals(value, ignoreCase = true) }
+                ?: BALANCED
+        }
+    }
 }
 
 enum class AuthMode(val labelTr: String) {
@@ -52,11 +74,11 @@ enum class Provider(
         supportsAudioAsr = true,
         supportsVision = true,
         chatFallbacks = listOf(
-            "gemini-2.5-flash-lite",
-            "gemini-2.5-flash",
-            "gemini-2.0-flash",
             "gemini-3.5-flash-lite",
-            "gemini-3.8-flash"
+            "gemini-3.8-flash",
+            "gemini-3.6-flash",
+            "gemini-2.5-flash-lite",
+            "gemini-3.1-flash-lite"
         )
     ),
     GROQ(
@@ -198,6 +220,7 @@ enum class Provider(
         val defaultPriority: Map<Task, List<Provider>> = mapOf(
             Task.TRANSCRIPTION to listOf(GROQ, GEMINI, OPENAI),
             Task.CONTENT_ANALYSIS to listOf(GEMINI, GROQ, NVIDIA, OPENROUTER, MISTRAL, CUSTOM_SERVER, OPENAI, CLAUDE, DEEPSEEK, MOONSHOT),
+            Task.SUBTITLE_POLISH to listOf(GEMINI, GROQ, NVIDIA, OPENROUTER, MISTRAL, CUSTOM_SERVER, DEEPSEEK, OPENAI, CLAUDE, MOONSHOT),
             Task.VISION to listOf(GEMINI, NVIDIA, OPENROUTER, OPENAI, CLAUDE),
             Task.TRANSLATION to listOf(GEMINI, NVIDIA, GROQ, OPENROUTER, MISTRAL, CUSTOM_SERVER, DEEPSEEK, OPENAI, CLAUDE, MOONSHOT),
             Task.SEO to listOf(GEMINI, GROQ, NVIDIA, OPENROUTER, MISTRAL, CUSTOM_SERVER, OPENAI, CLAUDE, DEEPSEEK, MOONSHOT)

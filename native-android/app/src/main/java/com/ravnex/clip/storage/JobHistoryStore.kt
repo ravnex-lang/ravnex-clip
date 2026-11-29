@@ -30,12 +30,16 @@ data class JobCheckpoint(
     val sourceFps: Float,
     val platform: TargetPlatform,
     val clips: List<ClipCandidate>,
-    val completed: Boolean
+    val completed: Boolean,
+    val schemaVersion: Int = 5,
+    val stageLabel: String = "render",
+    val configSnapshotJson: String? = null,
+    val updatedAtMs: Long = System.currentTimeMillis()
 )
 
 /**
  * Pure JSON codec + atomic disk store for isolated RAVNEX Clip jobs, clip history preservation,
- * previously-selected time-range exclusion (for diverse re-generation), and safe checkpoint resume.
+ * previously-selected time-range exclusion (for diverse re-generation), and safe checkpoint resume (v5).
  */
 object JobHistoryStore {
 
@@ -109,10 +113,15 @@ object JobHistoryStore {
     }
 
     fun saveCheckpoint(context: Context, cp: JobCheckpoint) {
+        val srcFile = File(cp.sourcePath)
         val obj = JSONObject()
+            .put("schemaVersion", cp.schemaVersion)
             .put("jobId", cp.jobId)
             .put("createdAtMs", cp.createdAtMs)
+            .put("updatedAtMs", System.currentTimeMillis())
+            .put("stageLabel", cp.stageLabel)
             .put("sourcePath", cp.sourcePath)
+            .put("sourceFileSize", if (srcFile.exists()) srcFile.length() else -1L)
             .put("sourceFingerprint", cp.sourceFingerprint)
             .put("sourceDisplayName", cp.sourceDisplayName)
             .put("sourceDurationMs", cp.sourceDurationMs)
@@ -121,6 +130,9 @@ object JobHistoryStore {
             .put("platform", cp.platform.id)
             .put("completed", cp.completed)
             .put("clips", JSONArray().apply { cp.clips.forEach { put(clipToJson(it)) } })
+        if (!cp.configSnapshotJson.isNullOrBlank()) {
+            obj.put("configSnapshotJson", cp.configSnapshotJson)
+        }
         writeAtomically(File(jobsRootDir(context), "active_checkpoint.json"), obj.toString())
     }
 
@@ -131,7 +143,14 @@ object JobHistoryStore {
             val o = JSONObject(file.readText(Charsets.UTF_8))
             if (o.optBoolean("completed", true)) return null
             val srcPath = o.optString("sourcePath", "")
-            if (srcPath.isBlank() || !File(srcPath).exists()) return null
+            val srcFile = if (srcPath.isNotBlank()) File(srcPath) else null
+            if (srcFile == null || !srcFile.exists()) return null
+            val expectedSize = o.optLong("sourceFileSize", -1L)
+            if (expectedSize > 0L && srcFile.length() != expectedSize) {
+                // Source file changed on disk — invalidate stale checkpoint safely!
+                clearCheckpoint(context)
+                return null
+            }
             val clipsArr = o.optJSONArray("clips") ?: JSONArray()
             val clips = (0 until clipsArr.length()).mapNotNull { i ->
                 runCatching { clipFromJson(clipsArr.getJSONObject(i)) }.getOrNull()
@@ -149,7 +168,11 @@ object JobHistoryStore {
                 platform = TargetPlatform.entries.firstOrNull { it.id == o.optString("platform") }
                     ?: TargetPlatform.YOUTUBE_SHORTS,
                 clips = clips,
-                completed = false
+                completed = false,
+                schemaVersion = o.optInt("schemaVersion", 4),
+                stageLabel = o.optString("stageLabel", "render"),
+                configSnapshotJson = o.optString("configSnapshotJson", "").ifBlank { null },
+                updatedAtMs = o.optLong("updatedAtMs", System.currentTimeMillis())
             )
         }.getOrNull()
     }

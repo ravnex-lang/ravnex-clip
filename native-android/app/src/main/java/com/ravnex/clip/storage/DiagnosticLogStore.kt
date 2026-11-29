@@ -28,6 +28,9 @@ object DiagnosticLogStore {
         }.replace(Regex("""[\r\n]+"""), " ").trim().take(420)
     }
 
+    fun append(context: Context?, tag: String, message: String, error: Throwable? = null) =
+        record(context, tag, message, error)
+
     fun record(context: Context?, tag: String, message: String, error: Throwable? = null) {
         if (context == null) return
         val ts = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
