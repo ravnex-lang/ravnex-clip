@@ -222,6 +222,7 @@ fun ClipEditorDialog(
                 )
                 Spacer(Modifier.height(10.dp))
                 val maxDur = source.durationMs.coerceAtLeast(2000L).toFloat()
+                val minGapMs = minOf(2000L, source.durationMs.coerceAtLeast(500L))
                 Text(
                     "Başlangıç: ${formatMs(startMs)}   ·   Bitiş: ${formatMs(endMs)}   ·   Süre: ${"%.1f".format((endMs - startMs) / 1000.0)} sn",
                     color = RavnexColors.TextPrimary,
@@ -229,11 +230,13 @@ fun ClipEditorDialog(
                     fontWeight = FontWeight.Medium
                 )
                 Text("Başlangıç Noktası", color = RavnexColors.TextSecondary, fontSize = 11.sp)
+                val startMaxBound = (endMs - minGapMs).coerceAtLeast(0L).toFloat()
+                val startRangeMax = (source.durationMs - minGapMs).coerceAtLeast(1000L).toFloat()
                 Slider(
-                    value = startMs.toFloat().coerceIn(0f, (endMs - 2000L).coerceAtLeast(0L).toFloat()),
-                    valueRange = 0f..(source.durationMs - 2000L).coerceAtLeast(1000L).toFloat(),
+                    value = startMs.toFloat().coerceIn(0f, startMaxBound.coerceAtLeast(0f)),
+                    valueRange = 0f..startRangeMax,
                     onValueChange = { v ->
-                        val nextStart = v.toLong().coerceAtMost((endMs - 2000L).coerceAtLeast(0L))
+                        val nextStart = v.toLong().coerceIn(0L, (endMs - minGapMs).coerceAtLeast(0L))
                         startMs = nextStart
                         if (globalSubtitles.isNotEmpty()) {
                             cues = SubtitleParser.sliceForClip(globalSubtitles, startMs, endMs)
@@ -242,11 +245,13 @@ fun ClipEditorDialog(
                     colors = SliderDefaults.colors(thumbColor = RavnexColors.Accent, activeTrackColor = RavnexColors.Accent)
                 )
                 Text("Bitiş Noktası", color = RavnexColors.TextSecondary, fontSize = 11.sp)
+                val endMinBound = (startMs + minGapMs).coerceAtMost(maxDur.toLong()).toFloat()
+                val endRangeMin = minOf(minGapMs.toFloat(), maxDur - 1f).coerceAtLeast(0f)
                 Slider(
-                    value = endMs.toFloat().coerceIn((startMs + 2000L).coerceAtMost(source.durationMs).toFloat(), maxDur),
-                    valueRange = 2000f..maxDur,
+                    value = endMs.toFloat().coerceIn(endMinBound, maxOf(endMinBound, maxDur)),
+                    valueRange = endRangeMin..maxOf(endRangeMin + 1f, maxDur),
                     onValueChange = { v ->
-                        val nextEnd = v.toLong().coerceAtLeast((startMs + 2000L).coerceAtMost(source.durationMs))
+                        val nextEnd = v.toLong().coerceIn((startMs + minGapMs).coerceAtMost(maxDur.toLong()), maxDur.toLong())
                         endMs = nextEnd
                         if (globalSubtitles.isNotEmpty()) {
                             cues = SubtitleParser.sliceForClip(globalSubtitles, startMs, endMs)

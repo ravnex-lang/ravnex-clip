@@ -58,3 +58,10 @@ native-android/.gradle/
 native-android/local.properties
 native-android/**/build/
 
+# Signing keystores & encrypted user vaults (NEVER commit!)
+*.keystore
+*.jks
+*.p12
+*.ravnexvault
+
+

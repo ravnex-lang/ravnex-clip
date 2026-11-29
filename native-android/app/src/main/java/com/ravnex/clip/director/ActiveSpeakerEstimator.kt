@@ -29,9 +29,95 @@ object ActiveSpeakerEstimator {
         val reason: String
     )
 
+    /** Ground-truth labeled active-speaker interval for objective tracking accuracy measurement (Section 4.3). */
+    data class LabeledSpeakerSegment(
+        val startPtsUs: Long,
+        val endPtsUs: Long,
+        /** Expected visible speaker normalized X position [0..1], or null for off-screen/ambiguous/reaction segments. */
+        val expectedSpeakerNormX: Float?,
+        val label: String = ""
+    )
+
+    data class SpeakerTrackingAccuracyReport(
+        val visibleLabeledFrames: Int,
+        val correctVisibleFrames: Int,
+        val visibleAccuracyRatio: Float,
+        val maxWrongSpeakerStreakMs: Long,
+        val totalWrongSpeakerMs: Long,
+        val avgSwitchLatencyMs: Long,
+        val offscreenSegmentFrames: Int
+    )
+
     /**
-     * Evaluates per-frame speaker activity across all visible tracked faces inside ONE shot.
-     * Input `shotFrames` must be ordered by ascending `ptsUs` and strictly belong to a single shot.
+     * Objective Section 4.3 evaluator comparing produced `CropPose` timeline against human-labeled
+     * ground-truth active speaker positions (separating visible clear speakers vs off-screen/reaction scenes).
+     */
+    fun evaluateLabeledSpeakerAccuracy(
+        poses: List<CropPose>,
+        labels: List<LabeledSpeakerSegment>,
+        srcAspect: Float = 16f / 9f,
+        targetAspect: Float = 9f / 16f
+    ): SpeakerTrackingAccuracyReport {
+        if (poses.isEmpty() || labels.isEmpty()) {
+            return SpeakerTrackingAccuracyReport(0, 0, 1f, 0L, 0L, 0L, 0)
+        }
+        val halfCropW = if (srcAspect > targetAspect) (targetAspect / srcAspect) * 0.46f else 0.46f
+        var visibleFrames = 0
+        var correctVisible = 0
+        var offscreenFrames = 0
+        var curWrongMs = 0L
+        var maxWrongMs = 0L
+        var totalWrongMs = 0L
+        val switchLatencies = mutableListOf<Long>()
+
+        for (seg in labels) {
+            if (seg.expectedSpeakerNormX == null) {
+                offscreenFrames += poses.count { it.ptsUs >= seg.startPtsUs && it.ptsUs < seg.endPtsUs }
+                continue
+            }
+            val segPoses = poses.filter { it.ptsUs >= seg.startPtsUs && it.ptsUs < seg.endPtsUs }
+            var firstHitUs: Long? = null
+            for (idx in segPoses.indices) {
+                val p = segPoses[idx]
+                val dtMs = if (idx + 1 < segPoses.size) ((segPoses[idx + 1].ptsUs - p.ptsUs) / 1000L).coerceIn(30L, 600L) else 333L
+                visibleFrames++
+                val inFrame = p.activeMode == com.ravnex.clip.model.CropMode.SPLIT_SCREEN ||
+                    p.activeMode == com.ravnex.clip.model.CropMode.FIT ||
+                    p.activeMode == com.ravnex.clip.model.CropMode.BLUR_BG ||
+                    abs(p.centerX - seg.expectedSpeakerNormX) <= halfCropW
+                if (inFrame) {
+                    correctVisible++
+                    if (firstHitUs == null) firstHitUs = p.ptsUs
+                    curWrongMs = 0L
+                } else {
+                    curWrongMs += dtMs
+                    totalWrongMs += dtMs
+                    if (curWrongMs > maxWrongMs) maxWrongMs = curWrongMs
+                }
+            }
+            if (firstHitUs != null && seg.startPtsUs > 0L) {
+                switchLatencies += ((firstHitUs - seg.startPtsUs).coerceAtLeast(0L) / 1000L)
+            }
+        }
+        val acc = if (visibleFrames > 0) correctVisible.toFloat() / visibleFrames.toFloat() else 1f
+        val avgLat = if (switchLatencies.isNotEmpty()) switchLatencies.average().toLong() else 0L
+        return SpeakerTrackingAccuracyReport(
+            visibleLabeledFrames = visibleFrames,
+            correctVisibleFrames = correctVisible,
+            visibleAccuracyRatio = acc,
+            maxWrongSpeakerStreakMs = maxWrongMs,
+            totalWrongSpeakerMs = totalWrongMs,
+            avgSwitchLatencyMs = avgLat,
+            offscreenSegmentFrames = offscreenFrames
+        )
+    }
+
+    /**
+     * V4.5 Audio-Visual Synchronized Active Speaker Estimator across all visible faces inside ONE shot:
+     *  - Evaluates EVERY face on equal footing using high-res 640px face-relative mouth+jaw patch energy
+     *    (bypassing ML Kit's 1-face-only contour restriction!), lip contour syllabic oscillation,
+     *    audio-visual temporal burst correlation, and silent-smile / static-open-mouth rejection.
+     *  - ZERO face-size bias: a smaller real speaker in a hoodie beats a larger silent listener cleanly!
      */
     fun estimateForShot(
         shotFrames: List<Pair<Long, List<SubjectObservation>>>,
@@ -40,26 +126,33 @@ object ActiveSpeakerEstimator {
         if (shotFrames.isEmpty()) return emptyList()
 
         val lipWindowByTrack = HashMap<Int, ArrayDeque<Pair<Long, Float>>>()
-        val rgbMotionWindowByTrack = HashMap<Int, ArrayDeque<Pair<Long, Float>>>()
+        val patchWindowByTrack = HashMap<Int, ArrayDeque<Pair<Long, Float>>>()
+        val avPairWindowByTrack = HashMap<Int, ArrayDeque<Triple<Long, Float, Float>>>()
         val results = ArrayList<ActiveSpeakerFrameResult>(shotFrames.size)
 
         for ((ptsUs, obsList) in shotFrames) {
             val realObs = obsList.filterNot { it.isCoastedOcclusion }
             val audioRms = audioRmsByPtsUs[ptsUs] ?: 0f
-            val vadActive = audioRms >= 0.14f
+            val vadActive = audioRms >= 0.13f
 
-            // Update per-track sliding lip + mouth-RGB motion history (~850 ms window)
+            // Update per-track sliding lip contour, high-res mouth-patch, and AV-pair histories
             for (o in realObs) {
-                val q = lipWindowByTrack.getOrPut(o.localTrackId) { ArrayDeque() }
-                q.addLast(ptsUs to o.lipApertureNorm)
-                while (q.isNotEmpty() && ptsUs - q.first().first > 850_000L) {
-                    q.removeFirst()
-                }
-                val mq = rgbMotionWindowByTrack.getOrPut(o.localTrackId) { ArrayDeque() }
-                mq.addLast(ptsUs to o.lipMotionEnergy)
-                while (mq.isNotEmpty() && ptsUs - mq.first().first > 850_000L) {
-                    mq.removeFirst()
-                }
+                val lq = lipWindowByTrack.getOrPut(o.localTrackId) { ArrayDeque() }
+                lq.addLast(ptsUs to o.lipApertureNorm)
+                while (lq.isNotEmpty() && ptsUs - lq.first().first > 950_000L) lq.removeFirst()
+
+                val patchSignal = max(o.mouthPatchEnergy, o.lipMotionEnergy)
+                val pq = patchWindowByTrack.getOrPut(o.localTrackId) { ArrayDeque() }
+                pq.addLast(ptsUs to patchSignal)
+                while (pq.isNotEmpty() && ptsUs - pq.first().first > 950_000L) pq.removeFirst()
+
+                val instantVisualActivity = max(
+                    if (lq.size >= 2) abs(o.lipApertureNorm - lq[lq.size - 2].second) * 14f else 0f,
+                    patchSignal * 12f
+                ).coerceIn(0f, 1.5f)
+                val avq = avPairWindowByTrack.getOrPut(o.localTrackId) { ArrayDeque() }
+                avq.addLast(Triple(ptsUs, instantVisualActivity, audioRms))
+                while (avq.isNotEmpty() && ptsUs - avq.first().first > 1_800_000L) avq.removeFirst()
             }
 
             if (realObs.isEmpty()) {
@@ -76,8 +169,10 @@ object ActiveSpeakerEstimator {
             if (realObs.size == 1) {
                 val only = realObs.first()
                 val mod = computeSyllabicModulation(lipWindowByTrack[only.localTrackId])
+                val patchScore = computePatchActivityScore(patchWindowByTrack[only.localTrackId])
+                val combined = max(mod.speechScore, patchScore)
                 val cert = when {
-                    vadActive && mod.isSyllabicSpeech -> SpeakerCertainty.SPEAKING_HIGH
+                    vadActive && (mod.isSyllabicSpeech || patchScore >= 0.30f) -> SpeakerCertainty.SPEAKING_HIGH
                     vadActive -> SpeakerCertainty.SPEAKING_MEDIUM
                     else -> SpeakerCertainty.SILENT
                 }
@@ -86,29 +181,36 @@ object ActiveSpeakerEstimator {
                     activeTrackId = only.localTrackId,
                     certainty = cert,
                     confidence = if (cert == SpeakerCertainty.SPEAKING_HIGH) 0.94f else 0.78f,
-                    speechScoreByTrack = mapOf(only.localTrackId to mod.speechScore),
+                    speechScoreByTrack = mapOf(only.localTrackId to combined),
                     reason = "single_subject"
                 )
                 continue
             }
 
-            // Multi-face shot: fuse syllabic lip oscillation + mouth-ROI visual RGB delta (NOT raw face area!)
+            // Multi-face shot: fuse equal-footing high-res mouth-patch energy + lip contour oscillation
+            // + Audio-Visual temporal burst correlation (ZERO largest-face bias!)
             val scores = LinkedHashMap<Int, Float>()
-            val mods = LinkedHashMap<Int, LipModulationStats>()
             for (o in realObs) {
                 val mod = computeSyllabicModulation(lipWindowByTrack[o.localTrackId])
-                mods[o.localTrackId] = mod
-                val avgMouthRgb = rgbMotionWindowByTrack[o.localTrackId]
-                    ?.takeLast(4)?.map { it.second }?.average()?.toFloat() ?: 0f
+                val patchScore = computePatchActivityScore(patchWindowByTrack[o.localTrackId])
+                val avSync = computeAvSyncBonus(avPairWindowByTrack[o.localTrackId])
+
                 val speechScore = if (vadActive) {
-                    val audioGain = ((audioRms - 0.10f) / 0.55f).coerceIn(0.45f, 1.25f)
-                    val visWeight = (1f - (abs(o.headYawDeg) / 110f).coerceIn(0f, 0.35f))
-                    val yawnPenalty = if (mod.isStaticOpenMouth) 0.25f else 1.0f
-                    // Mouth RGB motion only helps when lip contour is not locked open in a static yawn
-                    val visualMouthBoost = if (!mod.isStaticOpenMouth && avgMouthRgb >= 0.020f) {
-                        ((avgMouthRgb - 0.015f) * 8.5f).coerceIn(0f, 0.55f)
-                    } else 0f
-                    ((mod.speechScore + visualMouthBoost) * audioGain * visWeight * yawnPenalty).coerceIn(0f, 2.0f)
+                    val audioGain = ((audioRms - 0.09f) / 0.52f).coerceIn(0.48f, 1.25f)
+                    // Gentle yaw allowance so 3/4-profile speakers in 2-person talks aren't silenced!
+                    val visWeight = (1f - (abs(o.headYawDeg) / 135f).coerceIn(0f, 0.24f))
+                    val yawnPenalty = if (mod.isStaticOpenMouth) 0.22f else 1.0f
+                    // Reject static smiling listener when mouth isn't oscillating syllabically
+                    val staticSmilePenalty = if (o.smilingProb >= 0.74f && !mod.isSyllabicSpeech && patchScore < 0.34f) 0.45f else 1.0f
+                    // Equal-footing fusion: high-res patch works even when ML Kit contour wasn't computed for this face!
+                    val visualSpeechBase = if (mod.isStaticOpenMouth) {
+                        mod.speechScore * 0.35f
+                    } else {
+                        max(mod.speechScore, patchScore) + minOf(mod.speechScore, patchScore) * 0.28f
+                    }
+                    // AV correlation boosts the face whose mouth activity genuinely tracks audio speech bursts vs silence!
+                    val synced = (visualSpeechBase + avSync.coerceIn(-0.18f, 0.38f)).coerceAtLeast(0f)
+                    (synced * audioGain * visWeight * yawnPenalty * staticSmilePenalty).coerceIn(0f, 2.2f)
                 } else {
                     0f
                 }
@@ -121,6 +223,7 @@ object ActiveSpeakerEstimator {
             val topScore = scores[top.localTrackId] ?: 0f
             val secondScore = scores[second.localTrackId] ?: 0f
             val margin = (topScore - secondScore).coerceAtLeast(0f)
+            val ratio = if (secondScore > 0.04f) topScore / secondScore else 10f
 
             when {
                 !vadActive -> {
@@ -133,7 +236,7 @@ object ActiveSpeakerEstimator {
                         reason = "audio_vad_silent"
                     )
                 }
-                topScore < 0.28f -> {
+                topScore < 0.24f -> {
                     results += ActiveSpeakerFrameResult(
                         ptsUs = ptsUs,
                         activeTrackId = null,
@@ -143,24 +246,24 @@ object ActiveSpeakerEstimator {
                         reason = "offscreen_narrator_or_music_no_lip_sync"
                     )
                 }
-                margin >= 0.25f && topScore >= 0.45f -> {
+                (margin >= 0.20f && topScore >= 0.40f) || (ratio >= 1.75f && topScore >= 0.36f) -> {
                     results += ActiveSpeakerFrameResult(
                         ptsUs = ptsUs,
                         activeTrackId = top.localTrackId,
                         certainty = SpeakerCertainty.SPEAKING_HIGH,
-                        confidence = (0.78f + (margin * 0.32f)).coerceIn(0.78f, 0.96f),
+                        confidence = (0.80f + (margin * 0.30f)).coerceIn(0.80f, 0.97f),
                         speechScoreByTrack = scores,
-                        reason = "av_lip_sync_clear(top=${"%.2f".format(topScore)},margin=${"%.2f".format(margin)})"
+                        reason = "av_sync_clear(top=${"%.2f".format(topScore)},margin=${"%.2f".format(margin)})"
                     )
                 }
-                margin >= 0.14f -> {
+                margin >= 0.11f -> {
                     results += ActiveSpeakerFrameResult(
                         ptsUs = ptsUs,
                         activeTrackId = top.localTrackId,
                         certainty = SpeakerCertainty.SPEAKING_MEDIUM,
-                        confidence = (0.58f + margin * 0.45f).coerceIn(0.58f, 0.78f),
+                        confidence = (0.60f + margin * 0.45f).coerceIn(0.60f, 0.79f),
                         speechScoreByTrack = scores,
-                        reason = "av_lip_sync_moderate(top=${"%.2f".format(topScore)})"
+                        reason = "av_sync_moderate(top=${"%.2f".format(topScore)})"
                     )
                 }
                 else -> {
@@ -179,11 +282,12 @@ object ActiveSpeakerEstimator {
     }
 
     /**
-     * Converts raw per-frame active speaker estimates inside ONE shot into calm, broadcast-grade
-     * speaker turns using offline look-ahead:
-     *  - Minimum speech evidence (`0.60s` PRO_DIRECTOR / `0.45s` SPEAKER_CUT) prevents cutting on brief laughs/nods.
-     *  - Minimum virtual shot dwell (`1.80s` PRO_DIRECTOR / `1.20s` SPEAKER_CUT) eliminates rapid ping-ponging!
-     *  - Offline look-ahead places the editorial cut cleanly at the START of the confirmed new turn!
+     * Converts raw per-frame active speaker estimates inside ONE shot into calm, responsive
+     * broadcast-grade speaker turns using offline look-ahead:
+     *  - Calibrated Section 4.1 hysteresis: `380 ms` evidence (`300 ms` SPEAKER_CUT) & `1.15 s` dwell (`0.85 s` SPEAKER_CUT).
+     *  - Decisive Silent-Current Switch: if the currently framed speaker falls silent (`score < 0.14`)
+     *    for `>= 650 ms` while another face clearly speaks (`SPEAKING_HIGH`), switches decisively so we NEVER
+     *    get stuck on the wrong person for 5–6 seconds (fixes 5222 18–24s!).
      */
     fun planEditorialSpeakerTurns(
         frameResults: List<ActiveSpeakerFrameResult>,
@@ -192,29 +296,47 @@ object ActiveSpeakerEstimator {
         if (frameResults.isEmpty()) return emptyList()
 
         val allowEditorialCuts = editMode == DirectorEditMode.PRO_DIRECTOR || editMode == DirectorEditMode.SPEAKER_CUT
-        val minEvidenceUs = if (editMode == DirectorEditMode.SPEAKER_CUT) 450_000L else 600_000L
-        val minDwellUs = if (editMode == DirectorEditMode.SPEAKER_CUT) 1_200_000L else 1_800_000L
+        val minEvidenceUs = if (editMode == DirectorEditMode.SPEAKER_CUT) 300_000L else 380_000L
+        val minDwellUs = if (editMode == DirectorEditMode.SPEAKER_CUT) 850_000L else 1_150_000L
 
-        // Initial speaker chosen via offline look-ahead inside the first ~1.0s of this shot (more robust than 650ms!)
+        // Initial speaker chosen via 1.2s offline look-ahead weighted strictly toward real speech evidence!
         val startPtsUs = frameResults.first().ptsUs
-        val initialTarget = frameResults
-            .filter { it.ptsUs - startPtsUs <= 1_000_000L && it.activeTrackId != null }
+        val initialWindow = frameResults.filter {
+            it.ptsUs - startPtsUs <= 1_200_000L &&
+                it.activeTrackId != null &&
+                (it.certainty == SpeakerCertainty.SPEAKING_HIGH || it.certainty == SpeakerCertainty.SPEAKING_MEDIUM)
+        }
+        val initialTarget = initialWindow
             .groupBy { it.activeTrackId!! }
-            .maxByOrNull { (_, list) -> list.sumOf { it.confidence.toDouble() } }
-            ?.key ?: frameResults.firstOrNull { it.activeTrackId != null }?.activeTrackId
+            .maxByOrNull { (_, list) ->
+                list.sumOf { (if (it.certainty == SpeakerCertainty.SPEAKING_HIGH) 1.6 else 1.0) * it.confidence.toDouble() }
+            }?.key
+            ?: frameResults.firstOrNull {
+                it.activeTrackId != null && (it.certainty == SpeakerCertainty.SPEAKING_HIGH || it.certainty == SpeakerCertainty.SPEAKING_MEDIUM)
+            }?.activeTrackId
+            ?: frameResults.firstOrNull { it.activeTrackId != null }?.activeTrackId
 
         val out = ArrayList<EditorialTargetFrame>(frameResults.size)
         var currentSpeakerId = initialTarget
         var currentTurnStartUs = startPtsUs
+        var currentLastActiveUs = startPtsUs
 
         var i = 0
         while (i < frameResults.size) {
             val r = frameResults[i]
             val candId = r.activeTrackId
 
+            if (currentSpeakerId != null) {
+                val curScore = r.speechScoreByTrack[currentSpeakerId] ?: 0f
+                if (candId == currentSpeakerId || curScore >= 0.24f) {
+                    currentLastActiveUs = r.ptsUs
+                }
+            }
+
             if (candId != null && currentSpeakerId == null) {
                 currentSpeakerId = candId
                 currentTurnStartUs = r.ptsUs
+                currentLastActiveUs = r.ptsUs
                 out += EditorialTargetFrame(r.ptsUs, candId, r.certainty, r.confidence, isEditorialCut = false, reason = "initial_speaker_acquired")
                 i++
                 continue
@@ -223,13 +345,17 @@ object ActiveSpeakerEstimator {
             if (candId != null && candId != currentSpeakerId &&
                 (r.certainty == SpeakerCertainty.SPEAKING_HIGH || r.certainty == SpeakerCertainty.SPEAKING_MEDIUM)
             ) {
-                val dwellMet = (r.ptsUs - currentTurnStartUs) >= minDwellUs
+                val elapsedDwellUs = r.ptsUs - currentTurnStartUs
+                val currentSilentUs = r.ptsUs - currentLastActiveUs
+                val decisiveSilenceTakeover = currentSilentUs >= 650_000L && r.certainty == SpeakerCertainty.SPEAKING_HIGH
+                val dwellMet = elapsedDwellUs >= minDwellUs || decisiveSilenceTakeover
+
                 if (dwellMet) {
                     var j = i
                     var supportCount = 0
                     var supportWindowUs = 0L
                     var strongHits = 0
-                    while (j < frameResults.size && (frameResults[j].ptsUs - r.ptsUs) <= minEvidenceUs + 300_000L) {
+                    while (j < frameResults.size && (frameResults[j].ptsUs - r.ptsUs) <= minEvidenceUs + 350_000L) {
                         val fj = frameResults[j]
                         if (fj.activeTrackId == candId) {
                             supportCount++
@@ -242,11 +368,12 @@ object ActiveSpeakerEstimator {
                         j++
                     }
 
-                    val confirmedTurn = (supportWindowUs >= minEvidenceUs && supportCount >= 3) ||
-                        (strongHits >= 2 && supportCount >= 2 && supportWindowUs >= minEvidenceUs * 0.78f)
+                    val confirmedTurn = (supportWindowUs >= minEvidenceUs && supportCount >= 2) ||
+                        (strongHits >= 2 && supportCount >= 2 && supportWindowUs >= (minEvidenceUs * 0.70f).toLong())
                     if (confirmedTurn) {
                         currentSpeakerId = candId
                         currentTurnStartUs = r.ptsUs
+                        currentLastActiveUs = r.ptsUs
                         out += EditorialTargetFrame(
                             ptsUs = r.ptsUs,
                             targetTrackId = candId,
@@ -281,6 +408,61 @@ object ActiveSpeakerEstimator {
         val isStaticOpenMouth: Boolean
     )
 
+    private fun computePatchActivityScore(window: ArrayDeque<Pair<Long, Float>>?): Float {
+        if (window == null || window.isEmpty()) return 0f
+        val recent = window.takeLast(4).map { it.second }
+        val avg = recent.average().toFloat()
+        val peak = recent.maxOrNull() ?: 0f
+        // Reject tiny quantization noise (< 0.012); reward sustained mouth/jaw visual articulation
+        if (avg < 0.012f && peak < 0.022f) return 0f
+        return (((avg - 0.010f).coerceAtLeast(0f) * 14.5f) + ((peak - 0.016f).coerceAtLeast(0f) * 4.5f)).coerceIn(0f, 1.55f)
+    }
+
+    /**
+     * Audio-Visual Temporal Burst Correlation:
+     * Measures whether a face's mouth activity rises during audio bursts and settles during pauses.
+     * Returns positive bonus (+0..+0.38) for audio-locked speech and mild negative penalty (-0.18..0)
+     * for faces moving mostly during audio silence (e.g., silent chewing/nodding/smiling)!
+     */
+    private fun computeAvSyncBonus(window: ArrayDeque<Triple<Long, Float, Float>>?): Float {
+        if (window == null || window.size < 4) return 0f
+        var activeVisualSum = 0f; var activeCount = 0
+        var silentVisualSum = 0f; var silentCount = 0
+        var meanV = 0f; var meanA = 0f
+        for (item in window) {
+            meanV += item.second
+            meanA += item.third
+            if (item.third >= 0.14f) {
+                activeVisualSum += item.second; activeCount++
+            } else {
+                silentVisualSum += item.second; silentCount++
+            }
+        }
+        meanV /= window.size
+        meanA /= window.size
+
+        // Pearson correlation when both audio & visual vary meaningfully over the 1.8s window
+        var cov = 0f; var varV = 0f; var varA = 0f
+        for (item in window) {
+            val dv = item.second - meanV
+            val da = item.third - meanA
+            cov += dv * da
+            varV += dv * dv
+            varA += da * da
+        }
+        val corr = if (varV > 1e-4f && varA > 1e-4f) {
+            (cov / sqrt((varV * varA).toDouble()).toFloat()).coerceIn(-1f, 1f)
+        } else 0f
+
+        val activeMean = if (activeCount > 0) activeVisualSum / activeCount else 0f
+        val silentMean = if (silentCount > 0) silentVisualSum / silentCount else 0f
+        val contrast = if (silentCount >= 1 && activeCount >= 1) {
+            (activeMean - silentMean).coerceIn(-0.4f, 0.5f) * 0.45f
+        } else 0f
+
+        return (corr * 0.32f + contrast).coerceIn(-0.18f, 0.38f)
+    }
+
     private fun computeSyllabicModulation(window: ArrayDeque<Pair<Long, Float>>?): LipModulationStats {
         if (window == null || window.size < 2) {
             return LipModulationStats(0f, isSyllabicSpeech = false, isStaticOpenMouth = false)
@@ -311,7 +493,7 @@ object ActiveSpeakerEstimator {
         val std = sqrt((varSum / vals.size).toDouble()).toFloat()
         val meanAbsDelta = deltaSum / (vals.size - 1).coerceAtLeast(1)
 
-        // Sustained yawn or open-mouth smile: wide mean aperture (>0.075) with tiny frame-to-frame oscillation!
+        // Sustained yawn or open-mouth smile: wide mean aperture (>0.072) with tiny frame-to-frame oscillation!
         val isStaticOpenMouth = mean >= 0.072f && meanAbsDelta < 0.007f && signChanges == 0
         val oscillationBonus = (signChanges * 0.14f).coerceAtMost(0.45f)
         val rawScore = (std * 18.0f + meanAbsDelta * 22.0f + oscillationBonus).coerceIn(0f, 2.0f)

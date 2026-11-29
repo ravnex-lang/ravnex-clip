@@ -175,12 +175,13 @@ object HighlightSelectionMath {
         minSec: Int,
         maxSec: Int
     ): AiHighlightProposal {
-        if (cues.isEmpty()) return proposal
+        if (cues.isEmpty() || durationMs <= 0L) return proposal
         val minMs = (minSec * 1000L).coerceAtLeast(3_000L)
         val maxMs = (maxSec * 1000L).coerceAtLeast(minMs)
+        val minFloor = minOf(2_000L, durationMs)
 
-        var start = proposal.startMs.coerceIn(0L, (durationMs - 2_000L).coerceAtLeast(0L))
-        var end = proposal.endMs.coerceIn(start + 2_000L, durationMs)
+        var start = proposal.startMs.coerceIn(0L, (durationMs - minFloor).coerceAtLeast(0L))
+        var end = proposal.endMs.coerceIn((start + minFloor).coerceAtMost(durationMs), durationMs)
 
         val inside = cues.filter { it.endMs > start + 200L && it.startMs < end - 200L }.sortedBy { it.startMs }
         if (inside.isNotEmpty()) {
@@ -297,8 +298,10 @@ object HighlightSelectionMath {
                 val rawEnd = (start + targetLen).coerceAtMost(safeDur)
                 var snappedStart = snapToNearestBoundary(start, boundaries, 3_200L)
                     .coerceIn(0L, (safeDur - hardMinMs).coerceAtLeast(0L))
+                val maxEndBound = (snappedStart + hardMaxMs).coerceAtMost(safeDur)
+                val minEndBound = (snappedStart + hardMinMs).coerceAtMost(maxEndBound)
                 var snappedEnd = snapToNearestBoundary(rawEnd, boundaries, 3_600L)
-                    .coerceIn(snappedStart + hardMinMs, (snappedStart + hardMaxMs).coerceAtMost(safeDur))
+                    .coerceIn(minEndBound, maxEndBound)
 
                 if (rmsEnvelope.isNotEmpty() && windowMs > 0) {
                     val trimmedStart = trimQuietLead(rmsEnvelope, windowMs, snappedStart, snappedEnd, hardMinMs)
@@ -469,8 +472,9 @@ object HighlightSelectionMath {
             val contPenalty = if (firstWordOf(sortedCues[idx]) in TR_CONTINUATION_STARTERS) 3.5 else 0.0
             distSec + breakBonus + contPenalty
         }
+        val minFloor = minOf(2_000L, durationMs.coerceAtLeast(0L))
         val rawStart = bestStartIdx?.let { (sortedCues[it].startMs - 140L).coerceAtLeast(0L) } ?: proposal.startMs
-        val newStart = rawStart.coerceIn(0L, (durationMs - 2_000L).coerceAtLeast(0L))
+        val newStart = rawStart.coerceIn(0L, (durationMs - minFloor).coerceAtLeast(0L))
 
         // 2. Choose best complete-sentence end within ±4.5s strictly respecting [minMs..maxMs]
         val nearEndIndices = sortedCues.indices.filter { idx ->
@@ -488,7 +492,8 @@ object HighlightSelectionMath {
         }
 
         val rawEnd = bestEndIdx?.let { (sortedCues[it].endMs + 200L).coerceAtMost(durationMs) } ?: proposal.endMs
-        var newEnd = rawEnd.coerceIn(newStart + 2_000L, durationMs)
+        val endMinBound = (newStart + minFloor).coerceAtMost(durationMs.coerceAtLeast(newStart))
+        var newEnd = rawEnd.coerceIn(endMinBound, durationMs.coerceAtLeast(endMinBound))
         if (newEnd - newStart > maxMs) newEnd = (newStart + maxMs).coerceAtMost(durationMs)
         return proposal.copy(startMs = newStart, endMs = newEnd)
     }
@@ -841,7 +846,11 @@ class HighlightAnalyzer(private val orchestrator: AIOrchestrator?) {
                 manualFocusX = manualFocusX,
                 manualFocusY = manualFocusY,
                 manualZoom = manualZoom,
-                subtitles = SubtitleParser.sliceForClip(globalCues, seg.startMs, seg.endMs),
+                subtitles = runCatching {
+                    SubtitleParser.sliceForClip(globalCues, seg.startMs, seg.endMs)
+                }.onFailure { err ->
+                    Log.w(TAG, "Isolated clip ${idx + 1} subtitle slice fallback: ${err.message}")
+                }.getOrDefault(emptyList()),
                 subtitleStyle = subtitleStyle
             )
         }

@@ -659,13 +659,28 @@ object LayoutDirector {
             }
         }
 
-        // 4. Fallback single-face or face-free scene
+        // 4. Fallback single-face or face-free scene (V4.5: prioritize persistent screen/demo content over lamp/floor/door!)
         if (candidates.isEmpty()) {
+            val persistentScreen = computePersistentScreenBox(spanObs, minPresenceRatio = 0.45f)
             if (faceRatio >= 0.18f) {
                 candidates += LayoutOptionEval(
                     CropMode.FACE_TRACK, null, false, null, 1f, 0.25f, true,
                     "Aktif konuşmacı takibi"
                 )
+            } else if (persistentScreen != null && (targetAspect >= 1.25f || contentType == VideoContentType.EDUCATION || persistentScreen.width >= 0.56f)) {
+                val sharp = computeSharpAreaRatio(obsSet.srcDisplayW, obsSet.srcDisplayH, persistentScreen, targetAspect)
+                if (targetAspect < 0.85f && blurAllowed && contentType != VideoContentType.EDUCATION) {
+                    candidates += LayoutOptionEval(
+                        CropMode.BLUR_BG, null, false, persistentScreen, sharp, 0.21f, true,
+                        "Ekran/monitör içeriği algılandı -> Okunaklı ön plan (%${(sharp * 100).toInt()} net alan) + bokeh"
+                    )
+                } else {
+                    val fullSharp = computeSharpAreaRatio(obsSet.srcDisplayW, obsSet.srcDisplayH, NormalizedCropRect(0f, 0f, 1f, 1f), targetAspect)
+                    candidates += LayoutOptionEval(
+                        CropMode.FIT, null, false, null, fullSharp, 0.20f, true,
+                        "Ekran/sunum içeriği algılandı -> Bilgi kayıpsız FIT"
+                    )
+                }
             } else if (targetAspect >= 1.25f || contentType == VideoContentType.EDUCATION) {
                 val sharp = computeSharpAreaRatio(obsSet.srcDisplayW, obsSet.srcDisplayH, NormalizedCropRect(0f, 0f, 1f, 1f), targetAspect)
                 candidates += LayoutOptionEval(
@@ -675,7 +690,11 @@ object LayoutDirector {
             } else {
                 candidates += LayoutOptionEval(
                     CropMode.OBJECT_TRACK, null, false, null, 1f, 0.35f, true,
-                    "Ana nesne ve zemin/kapı bastırmalı hareket takibi"
+                    if (persistentScreen != null) {
+                        "Ekran/monitör odaklı sabit kadraj takibi"
+                    } else {
+                        "Ana nesne ve zemin/lamba/kapı bastırmalı sabit kadraj"
+                    }
                 )
             }
         }
@@ -684,6 +703,29 @@ object LayoutDirector {
         val finalReject = (rejectedNotes + if (winner.rejectNote.isNotBlank()) listOf(winner.rejectNote) else emptyList())
             .filter { it.isNotBlank() }.distinct().joinToString("; ")
         return winner.copy(rejectNote = finalReject)
+    }
+
+    /**
+     * Returns the median meaningful screen/monitor/slide box when consistently present across the span.
+     */
+    private fun computePersistentScreenBox(
+        spanObs: List<FrameObservation>,
+        minPresenceRatio: Float = 0.42f
+    ): NormalizedCropRect? {
+        if (spanObs.isEmpty()) return null
+        val boxes = spanObs.mapNotNull { it.screenBox }
+        if (boxes.size.toFloat() / spanObs.size.toFloat() < minPresenceRatio) return null
+        val left = medianOf(boxes.map { it.left }).coerceIn(0f, 0.90f)
+        val top = medianOf(boxes.map { it.top }).coerceIn(0f, 0.90f)
+        val width = medianOf(boxes.map { it.width }).coerceIn(0.14f, 1f - left)
+        val height = medianOf(boxes.map { it.height }).coerceIn(0.14f, 1f - top)
+        return NormalizedCropRect(left, top, width, height)
+    }
+
+    /** Rejects studio-lamp corners, floor reflections, ceiling lights, and door edges in face-free scenes. */
+    private fun isInteriorSubjectPoint(pt: Pair<Float, Float>?): Boolean {
+        if (pt == null) return false
+        return pt.first in 0.18f..0.82f && pt.second in 0.20f..0.66f
     }
 
     private data class ResolvedFaceFrame(
@@ -730,6 +772,10 @@ object LayoutDirector {
         var lowConfFallbacks = 0
         val maxAutoZoom = cropSettings.maxAutoZoom.coerceIn(1.0f, 2.5f)
         val fg = chosen.blurFgBox ?: NormalizedCropRect(0f, 0f, 1f, 1f)
+        val persistentScreen = computePersistentScreenBox(spanObs, minPresenceRatio = 0.40f)
+        val screenCenter: Pair<Float, Float>? = persistentScreen?.let {
+            (it.left + it.width * 0.5f).coerceIn(0.10f, 0.90f) to (it.top + it.height * 0.5f).coerceIn(0.16f, 0.72f)
+        }
 
         // Offline look-ahead within THIS SAME SHOT (<= 650ms) so first post-cut frame NEVER starts on empty center
         val lookAheadObs = spanObs.firstOrNull {
@@ -744,9 +790,10 @@ object LayoutDirector {
                 val f = o.faces.maxByOrNull { it.normW * it.normH }
                 if (f != null) f.normX to (f.normY + f.normH * 0.14f).coerceIn(0.18f, 0.72f) else (0.5f to 0.44f)
             }
-        } ?: (spanObs.firstOrNull { it.motionPos != null }?.motionPos
-            ?: spanObs.firstOrNull { it.saliencyPos != null }?.saliencyPos
-            ?: (0.5f to 0.44f))
+        } ?: screenCenter
+            ?: spanObs.firstOrNull { isInteriorSubjectPoint(it.motionPos) }?.motionPos
+            ?: spanObs.firstOrNull { isInteriorSubjectPoint(it.saliencyPos) }?.saliencyPos
+            ?: (0.5f to 0.44f)
 
         when (chosen.mode) {
             CropMode.FIT -> {
@@ -933,24 +980,55 @@ object LayoutDirector {
                 var patchX = lookAheadFocus.first
                 var patchY = lookAheadFocus.second
                 val rawPts = ArrayList<Triple<Long, Float, Float>>(spanObs.size)
+                var reliableInteriorCount = 0
                 for ((idx, obs) in spanObs.withIndex()) {
                     val posePtsUs = if (idx == 0) spanStartUs else obs.ptsUs
                     val curRgb = rgbByPtsUs[obs.ptsUs]
-                    var targetX = obs.motionPos?.first ?: obs.saliencyPos?.first
-                    var targetY = obs.motionPos?.second ?: obs.saliencyPos?.second
-                    if (targetX == null && lastRgb != null && curRgb != null) {
+                    val frameScreenCenter = obs.screenBox?.let {
+                        (it.left + it.width * 0.5f).coerceIn(0.10f, 0.90f) to (it.top + it.height * 0.5f).coerceIn(0.16f, 0.72f)
+                    } ?: screenCenter
+
+                    var targetX: Float? = null
+                    var targetY: Float? = null
+                    if (frameScreenCenter != null) {
+                        targetX = frameScreenCenter.first
+                        targetY = frameScreenCenter.second
+                        reliableInteriorCount++
+                    } else if (isInteriorSubjectPoint(obs.motionPos)) {
+                        targetX = obs.motionPos!!.first
+                        targetY = obs.motionPos!!.second
+                        reliableInteriorCount++
+                    } else if (isInteriorSubjectPoint(obs.saliencyPos)) {
+                        targetX = obs.saliencyPos!!.first
+                        targetY = obs.saliencyPos!!.second
+                        reliableInteriorCount++
+                    } else if (lastRgb != null && curRgb != null && isInteriorSubjectPoint(patchX to patchY)) {
                         val (nx, ny, conf) = SubjectTrackingEngine.estimatePatchDisplacement(lastRgb, curRgb, patchX, patchY)
-                        if (conf >= 0.45f) { targetX = nx; targetY = ny }
+                        if (conf >= 0.55f && isInteriorSubjectPoint(nx to ny)) {
+                            targetX = nx
+                            targetY = ny
+                            reliableInteriorCount++
+                        }
                     }
-                    if (targetX != null && targetY != null) { patchX = targetX; patchY = targetY }
+                    if (targetX != null && targetY != null) {
+                        patchX = targetX
+                        patchY = targetY
+                    } else {
+                        // Anti-lamp/floor/door guard: gently bias back toward calm compositional center instead of drifting to edge noise!
+                        patchX = patchX * 0.80f + 0.50f * 0.20f
+                        patchY = patchY * 0.80f + 0.44f * 0.20f
+                    }
                     lastRgb = curRgb
                     rawPts += Triple(posePtsUs, patchX, patchY)
                 }
-                val medX = medianOf(rawPts.map { it.second })
-                val medY = medianOf(rawPts.map { it.third })
+                val hasReliableSignal = reliableInteriorCount.toFloat() / spanObs.size.coerceAtLeast(1) >= 0.30f
+                val medX = if (screenCenter != null) screenCenter.first else if (hasReliableSignal) medianOf(rawPts.map { it.second }) else 0.50f
+                val medY = if (screenCenter != null) screenCenter.second else if (hasReliableSignal) medianOf(rawPts.map { it.third }) else 0.44f
                 val p90Dx = percentileOf(rawPts.map { abs(it.second - medX) }, 0.90f)
                 val p90Dy = percentileOf(rawPts.map { abs(it.third - medY) }, 0.90f)
-                val tripodLock = cropSettings.editMode == DirectorEditMode.LOCKED_FRAME || (p90Dx <= 0.075f && p90Dy <= 0.080f)
+                val tripodLock = screenCenter != null || !hasReliableSignal ||
+                    cropSettings.editMode == DirectorEditMode.LOCKED_FRAME ||
+                    (p90Dx <= 0.085f && p90Dy <= 0.085f)
 
                 val fOX = OneEuroFilter1D(minCutoff = 0.22f * speed, beta = 0.55f * speed)
                 val fOY = OneEuroFilter1D(minCutoff = 0.20f * speed, beta = 0.48f * speed)
@@ -976,13 +1054,19 @@ object LayoutDirector {
                         fy = clampDelta(prevY, fOY.filter(tgtY, tSec), maxStep).coerceIn(0f, 1f)
                     }
                     prevX = fx; prevY = fy; prevPtsUs = pt.first
+                    val reasonLabel = when {
+                        screenCenter != null -> "${chosen.reason} (ekran kilitli)"
+                        !hasReliableSignal -> "${chosen.reason} (sakin merkez koruma)"
+                        tripodLock -> "${chosen.reason} (sabit tripod)"
+                        else -> chosen.reason
+                    }
                     poses += CropPose(
                         ptsUs = pt.first, shotId = shot.shotId, layoutId = layoutId,
                         activeMode = CropMode.OBJECT_TRACK,
                         centerX = fx, centerY = fy, zoom = 1f,
                         interpolation = if (idx == 0) InterpolationMode.STEP_HOLD else InterpolationMode.SMOOTH,
-                        confidence = if (spanObs[idx].motionPos != null) 0.78f else 0.55f,
-                        decisionReason = if (tripodLock) "${chosen.reason} (sabit tripod)" else chosen.reason,
+                        confidence = if (screenCenter != null) 0.88f else if (spanObs[idx].motionPos != null) 0.78f else 0.55f,
+                        decisionReason = reasonLabel,
                         sharpAreaRatio = 1f
                     )
                 }
@@ -1054,8 +1138,33 @@ object LayoutDirector {
                         } ?: trackedNow.maxByOrNull { it.faceW * it.faceH }
 
                         if (targetSubj != null && !targetSubj.isCoastedOcclusion) {
-                            rawX = targetSubj.frameCenterX
-                            rawY = targetSubj.frameCenterY
+                            var resolvedX = targetSubj.frameCenterX
+                            var resolvedY = targetSubj.frameCenterY
+                            // V4.5 Screen/Demo Co-Framing (5221 32-38s fix):
+                            // When a solo speaker sits beside a persistent computer/monitor screen, lean framing
+                            // gently toward the speaker+screen union while STRICTLY keeping the speaker's face
+                            // inside safe horizontal margins so neither speaker nor screen is arbitrarily sacrificed!
+                            val activeScreen = obs.screenBox ?: persistentScreen
+                            if (activeScreen != null && trackedNow.size == 1 && !chosen.useGroupSingleFrame) {
+                                val margin = cropSettings.faceSafeMargin.coerceIn(0.20f, 0.55f)
+                                val faceHalfSafe = targetSubj.faceW * (0.55f + margin * 0.45f) + 0.025f
+                                val maxSafeLean = (baseCropW * 0.50f - faceHalfSafe).coerceIn(0f, 0.14f)
+                                if (maxSafeLean >= 0.018f) {
+                                    val unionLeft = min(targetSubj.faceCenterX - faceHalfSafe, activeScreen.left)
+                                    val unionRight = max(targetSubj.faceCenterX + faceHalfSafe, activeScreen.left + activeScreen.width)
+                                    val unionCenterX = ((unionLeft + unionRight) * 0.5f).coerceIn(0.10f, 0.90f)
+                                    val leanDelta = (unionCenterX - targetSubj.frameCenterX).coerceIn(-maxSafeLean, maxSafeLean)
+                                    resolvedX = (targetSubj.frameCenterX + leanDelta).coerceIn(0.06f, 0.94f)
+                                    val screenCy = (activeScreen.top + activeScreen.height * 0.5f).coerceIn(0.20f, 0.68f)
+                                    val maxLeanY = (baseCropH * 0.50f - targetSubj.faceH * 0.85f).coerceIn(0f, 0.06f)
+                                    resolvedY = (targetSubj.frameCenterY + (screenCy - targetSubj.frameCenterY).coerceIn(-maxLeanY, maxLeanY)).coerceIn(0.16f, 0.72f)
+                                    if (abs(leanDelta) >= 0.018f && !isVirtualCut) {
+                                        reason = "Konuşmacı + ekran dengeli kadraj"
+                                    }
+                                }
+                            }
+                            rawX = resolvedX
+                            rawY = resolvedY
                             fw = targetSubj.faceW
                             fh = targetSubj.faceH
                             conf = targetSubj.confidence
@@ -1063,6 +1172,17 @@ object LayoutDirector {
                             lastConfirmedTrackId = targetSubj.localTrackId
                             lastReliableX = rawX; lastReliableY = rawY; lastFaceW = fw; lastFaceH = fh
                             if (isVirtualCut && ed != null) reason = ed.reason
+                        } else if (screenCenter != null && obs.screenBox != null && trackedNow.isEmpty()) {
+                            // Speaker fully turned away or exited during a screen-demo shot -> hold cleanly on screen!
+                            lowConfFallbacks++
+                            rawX = screenCenter.first
+                            rawY = screenCenter.second
+                            fw = 0f
+                            fh = 0f
+                            conf = 0.72f
+                            isReal = true
+                            lastReliableX = rawX; lastReliableY = rawY; lastFaceW = 0f; lastFaceH = 0f
+                            reason = "Ekran/içerik odaklı geçiş koruması"
                         } else {
                             // Temporary occlusion / head-turn face miss: freeze strictly at last reliable shot-local focus!
                             lowConfFallbacks++

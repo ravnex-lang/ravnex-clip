@@ -2617,5 +2617,305 @@ class RavnexCoreUnitTest {
             panelCutsSec.any { kotlin.math.abs(it - 14.367) <= 0.25 })
         assertTrue("real_panel_seated must have <= 2 cuts (got $panelCutsSec)", panelCutsSec.size <= 2)
     }
+
+    // 61. V4.5 P0 Crash Regression (5_E9944F: 44600 < 44680) + Tail/Word/Corrupt/1200-Cue Stress & Diagnostics Redaction
+    @Test
+    fun v45P0SubtitleSliceCrash44600RegressionAndEdgeCases() {
+        // Exact reported crash reproduction: clipDur = 44600ms, cue starting at relStart = 44520ms (remaining = 80ms < 160ms!)
+        val exactCrashCues = listOf(
+            SubtitleCue(
+                startMs = 54_520L,
+                endMs = 56_200L,
+                text = "Son kelime sınırı",
+                words = listOf(
+                    SubtitleWord("Son", 54_520L, 54_560L),
+                    SubtitleWord("kelime", 54_560L, 54_595L),
+                    SubtitleWord("sınırı", 54_600L, 55_100L)
+                ),
+                hasRealWordTimestamps = true
+            )
+        )
+        val exactSliced = SubtitleParser.sliceForClip(exactCrashCues, clipStartMs = 10_000L, clipEndMs = 54_600L)
+        for (c in exactSliced) {
+            assertTrue("Cue start must be >= 0", c.startMs >= 0L)
+            assertTrue("Cue end must be > start and <= 44600 (got ${c.startMs}..${c.endMs})", c.endMs in (c.startMs + 1L)..44_600L)
+            for (w in c.words) {
+                assertTrue("Word ${w.text} must fit strictly inside cue [${c.startMs}..${c.endMs}]", w.startMs >= c.startMs && w.endMs <= c.endMs && w.endMs > w.startMs)
+            }
+        }
+
+        // Sweep every critical tail remaining duration: 1, 40, 80, 119, 120, 159, 160, 180 ms
+        for (rem in listOf(1L, 40L, 80L, 119L, 120L, 159L, 160L, 180L)) {
+            val clipStart = 10_000L
+            val clipEnd = 54_600L
+            val cueStart = clipEnd - rem
+            val cueList = listOf(
+                SubtitleCue(
+                    startMs = cueStart,
+                    endMs = clipEnd + 800L,
+                    text = "Kuyruk testi $rem",
+                    words = listOf(SubtitleWord("Kuyruk", cueStart, cueStart + 10L), SubtitleWord("testi", cueStart + 10L, clipEnd + 300L)),
+                    hasRealWordTimestamps = true
+                )
+            )
+            val res = SubtitleParser.sliceForClip(cueList, clipStart, clipEnd)
+            val clipDur = clipEnd - clipStart
+            for (c in res) {
+                assertTrue("Tail $rem ms: start=${c.startMs} end=${c.endMs} clipDur=$clipDur", c.startMs >= 0L && c.endMs > c.startMs && c.endMs <= clipDur)
+                for (w in c.words) {
+                    assertTrue("Tail $rem ms word bounds invalid: $w in $c", w.startMs >= c.startMs && w.endMs <= c.endMs && w.endMs > w.startMs)
+                }
+            }
+        }
+
+        // Reversed / negative / zero-duration / empty / overlapping / 1,250-cue stress test
+        assertTrue(SubtitleParser.sliceForClip(emptyList(), 0L, 30_000L).isEmpty())
+        assertTrue(SubtitleParser.sliceForClip(exactCrashCues, 50_000L, 50_000L).isEmpty())
+        val corruptList = mutableListOf(
+            SubtitleCue(startMs = -500L, endMs = -100L, text = "Negatif"),
+            SubtitleCue(startMs = 5_000L, endMs = 4_000L, text = "Ters zaman"),
+            SubtitleCue(startMs = 1_000L, endMs = 1_000L, text = "Sıfır süre"),
+            SubtitleCue(startMs = 2_000L, endMs = 6_000L, text = "Çakışan 1"),
+            SubtitleCue(startMs = 2_010L, endMs = 5_500L, text = "Çakışan 2")
+        )
+        for (i in 0 until 1_250) {
+            val s = i * 95L
+            corruptList += SubtitleCue(
+                startMs = s,
+                endMs = s + 130L,
+                text = "Satır $i",
+                words = listOf(SubtitleWord("Satır", s - 20L, s + 60L), SubtitleWord("$i", s + 55L, s + 160L)),
+                hasRealWordTimestamps = true
+            )
+        }
+        val stressSliced = SubtitleParser.sliceForClip(corruptList, 0L, 60_000L)
+        assertTrue("Stress slice must produce valid non-empty cues", stressSliced.size >= 100)
+        for (i in stressSliced.indices) {
+            val c = stressSliced[i]
+            assertTrue("Stress cue $i invalid bounds: ${c.startMs}..${c.endMs}", c.startMs >= 0L && c.endMs > c.startMs && c.endMs <= 60_000L)
+            if (i > 0) {
+                assertTrue("Stress cues must never overlap (${stressSliced[i - 1].endMs} <= ${c.startMs})", c.startMs >= stressSliced[i - 1].endMs)
+            }
+            for (wIdx in c.words.indices) {
+                val w = c.words[wIdx]
+                assertTrue("Word bounds invalid: $w in $c", w.startMs >= c.startMs && w.endMs <= c.endMs && w.endMs > w.startMs)
+                if (wIdx > 0) assertTrue("Words must be monotonic", w.startMs >= c.words[wIdx - 1].endMs)
+            }
+        }
+
+        // Corrupt Whisper JSON (NaN, reversed, empty text) must never crash
+        val corruptWhisper = """{"segments":[{"start":"NaN","end":1.0,"text":"bad"},{"start":5.0,"end":2.0,"text":"reversed"},{"start":1.2,"end":2.8,"text":"Temiz satır"}],"words":[{"word":"Temiz","start":1.2,"end":1.9},{"word":"satır","start":1.9,"end":2.8}]}"""
+        val parsedWhisper = SubtitleParser.parseWhisperVerboseJson(corruptWhisper)
+        assertEquals(1, parsedWhisper.size)
+        assertEquals("Temiz satır", parsedWhisper.first().text)
+
+        // SRT & VTT export roundtrip preserves identical cue count & bounds
+        val srt = SubtitleParser.toSrt(stressSliced.take(12))
+        val vtt = SubtitleParser.toVtt(stressSliced.take(12))
+        assertEquals(12, SubtitleParser.parseSrt(srt).size)
+        assertEquals(12, SubtitleParser.parseVtt(vtt).size)
+
+        // DiagnosticLogStore secret & private path redaction
+        val sanitized = com.ravnex.clip.storage.DiagnosticLogStore.sanitize(
+            "Error with AIzaSyTestSecretKey12345678 and Bearer tok_abcdefgh12345 at /data/user/0/com.ravnex.clip/files/secret.mp4"
+        )
+        assertFalse("Gemini key must be redacted", sanitized.contains("AIzaSyTestSecretKey12345678"))
+        assertFalse("Bearer token must be redacted", sanitized.contains("tok_abcdefgh12345"))
+        assertFalse("Private file path must be redacted", sanitized.contains("/data/user/0/"))
+    }
+
+    // 62. V4.5 P0 Active Speaker (5222 18-24s VPN/Tor 2-person fix): high-res mouth patch + AV sync + >=95% accuracy
+    @Test
+    fun v45ActiveSpeakerVpnTwoPersonHighResMouthPatchAndAvSync() {
+        fun makePatch(size: Int, phase: Int, talking: Boolean): ByteArray = ByteArray(size) { idx ->
+            if (!talking) {
+                (128 + (idx % 5) * 2).toByte()
+            } else {
+                // Strong local oral-cavity contrast toggling between open/closed frames!
+                val row = idx / 12
+                val isMouthCenter = row in 2..5
+                val v = if (isMouthCenter && phase % 2 == 0) 42 else if (isMouthCenter) 195 else 135
+                v.toByte()
+            }
+        }
+        val staticBrow = ByteArray(48) { (140 + (it % 4)).toByte() }
+
+        // 0..4.0s: Person A (left, larger face with ML Kit contour) speaks; Person B (right, smaller hoodie face, NO ML Kit contour!) silent.
+        // 4.0..9.0s: Person B speaks (high-res mouth patch oscillates with speech RMS; lipApertureNorm=0f!); Person A silent & smiling (smilingProb=0.92)!
+        val stepUs = 200_000L // 5 Hz
+        val obsList = mutableListOf<com.ravnex.clip.crop.FrameObservation>()
+
+        for (i in 0 until 45) {
+            val ptsUs = i * stepUs
+            val aTalking = i < 20
+            val bTalking = i >= 20
+            val syllableOn = (i % 6) != 5
+            val rms = if (syllableOn) 0.42f else 0.04f
+
+            val faceA = DetectedFaceSample(
+                normX = 0.25f, normY = 0.42f, normW = 0.145f, normH = 0.23f,
+                lipApertureNorm = if (aTalking && syllableOn) (if (i % 2 == 0) 0.14f else 0.03f) else 0.06f,
+                trackingId = 101,
+                mouthLumaPatch = makePatch(96, i, talking = aTalking && syllableOn),
+                browLumaPatch = staticBrow,
+                smilingProb = if (bTalking) 0.92f else 0.10f
+            )
+            val faceB = DetectedFaceSample(
+                normX = 0.74f, normY = 0.43f, normW = 0.115f, normH = 0.19f,
+                lipApertureNorm = 0f, // ML Kit contour ONLY runs on largest face (faceA)!
+                trackingId = 202,
+                mouthLumaPatch = makePatch(96, i, talking = bTalking && syllableOn),
+                browLumaPatch = staticBrow,
+                smilingProb = 0.15f
+            )
+            obsList += com.ravnex.clip.crop.FrameObservation(
+                relMs = ptsUs / 1000L,
+                faces = listOf(faceA, faceB),
+                motionPos = null,
+                saliencyPos = null,
+                isSceneCut = false,
+                audioRms = rms,
+                ptsUs = ptsUs
+            )
+        }
+
+        val obsSet = com.ravnex.clip.crop.ClipObservationSet(
+            sourcePath = "test_vpn_two_person.mp4",
+            startMs = 0L,
+            endMs = 9_000L,
+            srcDisplayW = 1920,
+            srcDisplayH = 1080,
+            observations = obsList,
+            motionFrameRatio = 0f,
+            analysisTimeMs = 15L
+        )
+        val shot = com.ravnex.clip.director.Shot(0, 0L, 9_000_000L, com.ravnex.clip.model.TransitionType.START, 1f, 0f, "two_person")
+
+        // Verify LayoutDirector genuinely cuts from Person A (left ~0.25) to Person B (right ~0.74) with Tripod Lock NOT blocking!
+        val outcome = com.ravnex.clip.director.LayoutDirector.planTimeline(
+            obsSet = obsSet,
+            shots = listOf(shot),
+            requestedMode = CropMode.FACE_TRACK,
+            targetAspect = 9f / 16f,
+            cropSettings = com.ravnex.clip.model.SmartCropSettings(
+                editMode = com.ravnex.clip.model.DirectorEditMode.PRO_DIRECTOR,
+                splitPreference = com.ravnex.clip.model.SplitPreference.DISABLED
+            )
+        )
+        assertTrue("Director MUST switch from Person A to Person B (switches=${outcome.cropPlan.metrics.speakerSwitchCount})",
+            outcome.cropPlan.metrics.speakerSwitchCount >= 1)
+        val earlyPose = outcome.timeline.poseAtSourcePtsUs(1_600_000L)
+        val latePose = outcome.timeline.poseAtSourcePtsUs(6_600_000L)
+        assertTrue("Early turn must frame Person A on left (centerX=${earlyPose.centerX})", earlyPose.centerX < 0.36f)
+        assertTrue("Late turn must switch to Person B on right (centerX=${latePose.centerX})", latePose.centerX > 0.64f)
+
+        // Objective Section 4.3 labeled speaker accuracy metric (excluding 0.6s transition ramp 4.0..4.6s)
+        val labels = listOf(
+            com.ravnex.clip.director.ActiveSpeakerEstimator.LabeledSpeakerSegment(0L, 3_800_000L, 0.25f, "Speaker A"),
+            com.ravnex.clip.director.ActiveSpeakerEstimator.LabeledSpeakerSegment(4_800_000L, 9_000_000L, 0.74f, "Speaker B (smaller hoodie face)")
+        )
+        val report = com.ravnex.clip.director.ActiveSpeakerEstimator.evaluateLabeledSpeakerAccuracy(
+            poses = outcome.timeline.poses,
+            labels = labels,
+            srcAspect = 16f / 9f,
+            targetAspect = 9f / 16f
+        )
+        assertTrue("Labeled active speaker accuracy MUST be >= 95% even when smaller speaker lacks ML Kit contours (got ${report.visibleAccuracyRatio * 100f}%, maxWrong=${report.maxWrongSpeakerStreakMs}ms)",
+            report.visibleAccuracyRatio >= 0.95f)
+    }
+
+    // 63. V4.5 P0 Anti-Lamp/Floor/Door Saliency, Screen Priority (5221 32-38s) & Larger Blur Foreground (5220 8-12s)
+    @Test
+    fun v45DirectorAntiLampFloorDriftScreenPriorityAndLargeBlurForeground() {
+        // 1) Anti-lamp test: dark studio room with a bright blown-out studio lamp at top-left corner (x=0.08, y=0.14)
+        val gw = 64
+        val gh = 36
+        val lampRgb = ByteArray(gw * gh * 3) { 28.toByte() }
+        for (y in 2..9) {
+            for (x in 2..9) {
+                val idx = (y * gw + x) * 3
+                lampRgb[idx] = 252.toByte()
+                lampRgb[idx + 1] = 250.toByte()
+                lampRgb[idx + 2] = 248.toByte()
+            }
+        }
+        val (_, lampSaliency, _) = CropTrackMath.computeSubjectSaliencyRgb(lampRgb, null, gw, gh, isSceneCut = false)
+        assertTrue("Blown-out corner studio lamp MUST be rejected or stay interior (got $lampSaliency)",
+            lampSaliency == null || (lampSaliency.first > 0.25f && lampSaliency.second > 0.22f))
+
+        // Face-free shot with corner lamp/floor outlier observations must stay calmly centered (no drift to corner/floor!)
+        val noisyObs = (0 until 12).map { i ->
+            com.ravnex.clip.crop.FrameObservation(
+                relMs = i * 250L,
+                faces = emptyList(),
+                motionPos = null,
+                saliencyPos = if (i % 2 == 0) (0.08f to 0.14f) else (0.88f to 0.85f),
+                isSceneCut = false,
+                ptsUs = i * 250_000L
+            )
+        }
+        val calmOutcome = com.ravnex.clip.director.LayoutDirector.planTimeline(
+            obsSet = com.ravnex.clip.crop.ClipObservationSet(
+                sourcePath = "room.mp4", startMs = 0L, endMs = 3_000L,
+                srcDisplayW = 1920, srcDisplayH = 1080,
+                observations = noisyObs, motionFrameRatio = 0f, analysisTimeMs = 5L
+            ),
+            shots = listOf(com.ravnex.clip.director.Shot(0, 0L, 3_000_000L, com.ravnex.clip.model.TransitionType.START, 1f, 0f, "room")),
+            requestedMode = CropMode.OBJECT_TRACK,
+            targetAspect = 9f / 16f
+        )
+        assertTrue("OBJECT_TRACK with only lamp/floor outliers must hold calm center (got ${calmOutcome.timeline.poses.map { it.centerX }})",
+            calmOutcome.timeline.poses.all { kotlin.math.abs(it.centerX - 0.50f) <= 0.05f })
+
+        // 2) Speaker + persistent computer screen balanced framing (5221 32-38s)
+        val screenBox = com.ravnex.clip.model.NormalizedCropRect(0.46f, 0.24f, 0.36f, 0.44f)
+        val speakerScreenObs = (0 until 12).map { i ->
+            com.ravnex.clip.crop.FrameObservation(
+                relMs = i * 250L,
+                faces = listOf(DetectedFaceSample(normX = 0.28f, normY = 0.40f, normW = 0.10f, normH = 0.18f, trackingId = 1)),
+                motionPos = null,
+                saliencyPos = null,
+                isSceneCut = false,
+                ptsUs = i * 250_000L,
+                screenBox = screenBox
+            )
+        }
+        val coFrameOutcome = com.ravnex.clip.director.LayoutDirector.planTimeline(
+            obsSet = com.ravnex.clip.crop.ClipObservationSet(
+                sourcePath = "demo.mp4", startMs = 0L, endMs = 3_000L,
+                srcDisplayW = 1920, srcDisplayH = 1080,
+                observations = speakerScreenObs, motionFrameRatio = 0f, analysisTimeMs = 5L
+            ),
+            shots = listOf(com.ravnex.clip.director.Shot(0, 0L, 3_000_000L, com.ravnex.clip.model.TransitionType.START, 1f, 0f, "demo")),
+            requestedMode = CropMode.FACE_TRACK,
+            targetAspect = 9f / 16f
+        )
+        val coX = coFrameOutcome.timeline.poseAtSourcePtsUs(1_000_000L).centerX
+        assertTrue("Solo speaker beside screen must gently lean toward screen (coX=$coX > 0.295) without clipping speaker face (<0.38)",
+            coX in 0.295f..0.38f)
+
+        // 3) Smart BLUR_BG foreground box ignores background edge clutter & maximizes sharp foreground area (>= 45% on 9:16!)
+        val groupObs = (0 until 10).map { i ->
+            com.ravnex.clip.crop.FrameObservation(
+                relMs = i * 250L,
+                faces = listOf(
+                    DetectedFaceSample(0.24f, 0.40f, 0.09f, 0.16f, trackingId = 1),
+                    DetectedFaceSample(0.48f, 0.39f, 0.09f, 0.16f, trackingId = 2),
+                    DetectedFaceSample(0.70f, 0.41f, 0.09f, 0.16f, trackingId = 3)
+                ),
+                motionPos = null,
+                saliencyPos = null,
+                // Background lamp/door clutter at right edge must NOT stretch foreground width to 1.0!
+                salientBox = com.ravnex.clip.model.NormalizedCropRect(0.02f, 0.10f, 0.96f, 0.85f),
+                isSceneCut = false,
+                ptsUs = i * 250_000L
+            )
+        }
+        val fgBox = CropTrackMath.computeSmartBlurForegroundBox(groupObs, 1920, 1080, 9f / 16f)
+        val sharpArea = com.ravnex.clip.director.LayoutDirector.computeSharpAreaRatio(1920, 1080, fgBox, 9f / 16f)
+        assertTrue("Smart BLUR_BG foreground width must stay tight (got ${fgBox.width}) and sharp area >= 45% on 9:16 (got ${sharpArea * 100f}%)",
+            fgBox.width < 0.80f && sharpArea >= 0.45f)
+    }
 }
+
 

@@ -92,7 +92,11 @@ data class SubjectObservation(
     val lipMotionEnergy: Float = 0f,
     val confidence: Float = 1f,
     val isCoastedOcclusion: Boolean = false,
-    val isCornerWebcam: Boolean = false
+    val isCornerWebcam: Boolean = false,
+    /** V4.5 Forehead-compensated high-res 640px mouth+jaw motion energy (populated equally for ALL faces). */
+    val mouthPatchEnergy: Float = 0f,
+    /** ML Kit smiling probability [0..1] (-1 if unavailable). */
+    val smilingProb: Float = -1f
 )
 
 /** Shot-scoped persistent subject trajectory (strictly reset at every hard cut; ZERO biometric DB). */

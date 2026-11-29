@@ -32,7 +32,12 @@ object SubtitleParser {
         "mbc 뉴스"
     )
 
+    private const val MIN_READABLE_CUE_MS = 120L
+    private const val MIN_WORD_VISIBLE_MS = 20L
+    private const val MIN_INTER_CUE_GAP_MS = 20L
+
     fun parseWhisperVerboseJson(rawJson: String, offsetMs: Long = 0L): List<SubtitleCue> {
+        val safeOffset = offsetMs.coerceAtLeast(0L)
         val root = runCatching { JSONObject(rawJson) }.getOrNull() ?: return emptyList()
         val wordsArr = root.optJSONArray("words")
         if (wordsArr != null && wordsArr.length() > 0) {
@@ -41,13 +46,19 @@ object SubtitleParser {
                 val obj = wordsArr.optJSONObject(i) ?: continue
                 val w = obj.optString("word", "").trim()
                 if (w.isEmpty()) continue
-                val start = (obj.optDouble("start", 0.0) * 1000.0).toLong() + offsetMs
-                val end = ((obj.optDouble("end", start / 1000.0 + 0.15) * 1000.0).toLong() + offsetMs)
-                    .coerceAtLeast(start + 70L)
+                val rawStartSec = obj.optDouble("start", Double.NaN)
+                val rawEndSec = obj.optDouble("end", Double.NaN)
+                if (!rawStartSec.isFinite() || rawStartSec < 0.0) continue
+                val start = (rawStartSec * 1000.0).toLong().coerceAtLeast(0L) + safeOffset
+                val end = if (rawEndSec.isFinite() && rawEndSec >= rawStartSec) {
+                    ((rawEndSec * 1000.0).toLong() + safeOffset).coerceAtLeast(start + 40L)
+                } else {
+                    start + 120L
+                }
                 words += SubtitleWord(w, start, end)
             }
             if (words.isNotEmpty()) {
-                return filterHallucinations(groupWordsIntoCues(words, hasRealWordTimestamps = true))
+                return filterHallucinations(groupWordsIntoCues(words.sortedBy { it.startMs }, hasRealWordTimestamps = true))
             }
         }
 
@@ -58,10 +69,16 @@ object SubtitleParser {
                 val seg = segArr.optJSONObject(i) ?: continue
                 val text = seg.optString("text", "").trim()
                 val noSpeechProb = seg.optDouble("no_speech_prob", 0.0)
-                if (text.isEmpty() || noSpeechProb > 0.85) continue
-                val start = (seg.optDouble("start", 0.0) * 1000.0).toLong() + offsetMs
-                val end = ((seg.optDouble("end", start / 1000.0 + 1.5) * 1000.0).toLong() + offsetMs)
-                    .coerceAtLeast(start + 250L)
+                if (text.isEmpty() || (noSpeechProb.isFinite() && noSpeechProb > 0.85)) continue
+                val rawStartSec = seg.optDouble("start", Double.NaN)
+                val rawEndSec = seg.optDouble("end", Double.NaN)
+                if (!rawStartSec.isFinite() || rawStartSec < 0.0) continue
+                val start = (rawStartSec * 1000.0).toLong().coerceAtLeast(0L) + safeOffset
+                val end = if (rawEndSec.isFinite() && rawEndSec > rawStartSec) {
+                    ((rawEndSec * 1000.0).toLong() + safeOffset).coerceAtLeast(start + 120L)
+                } else {
+                    start + 1500L
+                }
                 // Segment-level timing only -> mark hasRealWordTimestamps = false honestly!
                 cues += splitSegmentIntoShortCues(text, start, end, hasRealWordTimestamps = false)
             }
@@ -73,8 +90,8 @@ object SubtitleParser {
             return filterHallucinations(
                 splitSegmentIntoShortCues(
                     plain,
-                    offsetMs,
-                    offsetMs + (plain.length * 65L).coerceAtLeast(2000L),
+                    safeOffset,
+                    safeOffset + (plain.length * 65L).coerceAtLeast(2000L),
                     hasRealWordTimestamps = false
                 )
             )
@@ -83,6 +100,7 @@ object SubtitleParser {
     }
 
     fun parseLlmTranscriptJson(rawText: String, offsetMs: Long = 0L): List<SubtitleCue> {
+        val safeOffset = offsetMs.coerceAtLeast(0L)
         val jsonBlock = extractJsonArray(rawText) ?: return emptyList()
         val arr = runCatching { JSONArray(jsonBlock) }.getOrNull() ?: return emptyList()
         val out = mutableListOf<SubtitleCue>()
@@ -91,16 +109,19 @@ object SubtitleParser {
             val text = obj.optString("text", "").trim()
             if (text.isEmpty()) continue
             val speaker = obj.optString("speaker", "").trim().ifBlank { null }
-            val startMs = when {
-                obj.has("startMs") -> obj.optLong("startMs", 0L)
-                obj.has("start_ms") -> obj.optLong("start_ms", 0L)
-                else -> (obj.optDouble("start", 0.0) * 1000.0).toLong()
-            } + offsetMs
-            val endMs = when {
-                obj.has("endMs") -> obj.optLong("endMs", startMs + 1500L)
-                obj.has("end_ms") -> obj.optLong("end_ms", startMs + 1500L)
-                else -> (obj.optDouble("end", (startMs - offsetMs) / 1000.0 + 1.5) * 1000.0).toLong()
-            } + offsetMs
+            val startRaw = when {
+                obj.has("startMs") -> obj.optDouble("startMs", Double.NaN)
+                obj.has("start_ms") -> obj.optDouble("start_ms", Double.NaN)
+                else -> obj.optDouble("start", Double.NaN) * 1000.0
+            }
+            val endRaw = when {
+                obj.has("endMs") -> obj.optDouble("endMs", Double.NaN)
+                obj.has("end_ms") -> obj.optDouble("end_ms", Double.NaN)
+                else -> obj.optDouble("end", Double.NaN) * 1000.0
+            }
+            if (!startRaw.isFinite() || !endRaw.isFinite() || startRaw < 0.0 || endRaw <= startRaw) continue
+            val startMs = startRaw.toLong() + safeOffset
+            val endMs = endRaw.toLong() + safeOffset
             if (endMs <= startMs) continue
             // Gemini Audio returns segment timestamps, not real per-word alignment -> mark honestly!
             out += splitSegmentIntoShortCues(text, startMs, endMs, speakerLabel = speaker, hasRealWordTimestamps = false)
@@ -123,7 +144,9 @@ object SubtitleParser {
         speakerLabel: String? = null,
         hasRealWordTimestamps: Boolean = true
     ): List<SubtitleCue> {
-        if (words.isEmpty()) return emptyList()
+        val validWords = words.filter { it.text.isNotBlank() && it.startMs >= 0L && it.endMs > it.startMs }
+            .sortedBy { it.startMs }
+        if (validWords.isEmpty()) return emptyList()
         val rawBuckets = mutableListOf<MutableList<SubtitleWord>>()
         var bucket = mutableListOf<SubtitleWord>()
         var charLen = 0
@@ -136,7 +159,7 @@ object SubtitleParser {
             }
         }
 
-        for (w in words) {
+        for (w in validWords) {
             val gap = if (bucket.isNotEmpty()) w.startMs - bucket.last().endMs else 0L
             val nextDur = if (bucket.isNotEmpty()) w.endMs - bucket.first().startMs else 0L
             val nextLen = if (bucket.isEmpty()) w.text.length else charLen + 1 + w.text.length
@@ -181,7 +204,7 @@ object SubtitleParser {
             val text = b.joinToString(" ") { it.text }.replace(Regex("\\s+([,.!?;:…])"), "$1").trim()
             if (text.isEmpty()) null else SubtitleCue(
                 startMs = b.first().startMs,
-                endMs = b.last().endMs.coerceAtLeast(b.first().startMs + 250L),
+                endMs = b.last().endMs.coerceAtLeast(b.first().startMs + MIN_READABLE_CUE_MS),
                 text = text,
                 speakerLabel = speakerLabel,
                 words = b.toList(),
@@ -199,16 +222,22 @@ object SubtitleParser {
         speakerLabel: String? = null,
         hasRealWordTimestamps: Boolean = false
     ): List<SubtitleCue> {
+        val safeStart = startMs.coerceAtLeast(0L)
+        val safeEnd = endMs.coerceAtLeast(safeStart)
         val words = text.replace(Regex("\\s+"), " ").trim().split(' ').filter { it.isNotEmpty() }
-        if (words.isEmpty()) return emptyList()
-        val totalDur = (endMs - startMs).coerceAtLeast(300L)
+        if (words.isEmpty() || safeEnd <= safeStart) return emptyList()
+        val totalDur = (safeEnd - safeStart).coerceAtLeast(MIN_READABLE_CUE_MS)
         val totalWeight = words.sumOf { it.length.coerceAtLeast(2) }.toDouble()
-        var cursor = startMs.toDouble()
-        val timedWords = words.map { w ->
+        var cursor = safeStart.toDouble()
+        val timedWords = words.mapIndexed { idx, w ->
             val share = (w.length.coerceAtLeast(2) / totalWeight) * totalDur
-            val ws = cursor.toLong()
+            val ws = cursor.toLong().coerceIn(safeStart, safeStart + totalDur - 1L)
             cursor += share
-            val we = cursor.toLong().coerceAtLeast(ws + 80L)
+            val we = if (idx == words.lastIndex) {
+                (safeStart + totalDur).coerceAtLeast(ws + 1L)
+            } else {
+                cursor.toLong().coerceIn(ws + 1L, safeStart + totalDur)
+            }
             SubtitleWord(w, ws, we)
         }
         return groupWordsIntoCues(
@@ -225,9 +254,9 @@ object SubtitleParser {
      * chunk boundaries while retaining the higher-quality / fuller cue and exact absolute timeline!
      */
     fun deduplicateOverlapCues(cues: List<SubtitleCue>): List<SubtitleCue> {
-        if (cues.size <= 1) return cues
+        if (cues.size <= 1) return enforceNonOverlapping(cues)
         val tr = Locale.forLanguageTag("tr-TR")
-        val sorted = cues.sortedBy { it.startMs }
+        val sorted = cues.filter { it.text.isNotBlank() && it.endMs > it.startMs }.sortedBy { it.startMs }
         val out = mutableListOf<SubtitleCue>()
 
         for (cur in sorted) {
@@ -251,39 +280,91 @@ object SubtitleParser {
         return enforceNonOverlapping(out)
     }
 
-    /** Guarantees strictly non-overlapping monotonic subtitle cues & clamped word timing (prevents double-layered caption collision!). */
-    fun enforceNonOverlapping(cues: List<SubtitleCue>): List<SubtitleCue> {
-        if (cues.isEmpty()) return cues
-        val sorted = cues.sortedBy { it.startMs }
+    /**
+     * V4.5 Strict Monotonic Non-Overlapping Cue & Word Sanitizer:
+     *  - Drops reversed, blank, or zero-duration cues without throwing.
+     *  - Guarantees strict `[0 <= startMs < endMs <= maxEndMs]` when [maxEndMs] is bounded.
+     *  - Guarantees `>= MIN_INTER_CUE_GAP_MS` separation between consecutive cues.
+     *  - Guarantees EVERY surviving `SubtitleWord` is strictly chronological, non-overlapping,
+     *    positive-duration, and strictly contained within `[cue.startMs, cue.endMs]`!
+     */
+    fun enforceNonOverlapping(cues: List<SubtitleCue>, maxEndMs: Long? = null): List<SubtitleCue> {
+        if (cues.isEmpty()) return emptyList()
+        if (maxEndMs != null && maxEndMs <= 0L) return emptyList()
+
+        val cleaned = cues.mapNotNull { raw ->
+            if (raw.text.isBlank()) return@mapNotNull null
+            val s = raw.startMs.coerceAtLeast(0L)
+            val e = if (maxEndMs != null) raw.endMs.coerceAtMost(maxEndMs) else raw.endMs
+            if (e <= s) return@mapNotNull null
+            if (maxEndMs != null && s >= maxEndMs) return@mapNotNull null
+            raw.copy(startMs = s, endMs = e)
+        }.sortedWith(compareBy<SubtitleCue> { it.startMs }.thenBy { it.endMs })
+
         val out = mutableListOf<SubtitleCue>()
-        for (raw in sorted) {
+        for (raw in cleaned) {
             var c = raw
             val prev = out.lastOrNull()
-            if (prev != null && c.startMs < prev.endMs + 25L) {
-                val fixedPrevEnd = (c.startMs - 25L).coerceAtLeast(prev.startMs + 140L)
-                out[out.lastIndex] = clampWordsToCue(prev.copy(endMs = fixedPrevEnd))
-                val fixedStart = maxOf(c.startMs, fixedPrevEnd + 20L)
-                if (c.endMs > fixedStart + 120L) {
-                    c = c.copy(startMs = fixedStart)
+            if (prev != null && c.startMs < prev.endMs + MIN_INTER_CUE_GAP_MS) {
+                val maxPrevEnd = (c.startMs - MIN_INTER_CUE_GAP_MS)
+                val fixedPrevEnd = if (maxPrevEnd >= prev.startMs + 80L) {
+                    minOf(prev.endMs, maxPrevEnd)
                 } else {
+                    prev.endMs
+                }
+                if (fixedPrevEnd != prev.endMs) {
+                    out[out.lastIndex] = clampWordsToCue(prev.copy(endMs = fixedPrevEnd))
+                }
+                val activePrevEnd = out.last().endMs
+                val fixedStart = maxOf(c.startMs, activePrevEnd + MIN_INTER_CUE_GAP_MS)
+                if (maxEndMs != null && fixedStart >= maxEndMs) continue
+                if (c.endMs - fixedStart < 80L) {
+                    // Squeezed completely inside/under previous cue -> drop unreadable sliver instead of fabricating timestamps
                     continue
                 }
+                c = c.copy(startMs = fixedStart)
             }
+            if (c.endMs <= c.startMs) continue
             out += clampWordsToCue(c)
         }
         return out
     }
 
+    /**
+     * Strictly clamps words inside `[cue.startMs, cue.endMs]` in chronological, non-overlapping order.
+     * NEVER extends a word past `cue.endMs` and NEVER throws on short/reversed cues!
+     */
     private fun clampWordsToCue(cue: SubtitleCue): SubtitleCue {
-        if (cue.words.isEmpty()) return cue
+        if (cue.words.isEmpty() || cue.endMs <= cue.startMs) return cue.copy(words = emptyList())
+        val valid = cue.words.filter { it.text.isNotBlank() && it.endMs > it.startMs }
+            .sortedWith(compareBy<SubtitleWord> { it.startMs }.thenBy { it.endMs })
+        if (valid.isEmpty()) return cue.copy(words = emptyList())
+
+        val fixed = mutableListOf<SubtitleWord>()
         var cursor = cue.startMs
-        val fixedWords = cue.words.map { w ->
-            val ws = w.startMs.coerceIn(cursor, (cue.endMs - 40L).coerceAtLeast(cursor))
-            val we = w.endMs.coerceIn(ws + 40L, maxOf(ws + 40L, cue.endMs))
-            cursor = ws
-            w.copy(startMs = ws, endMs = we)
+        for (w in valid) {
+            if (cursor >= cue.endMs) break
+            // First intersect raw word with [cue.startMs, cue.endMs]
+            var ws = w.startMs.coerceIn(cue.startMs, cue.endMs)
+            val we = w.endMs.coerceIn(cue.startMs, cue.endMs)
+            if (we <= ws) continue
+
+            if (ws < cursor) {
+                // Slightly overlapping consecutive ASR words: pull previous word's end back if safe, else advance ws
+                val prev = fixed.lastOrNull()
+                if (prev != null && ws > prev.startMs) {
+                    fixed[fixed.lastIndex] = prev.copy(endMs = ws)
+                } else {
+                    ws = cursor
+                }
+            }
+            if (we <= ws || ws >= cue.endMs) continue
+            val clampedEnd = we.coerceAtMost(cue.endMs)
+            if (clampedEnd <= ws) continue
+            fixed += w.copy(startMs = ws, endMs = clampedEnd)
+            cursor = clampedEnd
         }
-        return cue.copy(words = fixedWords)
+        return cue.copy(words = fixed)
     }
 
     fun filterHallucinations(cues: List<SubtitleCue>): List<SubtitleCue> {
@@ -309,41 +390,85 @@ object SubtitleParser {
         return enforceNonOverlapping(out)
     }
 
+    /**
+     * V4.5 Crash-Proof Clip Subtitle Slicer (Fixes real-device crash `5_E9944F`: 44600/44680):
+     *  1. Strictly intersects cue & per-word intervals with `[clipStartMs, clipEndMs]` FIRST.
+     *  2. NEVER imposes a minimum duration that exceeds `clipDur` (`coerceIn(relStart + 160, clipDur)` REMOVED!).
+     *  3. NEVER fabricates fake timestamps beyond `clipDur` just to avoid exceptions.
+     *  4. Cleanly drops unreadable boundary slivers (`< MIN_READABLE_CUE_MS = 120 ms` or 0 surviving words)
+     *     while keeping valid short tail cues (`120..159 ms`, `160 ms`, `180 ms`, etc.) truncated to `clipDur`.
+     *  5. Guarantees identical sanitized monotonic cue & word intervals for SRT, WebVTT, and GPU render!
+     */
     fun sliceForClip(globalCues: List<SubtitleCue>, clipStartMs: Long, clipEndMs: Long): List<SubtitleCue> {
-        val clipDur = (clipEndMs - clipStartMs).coerceAtLeast(0L)
-        if (clipDur == 0L) return emptyList()
+        val clipDur = clipEndMs - clipStartMs
+        if (clipDur <= 0L || globalCues.isEmpty()) return emptyList()
+
         val sliced = globalCues.mapNotNull { cue ->
-            if (cue.endMs <= clipStartMs || cue.startMs >= clipEndMs) return@mapNotNull null
-            var relStart = (cue.startMs - clipStartMs).coerceIn(0L, clipDur)
-            var relEnd = (cue.endMs - clipStartMs).coerceIn(relStart, clipDur)
-            if (relEnd - relStart < 120L) {
-                // Drop tiny unreadable clipped boundary slivers (< 120ms) instead of flashing ghost words!
-                if (cue.words.isEmpty()) return@mapNotNull null
-                relEnd = (relStart + 180L).coerceAtMost(clipDur)
-                if (relEnd <= relStart) return@mapNotNull null
+            if (cue.text.isBlank()) return@mapNotNull null
+
+            // Recover safe source cue bounds (skip reversed/corrupt cues gracefully)
+            val validSrcWords = cue.words.filter { it.text.isNotBlank() && it.startMs >= 0L && it.endMs > it.startMs }
+                .sortedWith(compareBy<SubtitleWord> { it.startMs }.thenBy { it.endMs })
+            val srcStart = if (cue.startMs >= 0L && cue.endMs > cue.startMs) {
+                cue.startMs
+            } else if (validSrcWords.isNotEmpty()) {
+                validSrcWords.first().startMs
+            } else {
+                return@mapNotNull null
             }
-            val relWords = cue.words.mapNotNull { w ->
-                if (w.endMs <= clipStartMs || w.startMs >= clipEndMs) null
-                else {
-                    val ws = (w.startMs - clipStartMs).coerceIn(0L, clipDur)
-                    val we = (w.endMs - clipStartMs).coerceIn(ws + 40L, maxOf(ws + 40L, clipDur)).coerceAtMost(clipDur)
-                    SubtitleWord(text = w.text, startMs = ws, endMs = we)
-                }
+            val srcEnd = if (cue.endMs > srcStart) {
+                cue.endMs
+            } else if (validSrcWords.isNotEmpty() && validSrcWords.last().endMs > srcStart) {
+                validSrcWords.last().endMs
+            } else {
+                return@mapNotNull null
             }
-            // If clip boundary sliced mid-cue and ZERO words survived inside the clip, skip the ghost cue!
+
+            // 1. Check strict overlap with [clipStartMs, clipEndMs]
+            if (srcEnd <= clipStartMs || srcStart >= clipEndMs) return@mapNotNull null
+
+            var relStart = (srcStart - clipStartMs).coerceIn(0L, clipDur)
+            var relEnd = (srcEnd - clipStartMs).coerceIn(relStart, clipDur)
+            if (relEnd <= relStart) return@mapNotNull null
+
+            // 2. Intersect words strictly with [clipStartMs, clipEndMs] — drop reversed/outside/micro-sliver words
+            val relWords = validSrcWords.mapNotNull { w ->
+                if (w.endMs <= clipStartMs || w.startMs >= clipEndMs) return@mapNotNull null
+                val ws = (w.startMs - clipStartMs).coerceIn(0L, clipDur)
+                val we = (w.endMs - clipStartMs).coerceIn(ws, clipDur)
+                if (we - ws < MIN_WORD_VISIBLE_MS) return@mapNotNull null
+                SubtitleWord(text = w.text, startMs = ws, endMs = we)
+            }
+
+            // If original cue had word timings and ZERO valid words survived inside clip -> drop ghost sliver
             if (cue.words.isNotEmpty() && relWords.isEmpty()) return@mapNotNull null
 
-            val syncedText = if (cue.words.isNotEmpty() && relWords.isNotEmpty() && relWords.size < cue.words.size) {
-                relStart = minOf(relStart, relWords.first().startMs)
-                relEnd = maxOf(relEnd, relWords.last().endMs).coerceIn(relStart + 160L, clipDur)
+            // 3. Re-sync partial boundary cues cleanly WITHOUT EVER exceeding clipDur or fabricating time
+            val isPartiallySliced = validSrcWords.isNotEmpty() && relWords.isNotEmpty() && relWords.size < validSrcWords.size
+            val syncedText = if (isPartiallySliced) {
+                relStart = maxOf(relStart, relWords.first().startMs).coerceIn(0L, clipDur)
+                relEnd = minOf(relEnd, relWords.last().endMs).coerceIn(relStart, clipDur)
                 relWords.joinToString(" ") { it.text }.replace(Regex("\\s+([,.!?;:…])"), "$1").trim()
             } else {
-                cue.text
+                cue.text.trim()
             }
-            if (syncedText.isBlank()) return@mapNotNull null
-            cue.copy(startMs = relStart, endMs = relEnd, text = syncedText, words = relWords)
+
+            // 4. Verify positive readable duration strictly inside [0, clipDur] (drop unreadable < 120ms boundary slivers!)
+            if (syncedText.isBlank() || (relEnd - relStart) < MIN_READABLE_CUE_MS) return@mapNotNull null
+
+            // Preserve translatedText only if whole cue survived (partial boundary slice shouldn't misalign full translation)
+            val syncedTranslation = if (isPartiallySliced) null else cue.translatedText
+            clampWordsToCue(
+                cue.copy(
+                    startMs = relStart,
+                    endMs = relEnd,
+                    text = syncedText,
+                    translatedText = syncedTranslation,
+                    words = relWords
+                )
+            )
         }
-        return enforceNonOverlapping(sliced)
+        return enforceNonOverlapping(sliced, maxEndMs = clipDur)
     }
 
     fun toSrt(cues: List<SubtitleCue>, useTranslated: Boolean = false): String = buildString {
@@ -377,11 +502,12 @@ object SubtitleParser {
             val m = timeRegex.find(lines[matchLineIdx]) ?: continue
             val g = m.groupValues
             val start = toMs(g[1], g[2], g[3], g[4])
-            val end = toMs(g[5], g[6], g[7], g[8]).coerceAtLeast(start + 200L)
+            val rawEnd = toMs(g[5], g[6], g[7], g[8])
+            if (rawEnd <= start) continue
             val text = lines.drop(matchLineIdx + 1).joinToString(" ").trim()
             if (text.isNotEmpty()) {
                 // Imported SRT has cue-level timestamps only -> estimated word timing!
-                out += SubtitleCue(startMs = start, endMs = end, text = text, hasRealWordTimestamps = false)
+                out += SubtitleCue(startMs = start, endMs = rawEnd, text = text, hasRealWordTimestamps = false)
             }
         }
         return enforceNonOverlapping(out)
@@ -403,12 +529,13 @@ object SubtitleParser {
             val m = fullRegex.find(lines[matchIdx]) ?: continue
             val g = m.groupValues
             val start = toMs(g[1].ifBlank { "00" }, g[2], g[3], g[4])
-            val end = toMs(g[5].ifBlank { "00" }, g[6], g[7], g[8]).coerceAtLeast(start + 200L)
+            val rawEnd = toMs(g[5].ifBlank { "00" }, g[6], g[7], g[8])
+            if (rawEnd <= start) continue
             val text = lines.drop(matchIdx + 1).joinToString(" ")
                 .replace(Regex("<[^>]+>"), "")
                 .trim()
             if (text.isNotEmpty()) {
-                out += SubtitleCue(startMs = start, endMs = end, text = text, hasRealWordTimestamps = false)
+                out += SubtitleCue(startMs = start, endMs = rawEnd, text = text, hasRealWordTimestamps = false)
             }
         }
         return enforceNonOverlapping(out)

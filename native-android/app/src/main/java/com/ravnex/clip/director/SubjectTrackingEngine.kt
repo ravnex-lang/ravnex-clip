@@ -86,6 +86,8 @@ object SubjectTrackingEngine {
         var mlKitId: Int?,
         var hitCount: Int,
         var missCount: Int,
+        var lastMouthPatch: ByteArray? = null,
+        var lastBrowPatch: ByteArray? = null,
         val observations: MutableList<SubjectObservation>
     )
 
@@ -209,12 +211,25 @@ object SubjectTrackingEngine {
                 }
 
                 val lipDelta = if (prevObs != null) abs(f.lipApertureNorm - prevObs.lipApertureNorm) else 0f
-                val mouthRgbDelta = if (prevRgbFrame != null && rgbFrame != null && prevObs != null &&
-                    abs(f.normX - prevObs.faceCenterX) < 0.045f && abs(f.normY - prevObs.faceCenterY) < 0.045f
+                // V4.5 Primary visual speech cue: face-relative 640px mouth+jaw patch delta compensated by forehead patch
+                // Works identically for ALL faces regardless of size (solves ML Kit 1-face contour limit!)
+                val highResPatchDelta = computeHighResMouthPatchDelta(
+                    prevMouth = tr.lastMouthPatch,
+                    curMouth = f.mouthLumaPatch,
+                    prevBrow = tr.lastBrowPatch,
+                    curBrow = f.browLumaPatch
+                )
+                tr.lastMouthPatch = f.mouthLumaPatch ?: tr.lastMouthPatch
+                tr.lastBrowPatch = f.browLumaPatch ?: tr.lastBrowPatch
+
+                val fallbackRgbDelta = if (highResPatchDelta <= 0f && prevRgbFrame != null && rgbFrame != null && prevObs != null &&
+                    abs(f.normX - prevObs.faceCenterX) < 0.055f && abs(f.normY - prevObs.faceCenterY) < 0.055f
                 ) {
                     computeMouthRoiRgbDelta(prevRgbFrame!!, rgbFrame, f)
                 } else 0f
-                val combinedLipEnergy = max(lipDelta, mouthRgbDelta * 0.45f)
+
+                val effectiveMouthPatch = max(highResPatchDelta, fallbackRgbDelta)
+                val combinedLipEnergy = max(lipDelta, effectiveMouthPatch * 0.72f)
 
                 // Use wobble-free stable head+shoulders center (ZERO per-frame yaw rocking!)
                 val stableAnchorX = f.normX.coerceIn(0.06f, 0.94f)
@@ -235,7 +250,9 @@ object SubjectTrackingEngine {
                     lipMotionEnergy = combinedLipEnergy,
                     confidence = estimateDetectionConfidence(f),
                     isCoastedOcclusion = false,
-                    isCornerWebcam = isCornerWebcamBox(f)
+                    isCornerWebcam = isCornerWebcamBox(f),
+                    mouthPatchEnergy = effectiveMouthPatch,
+                    smilingProb = f.smilingProb
                 )
                 tr.observations += obs
                 frameObs += obs
@@ -271,7 +288,9 @@ object SubjectTrackingEngine {
                     lipMotionEnergy = 0f,
                     confidence = estimateDetectionConfidence(f),
                     isCoastedOcclusion = false,
-                    isCornerWebcam = isCornerWebcamBox(f)
+                    isCornerWebcam = isCornerWebcamBox(f),
+                    mouthPatchEnergy = 0f,
+                    smilingProb = f.smilingProb
                 )
                 activeTracks += ActiveTrackState(
                     localTrackId = id,
@@ -287,6 +306,8 @@ object SubjectTrackingEngine {
                     mlKitId = f.trackingId,
                     hitCount = 1,
                     missCount = 0,
+                    lastMouthPatch = f.mouthLumaPatch,
+                    lastBrowPatch = f.browLumaPatch,
                     observations = mutableListOf(obs)
                 )
                 frameObs += obs
@@ -560,5 +581,47 @@ object SubjectTrackingEngine {
         // Subtract forehead baseline motion/lighting drift so only genuine mouth articulation scores positively
         return (mouthMad - browMad * 0.65f).coerceIn(0f, 0.35f)
     }
+
+    /**
+     * V4.5 Primary visual speech articulation metric on 640px face-relative grayscale patches (12×8 mouth+jaw
+     * normalized against 12×4 forehead patch). Mean-centering each patch removes global exposure/flicker bias,
+     * and subtracting 0.70× forehead MAD suppresses head nods/pans without speech.
+     */
+    internal fun computeHighResMouthPatchDelta(
+        prevMouth: ByteArray?,
+        curMouth: ByteArray?,
+        prevBrow: ByteArray?,
+        curBrow: ByteArray?
+    ): Float {
+        if (prevMouth == null || curMouth == null || prevMouth.size != curMouth.size || prevMouth.isEmpty()) {
+            return 0f
+        }
+        val mouthMad = meanCenteredLumaMad(prevMouth, curMouth)
+        val browMad = if (prevBrow != null && curBrow != null && prevBrow.size == curBrow.size && prevBrow.isNotEmpty()) {
+            meanCenteredLumaMad(prevBrow, curBrow)
+        } else 0f
+        return (mouthMad - browMad * 0.70f).coerceIn(0f, 0.35f)
+    }
+
+    private fun meanCenteredLumaMad(a: ByteArray, b: ByteArray): Float {
+        val n = a.size
+        if (n == 0 || b.size != n) return 0f
+        var sumA = 0f
+        var sumB = 0f
+        for (i in 0 until n) {
+            sumA += (a[i].toInt() and 0xFF)
+            sumB += (b[i].toInt() and 0xFF)
+        }
+        val meanA = sumA / n
+        val meanB = sumB / n
+        var mad = 0f
+        for (i in 0 until n) {
+            val va = (a[i].toInt() and 0xFF) - meanA
+            val vb = (b[i].toInt() and 0xFF) - meanB
+            mad += abs(va - vb)
+        }
+        return (mad / (n * 255f)).coerceIn(0f, 1f)
+    }
 }
+
 

@@ -38,11 +38,17 @@ data class DetectedFaceSample(
     val normW: Float,
     val normH: Float,
     val headYawDeg: Float = 0f,
-    /** Normalized lip opening height (lipGapPx / faceHeightPx). */
+    /** Normalized lip opening height (lipGapPx / faceHeightPx). Note: ML Kit contours only populate for the single largest face! */
     val lipApertureNorm: Float = 0f,
     /** Anonymous ML Kit persistent trackingId across consecutive frames (zero identity recognition). */
     val trackingId: Int? = null,
-    val headRollDeg: Float = 0f
+    val headRollDeg: Float = 0f,
+    /** V4.5 High-res 12x8 grayscale mouth+chin patch extracted from 640px frame for EVERY face (fixes ML Kit 1-face contour limit!). */
+    val mouthLumaPatch: ByteArray? = null,
+    /** V4.5 High-res 12x4 forehead stability patch for lighting/exposure & micro head-motion compensation. */
+    val browLumaPatch: ByteArray? = null,
+    /** ML Kit smiling probability [0..1] (available for all faces; helps reject silent smiling listeners). */
+    val smilingProb: Float = -1f
 )
 
 data class SpeakerDecision(
@@ -89,7 +95,9 @@ data class FrameObservation(
     val sceneDiffScore: Float = 0f,
     val audioRms: Float = 0.50f,
     /** V4.2 Exact clip-local decoded source presentation timestamp in microseconds. */
-    val ptsUs: Long = relMs * 1000L
+    val ptsUs: Long = relMs * 1000L,
+    /** V4.5 Detected meaningful computer/monitor/slide/presentation screen bounding box (when visible). */
+    val screenBox: NormalizedCropRect? = null
 )
 
 /** Immutable read-only visual/audio observations for one clip interval, reusable across all output ratios. */
@@ -269,7 +277,7 @@ object CropTrackMath {
         val pixels = gw * gh
         if (curRgb.size < pixels * 3 || gw < 6 || gh < 6) return Triple(null, null, null)
 
-        // 1. Motion centroid (only when not a scene cut, weighted toward upper/middle subject region)
+        // 1. Motion centroid (only when not a scene cut, strongly suppressing floor, ceiling lamps, and side door edges)
         var motionPos: Pair<Float, Float>? = null
         if (prevRgb != null && prevRgb.size >= pixels * 3 && !isSceneCut) {
             var mWeightSum = 0f
@@ -278,32 +286,39 @@ object CropTrackMath {
             for (y in 0 until gh) {
                 val ny = (y + 0.5f) / gh
                 val yWeight = when {
-                    ny > 0.80f -> 0.15f // suppress floor/foot shadows
-                    ny < 0.08f -> 0.30f // suppress ceiling light flicker
+                    ny > 0.74f -> 0.08f // suppress floor/foot shadows & desk-edge reflections
+                    ny < 0.12f -> 0.10f // suppress studio ceiling lamps / softbox flicker
                     else -> 1.0f
                 }
                 for (x in 0 until gw) {
                     val nx = (x + 0.5f) / gw
-                    val xWeight = if (nx < 0.05f || nx > 0.95f) 0.35f else 1.0f
+                    val xWeight = if (nx < 0.10f || nx > 0.90f) 0.15f else 1.0f
                     val base = (y * gw + x) * 3
-                    val dr = abs((curRgb[base].toInt() and 0xFF) - (prevRgb[base].toInt() and 0xFF))
-                    val dg = abs((curRgb[base + 1].toInt() and 0xFF) - (prevRgb[base + 1].toInt() and 0xFF))
-                    val db = abs((curRgb[base + 2].toInt() and 0xFF) - (prevRgb[base + 2].toInt() and 0xFF))
+                    val cr = curRgb[base].toInt() and 0xFF
+                    val cg = curRgb[base + 1].toInt() and 0xFF
+                    val cb = curRgb[base + 2].toInt() and 0xFF
+                    val curLuma = (cr * 77 + cg * 150 + cb * 29) shr 8
+                    val curSat = (max(cr, max(cg, cb)) - min(cr, min(cg, cb))).toFloat() / 255f
+                    // Reject blown-out specular studio lamp glare
+                    val lampAtten = if (curLuma > 232 && curSat < 0.14f) 0.05f else 1.0f
+                    val dr = abs(cr - (prevRgb[base].toInt() and 0xFF))
+                    val dg = abs(cg - (prevRgb[base + 1].toInt() and 0xFF))
+                    val db = abs(cb - (prevRgb[base + 2].toInt() and 0xFF))
                     val diff = (dr + dg + db) / 3
                     if (diff > 18) {
-                        val w = diff.toFloat() * diff.toFloat() * yWeight * xWeight
+                        val w = diff.toFloat() * diff.toFloat() * yWeight * xWeight * lampAtten
                         mWeightSum += w
                         mSumX += nx * w
                         mSumY += ny * w
                     }
                 }
             }
-            if (mWeightSum >= 22_000f) {
-                motionPos = (mSumX / mWeightSum).coerceIn(0.10f, 0.90f) to (mSumY / mWeightSum).coerceIn(0.18f, 0.72f)
+            if (mWeightSum >= 24_000f) {
+                motionPos = (mSumX / mWeightSum).coerceIn(0.14f, 0.86f) to (mSumY / mWeightSum).coerceIn(0.20f, 0.68f)
             }
         }
 
-        // 2. Compositional subject + object saliency (center-upper Gaussian prior + skin/foreground contrast)
+        // 2. Compositional subject + object saliency (anti-lamp, anti-floor, anti-door-edge!)
         var salWeightSum = 0f
         var salSumX = 0f
         var salSumY = 0f
@@ -325,17 +340,21 @@ object CropTrackMath {
         for (y in 1 until gh - 1) {
             val ny = (y + 0.5f) / gh
             val floorAtten = when {
-                ny > 0.78f -> 0.12f
-                ny > 0.68f -> 0.45f
-                ny < 0.08f -> 0.25f
+                ny > 0.72f -> 0.08f
+                ny > 0.64f -> 0.35f
+                ny < 0.12f -> 0.12f // ceiling lights / lamps
                 else -> 1.0f
             }
             for (x in 1 until gw - 1) {
                 val nx = (x + 0.5f) / gw
-                val edgeAtten = if (nx < 0.07f || nx > 0.93f) 0.20f else 1.0f
-                val dxC = (nx - 0.50f) / 0.34f
-                val dyC = (ny - 0.43f) / 0.28f
-                val centerPrior = exp((-0.5 * (dxC * dxC + dyC * dyC)).toDouble()).toFloat().coerceAtLeast(0.12f)
+                val edgeAtten = when {
+                    nx < 0.10f || nx > 0.90f -> 0.10f // door frames & side wall trims
+                    nx < 0.16f || nx > 0.84f -> 0.45f
+                    else -> 1.0f
+                }
+                val dxC = (nx - 0.50f) / 0.32f
+                val dyC = (ny - 0.44f) / 0.25f
+                val centerPrior = exp((-0.5 * (dxC * dxC + dyC * dyC)).toDouble()).toFloat().coerceAtLeast(0.10f)
 
                 val idx = y * gw + x
                 val gx = abs(luma[idx + 1] - luma[idx - 1])
@@ -347,21 +366,30 @@ object CropTrackMath {
                 val g = curRgb[b + 1].toInt() and 0xFF
                 val bl = curRgb[b + 2].toInt() and 0xFF
 
+                val chromaSat = (max(r, max(g, bl)) - min(r, min(g, bl))).toFloat() / 255f
+                // Reject blown-out specular studio lamps / ceiling softboxes (bright white, low saturation)
+                val isBlownOutLamp = luma[idx] > 232 && chromaSat < 0.14f
+                // Reject pure tall architectural vertical edges near sides (door frames / wall corners)
+                val isDoorVertical = (nx < 0.20f || nx > 0.80f) && gx > 35 && gy < 12
+
                 // Subtle skin-tone chroma hint (YCbCr inclusive range) + vivid foreground object contrast
                 val cb = 128f - 0.168736f * r - 0.331264f * g + 0.5f * bl
                 val cr = 128f + 0.5f * r - 0.418688f * g - 0.081312f * bl
-                val isSkinLike = luma[idx] in 45..235 && cb in 76f..128f && cr in 131f..176f
-                val chromaSat = (max(r, max(g, bl)) - min(r, min(g, bl))).toFloat() / 255f
+                val isSkinLike = luma[idx] in 45..228 && cb in 76f..128f && cr in 131f..176f
 
-                val rawScore = (if (grad > 30) grad.toFloat() * 0.45f else 0f) +
-                    (if (isSkinLike) 48f else 0f) +
-                    (if (chromaSat > 0.22f && luma[idx] > 45) chromaSat * 35f else 0f)
+                val rawScore = when {
+                    isBlownOutLamp -> 1.5f
+                    isDoorVertical -> 2.0f
+                    else -> (if (grad > 30) grad.toFloat() * 0.42f else 0f) +
+                        (if (isSkinLike) 52f else 0f) +
+                        (if (chromaSat > 0.22f && luma[idx] in 45..228) chromaSat * 34f else 0f)
+                }
                 val weight = rawScore * centerPrior * floorAtten * edgeAtten
                 if (weight > 12f) {
                     salWeightSum += weight
                     salSumX += nx * weight
                     salSumY += ny * weight
-                    if (weight > 28f && ny in 0.12f..0.76f && nx in 0.08f..0.92f) {
+                    if (weight > 28f && ny in 0.14f..0.72f && nx in 0.12f..0.88f) {
                         if (nx < boxMinX) boxMinX = nx
                         if (nx > boxMaxX) boxMaxX = nx
                         if (ny < boxMinY) boxMinY = ny
@@ -372,11 +400,11 @@ object CropTrackMath {
             }
         }
 
-        val saliencyPos = if (salWeightSum >= 450f) {
-            // Conservatively blend 25% toward compositional center so noisy scenes never drift into empty walls
-            val cx = (salSumX / salWeightSum) * 0.75f + 0.50f * 0.25f
-            val cy = (salSumY / salWeightSum) * 0.75f + 0.43f * 0.25f
-            cx.coerceIn(0.15f, 0.85f) to cy.coerceIn(0.22f, 0.66f)
+        val saliencyPos = if (salWeightSum >= 520f) {
+            // Conservatively blend 30% toward compositional center so empty walls/lamps never hijack focus
+            val cx = (salSumX / salWeightSum) * 0.70f + 0.50f * 0.30f
+            val cy = (salSumY / salWeightSum) * 0.70f + 0.44f * 0.30f
+            cx.coerceIn(0.18f, 0.82f) to cy.coerceIn(0.22f, 0.64f)
         } else null
 
         val salientBox = if (salientPx >= (pixels * 0.04f).toInt() && boxMaxX > boxMinX + 0.10f && boxMaxY > boxMinY + 0.10f) {
@@ -389,6 +417,114 @@ object CropTrackMath {
         } else null
 
         return Triple(motionPos, saliencyPos, salientBox)
+    }
+
+    /**
+     * V4.5 Meaningful Computer / Monitor / Slide / Presentation Screen Detector:
+     * Identifies structured interior rectangular display areas (high horizontal text/UI stroke density,
+     * well-lit non-blown-out surface `luma in 75..228`, low skin fraction) so education/tech/laptop
+     * scenes preserve readable screen content alongside the speaker and NEVER drift to lamps/doors!
+     */
+    fun detectMeaningfulScreenBox(curRgb: ByteArray, gw: Int, gh: Int): NormalizedCropRect? {
+        val pixels = gw * gh
+        if (curRgb.size < pixels * 3 || gw < 16 || gh < 12) return null
+
+        val luma = IntArray(pixels)
+        val isSkin = BooleanArray(pixels)
+        val isLamp = BooleanArray(pixels)
+        for (i in 0 until pixels) {
+            val b = i * 3
+            val r = curRgb[b].toInt() and 0xFF
+            val g = curRgb[b + 1].toInt() and 0xFF
+            val bl = curRgb[b + 2].toInt() and 0xFF
+            val l = (r * 77 + g * 150 + bl * 29) shr 8
+            luma[i] = l
+            val sat = (max(r, max(g, bl)) - min(r, min(g, bl))).toFloat() / 255f
+            isLamp[i] = l > 236 && sat < 0.12f
+            val cb = 128f - 0.168736f * r - 0.331264f * g + 0.5f * bl
+            val cr = 128f + 0.5f * r - 0.418688f * g - 0.081312f * bl
+            isSkin[i] = l in 45..228 && cb in 76f..128f && cr in 131f..176f
+        }
+
+        // Partition frame into an 8x6 tile grid and find high-structure display/text/UI tiles
+        val cols = 8
+        val rows = 6
+        val screenTile = BooleanArray(cols * rows)
+        var screenTileCount = 0
+
+        for (tr in 0 until rows) {
+            val y0 = (tr * gh) / rows
+            val y1 = ((tr + 1) * gh) / rows
+            val nyMid = (tr + 0.5f) / rows
+            if (nyMid < 0.10f || nyMid > 0.88f) continue // exclude ceiling & floor strips
+            for (tc in 0 until cols) {
+                val x0 = (tc * gw) / cols
+                val x1 = ((tc + 1) * gw) / cols
+                var cnt = 0
+                var textEdges = 0
+                var structuredLuma = 0
+                var skinCnt = 0
+                var lampCnt = 0
+                for (y in max(1, y0) until min(gh - 1, y1)) {
+                    for (x in max(1, x0) until min(gw - 1, x1)) {
+                        val idx = y * gw + x
+                        cnt++
+                        val gx = abs(luma[idx + 1] - luma[idx - 1])
+                        val gy = abs(luma[idx + gw] - luma[idx - gw])
+                        // High-frequency crisp text/UI contrast (both light-mode & dark-mode IDE/terminal screens!)
+                        if (gx >= 28 || (gx >= 18 && gy >= 18)) textEdges++
+                        if (luma[idx] in 70..230 || luma[idx] in 15..52) structuredLuma++
+                        if (isSkin[idx]) skinCnt++
+                        if (isLamp[idx]) lampCnt++
+                    }
+                }
+                if (cnt >= 8) {
+                    val edgeFrac = textEdges.toFloat() / cnt
+                    val skinFrac = skinCnt.toFloat() / cnt
+                    val lampFrac = lampCnt.toFloat() / cnt
+                    val lumaOk = structuredLuma.toFloat() / cnt >= 0.65f
+                    if (edgeFrac >= 0.24f && skinFrac < 0.22f && lampFrac < 0.25f && lumaOk) {
+                        screenTile[tr * cols + tc] = true
+                        screenTileCount++
+                    }
+                }
+            }
+        }
+
+        // Require at least 4 contiguous/clustered structured display tiles (avoids isolated small wall clutter)
+        if (screenTileCount < 4) return null
+
+        // Keep only tiles with at least 1 active 4-connected neighbor so scattered wall patterns are rejected
+        var minC = cols; var maxC = -1; var minR = rows; var maxR = -1; var connected = 0
+        for (r in 0 until rows) {
+            for (c in 0 until cols) {
+                if (!screenTile[r * cols + c]) continue
+                val hasNeighbor = (c > 0 && screenTile[r * cols + c - 1]) ||
+                    (c + 1 < cols && screenTile[r * cols + c + 1]) ||
+                    (r > 0 && screenTile[(r - 1) * cols + c]) ||
+                    (r + 1 < rows && screenTile[(r + 1) * cols + c])
+                if (hasNeighbor) {
+                    connected++
+                    if (c < minC) minC = c
+                    if (c > maxC) maxC = c
+                    if (r < minR) minR = r
+                    if (r > maxR) maxR = r
+                }
+            }
+        }
+        if (connected < 4 || maxC < minC || maxR < minR) return null
+
+        val left = (minC.toFloat() / cols).coerceIn(0f, 0.90f)
+        val right = ((maxC + 1).toFloat() / cols).coerceIn(left + 0.12f, 1f)
+        val top = (minR.toFloat() / rows).coerceIn(0f, 0.85f)
+        val bottom = ((maxR + 1).toFloat() / rows).coerceIn(top + 0.14f, 1f)
+        val boxW = right - left
+        val boxH = bottom - top
+        // Fill check: bounding box should be genuinely rectangular/filled (>= 42% density)
+        val boxTiles = ((maxC - minC + 1) * (maxR - minR + 1)).coerceAtLeast(1)
+        if (connected.toFloat() / boxTiles < 0.42f) return null
+        if (boxW < 0.20f || boxH < 0.20f) return null
+        return NormalizedCropRect(left = left, top = top, width = boxW, height = boxH)
     }
 
     /**
@@ -718,10 +854,11 @@ object CropTrackMath {
     }
 
     /**
-     * Smart `BLUR_BG` Foreground Box:
-     * When blur fallback is genuinely needed (e.g., wide 3+ group on 9:16), trims empty outer margins
-     * around the people/salient objects so the crisp foreground fills as much screen area as safely possible
-     * without stretching or cutting anyone off!
+     * V4.5 Smart `BLUR_BG` Foreground Box (Fixes 5220 8–12s small foreground strip):
+     * When blur fallback is genuinely needed (e.g., wide 3+ group on 9:16), trims empty outer side margins
+     * AND dead top ceiling / bottom table/floor margins around the prominent subjects (plus meaningful
+     * `screenBox` if present — NEVER letting noisy wall/lamp props stretch the box to full width!),
+     * substantially increasing sharp foreground area without stretching or cutting anyone off!
      */
     fun computeSmartBlurForegroundBox(
         sceneObservations: List<FrameObservation>,
@@ -743,29 +880,49 @@ object CropTrackMath {
             return NormalizedCropRect(0f, 0f, 1f, 1f)
         }
 
-        // Robust union across prominent subjects (5th/95th percentiles ignore single-frame detector glitches)
-        val leftEdges = allProminent.map { (it.normX - it.normW * (0.72f + faceSafeMargin * 0.45f)).coerceAtLeast(0f) }.sorted()
-        val rightEdges = allProminent.map { (it.normX + it.normW * (0.72f + faceSafeMargin * 0.45f)).coerceAtMost(1f) }.sorted()
+        // Tight horizontal union around prominent faces (5th/95th percentiles ignore single-frame glitches)
+        val padFactorX = 0.58f + faceSafeMargin * 0.38f
+        val leftEdges = allProminent.map { (it.normX - it.normW * padFactorX).coerceAtLeast(0f) }.sorted()
+        val rightEdges = allProminent.map { (it.normX + it.normW * padFactorX).coerceAtMost(1f) }.sorted()
         var minX = leftEdges[(leftEdges.size * 0.05f).toInt().coerceIn(0, leftEdges.lastIndex)]
         var maxX = rightEdges[(rightEdges.size * 0.95f).toInt().coerceIn(0, rightEdges.lastIndex)]
-        // Also respect salient foreground objects (laptops, props, screens) when present in >= 40% of frames
-        val boxes = sceneObservations.mapNotNull { it.salientBox }
-        if (boxes.size >= (sceneObservations.size * 0.40f).toInt().coerceAtLeast(1)) {
-            val sMinX = boxes.map { it.left }.sorted()[boxes.size / 4]
-            val sMaxX = boxes.map { it.left + it.width }.sorted()[(boxes.size * 3) / 4]
+
+        // Vertical union preserving full head headroom + upper torso while trimming dead empty ceiling & floor
+        val topEdges = allProminent.map { (it.normY - it.normH * (0.88f + faceSafeMargin * 0.45f)).coerceAtLeast(0f) }.sorted()
+        val botEdges = allProminent.map { (it.normY + it.normH * 2.10f).coerceAtMost(1f) }.sorted()
+        var minY = topEdges[(topEdges.size * 0.05f).toInt().coerceIn(0, topEdges.lastIndex)].coerceIn(0f, 0.20f)
+        var maxY = botEdges[(botEdges.size * 0.95f).toInt().coerceIn(0, botEdges.lastIndex)].coerceIn(0.76f, 1.0f)
+
+        // Include meaningful computer/presentation screenBox (NOT random studio lamps/wall clutter!) when persistent
+        val screens = sceneObservations.mapNotNull { it.screenBox }
+        if (screens.size >= (sceneObservations.size * 0.40f).toInt().coerceAtLeast(1)) {
+            val sMinX = screens.map { it.left }.sorted()[screens.size / 4]
+            val sMaxX = screens.map { it.left + it.width }.sorted()[(screens.size * 3) / 4]
+            val sMinY = screens.map { it.top }.sorted()[screens.size / 4]
+            val sMaxY = screens.map { it.top + it.height }.sorted()[(screens.size * 3) / 4]
             minX = min(minX, sMinX).coerceIn(0f, 1f)
             maxX = max(maxX, sMaxX).coerceIn(0f, 1f)
+            minY = min(minY, sMinY).coerceIn(0f, 0.20f)
+            maxY = max(maxY, sMaxY).coerceIn(0.76f, 1.0f)
         }
 
-        val spanW = (maxX - minX).coerceIn(0.42f, 1.0f)
-        // If subjects span >= 90% of width, keep full 1.0 width cleanly without tiny asymmetric trimming
-        if (spanW >= 0.90f) {
-            return NormalizedCropRect(0f, 0f, 1f, 1f)
+        val spanW = (maxX - minX).coerceIn(0.38f, 1.0f)
+        val targetW = if (spanW >= 0.94f) 1.0f else (spanW + 0.03f).coerceIn(0.42f, 1.0f)
+        val centerX = (minX + maxX) / 2f
+        val left = if (targetW >= 0.99f) 0f else (centerX - targetW / 2f).coerceIn(0f, (1f - targetW).coerceAtLeast(0f))
+
+        // On portrait (9:16 / 4:5), keeping full height=1.0f makes fgAspect=(W*targetW)/H narrower,
+        // maximizing sharp vertical foreground area on screen without stretching!
+        val targetH: Float
+        val top: Float
+        if (targetAspect < 0.95f) {
+            targetH = 1.0f
+            top = 0f
+        } else {
+            targetH = (maxY - minY).coerceIn(0.72f, 1.0f)
+            top = if (targetH >= 0.99f) 0f else minY.coerceIn(0f, (1f - targetH).coerceAtLeast(0f))
         }
-        val targetW = (spanW + 0.04f).coerceIn(0.46f, 1.0f)
-        val center = (minX + maxX) / 2f
-        val left = (center - targetW / 2f).coerceIn(0f, (1f - targetW).coerceAtLeast(0f))
-        return NormalizedCropRect(left = left, top = 0f, width = targetW, height = 1f)
+        return NormalizedCropRect(left = left, top = top, width = targetW, height = targetH)
     }
 
     /**
@@ -2340,9 +2497,13 @@ class SmartCropEngine {
                     continue
                 }
 
+                var swBmpCopy: Bitmap? = null
                 try {
-                    val curRgb = downsampleRgb(bmp, GRID_W, GRID_H)
-                    val faces = if (clipFaceDetector != null) detectAllFaces(clipFaceDetector!!, bmp) else emptyList()
+                    val readableBmp = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && bmp.config == Bitmap.Config.HARDWARE) {
+                        bmp.copy(Bitmap.Config.ARGB_8888, false).also { swBmpCopy = it }
+                    } else bmp
+                    val curRgb = downsampleRgb(readableBmp, GRID_W, GRID_H)
+                    val faces = if (clipFaceDetector != null) detectAllFaces(clipFaceDetector!!, readableBmp) else emptyList()
                     val (motionPos, salPos, salBox) = CropTrackMath.computeSubjectSaliencyRgb(
                         curRgb = curRgb,
                         prevRgb = prevRgb,
@@ -2350,6 +2511,7 @@ class SmartCropEngine {
                         gh = GRID_H,
                         isSceneCut = isHardCutStart
                     )
+                    val screenBox = CropTrackMath.detectMeaningfulScreenBox(curRgb, GRID_W, GRID_H)
                     if (motionPos != null) motionFrames++
 
                     // Fallback visual cut check ONLY if ShotDetectionEngine could not run at all
@@ -2372,10 +2534,12 @@ class SmartCropEngine {
                         isSceneCut = effectiveIsCut,
                         sceneDiffScore = effectiveScore,
                         audioRms = rmsAtFrame,
-                        ptsUs = relPtsUs
+                        ptsUs = relPtsUs,
+                        screenBox = screenBox
                     )
                     prevRgb = curRgb
                 } finally {
+                    swBmpCopy?.recycle()
                     bmp.recycle()
                 }
                 onProgress(0.45f + 0.55f * ((i + 1f) / totalSamples))
@@ -2686,21 +2850,82 @@ class SmartCropEngine {
                     (abs(lAvgY - uAvgY) / box.height().toFloat().coerceAtLeast(1f)).coerceIn(0f, 0.5f)
                 } else 0f
 
+                val cx = (box.exactCenterX() / w).coerceIn(0f, 1f)
+                val cy = (box.exactCenterY() / h).coerceIn(0f, 1f)
+                // High-res face-relative 12x8 mouth+jaw patch & 12x4 forehead baseline for EVERY face
+                // (eliminates ML Kit's 1-face-only contour restriction in 2+ person scenes!)
+                val mouthPatch = extractLumaPatch(
+                    bmp = bmp,
+                    x0Norm = cx - normW * 0.30f,
+                    y0Norm = cy + normH * 0.12f,
+                    x1Norm = cx + normW * 0.30f,
+                    y1Norm = cy + normH * 0.48f,
+                    pw = 12,
+                    ph = 8
+                )
+                val browPatch = extractLumaPatch(
+                    bmp = bmp,
+                    x0Norm = cx - normW * 0.28f,
+                    y0Norm = cy - normH * 0.36f,
+                    x1Norm = cx + normW * 0.28f,
+                    y1Norm = cy - normH * 0.12f,
+                    pw = 12,
+                    ph = 4
+                )
+                val smilingProb = face.smilingProbability ?: -1f
+
                 DetectedFaceSample(
-                    normX = (box.exactCenterX() / w).coerceIn(0f, 1f),
-                    normY = (box.exactCenterY() / h).coerceIn(0f, 1f),
+                    normX = cx,
+                    normY = cy,
                     normW = normW.coerceIn(0f, 1f),
                     normH = normH.coerceIn(0f, 1f),
                     headYawDeg = face.headEulerAngleY,
                     lipApertureNorm = lipApertureNorm,
                     trackingId = face.trackingId,
-                    headRollDeg = face.headEulerAngleZ
+                    headRollDeg = face.headEulerAngleZ,
+                    mouthLumaPatch = mouthPatch,
+                    browLumaPatch = browPatch,
+                    smilingProb = smilingProb
                 )
             }
         } catch (e: Exception) {
             Log.w(TAG, "ML Kit face detect failed: ${e.message}")
             emptyList()
         }
+    }
+
+    private fun extractLumaPatch(
+        bmp: Bitmap,
+        x0Norm: Float,
+        y0Norm: Float,
+        x1Norm: Float,
+        y1Norm: Float,
+        pw: Int,
+        ph: Int
+    ): ByteArray {
+        val sw = bmp.width
+        val sh = bmp.height
+        val out = ByteArray(pw * ph)
+        if (sw < 4 || sh < 4) return out
+        val fx0 = (x0Norm * sw).coerceIn(0f, (sw - 1).toFloat())
+        val fx1 = (x1Norm * sw).coerceIn(fx0 + 1f, sw.toFloat())
+        val fy0 = (y0Norm * sh).coerceIn(0f, (sh - 1).toFloat())
+        val fy1 = (y1Norm * sh).coerceIn(fy0 + 1f, sh.toFloat())
+        val stepX = (fx1 - fx0) / pw
+        val stepY = (fy1 - fy0) / ph
+        var idx = 0
+        for (y in 0 until ph) {
+            val py = (fy0 + (y + 0.5f) * stepY).toInt().coerceIn(0, sh - 1)
+            for (x in 0 until pw) {
+                val px = (fx0 + (x + 0.5f) * stepX).toInt().coerceIn(0, sw - 1)
+                val c = bmp.getPixel(px, py)
+                val r = (c shr 16) and 0xFF
+                val g = (c shr 8) and 0xFF
+                val b = c and 0xFF
+                out[idx++] = (((r * 77 + g * 150 + b * 29) shr 8).coerceIn(0, 255)).toByte()
+            }
+        }
+        return out
     }
 
     private fun downsampleRgb(bmp: Bitmap, gw: Int, gh: Int): ByteArray {
