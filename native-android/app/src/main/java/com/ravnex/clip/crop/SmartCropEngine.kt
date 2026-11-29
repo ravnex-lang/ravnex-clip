@@ -2448,6 +2448,7 @@ class SmartCropEngine(private val appContext: android.content.Context? = null) {
         )
 
         val observations = ArrayList<FrameObservation>(schedule.size + 4)
+        val fallbackVisualSamples = ArrayList<com.ravnex.clip.director.VisualFrameSample>(schedule.size)
         val retriever = MediaMetadataRetriever()
         var clipFaceDetector: FaceDetector? = if (enableFaceDetection) createFaceDetector() else null
         var prevRgb: ByteArray? = null
@@ -2485,7 +2486,6 @@ class SmartCropEngine(private val appContext: android.content.Context? = null) {
             val totalSamples = schedule.size.coerceAtLeast(1)
             val ocrStep = maxOf(1, totalSamples / 6)
             var ocrFramesRun = 0
-            val fallbackVisualSamples = ArrayList<com.ravnex.clip.director.VisualFrameSample>(schedule.size)
 
             for (i in schedule.indices) {
                 val item = schedule[i]
@@ -2606,7 +2606,6 @@ class SmartCropEngine(private val appContext: android.content.Context? = null) {
                             (observations.size * 3) / 5,
                             (observations.size * 5) / 6
                         ).map { it.coerceIn(0, observations.lastIndex) }.distinct()
-                        val discoveredCamFaces = mutableListOf<DetectedFaceSample>()
                         for (pIdx in probeIndices) {
                             val absUs = startUs + observations[pIdx].ptsUs
                             val hiBmp = extractAccurateScaledFrame(retriever, absUs, hiEdge) ?: continue
@@ -2619,8 +2618,11 @@ class SmartCropEngine(private val appContext: android.content.Context? = null) {
                                 for (box in scanBoxes.take(3)) {
                                     val x0 = (box.left * srcBmp.width).toInt().coerceIn(0, (srcBmp.width - 16).coerceAtLeast(0))
                                     val y0 = (box.top * srcBmp.height).toInt().coerceIn(0, (srcBmp.height - 16).coerceAtLeast(0))
-                                    val cw = (box.width * srcBmp.width).toInt().coerceIn(16, (srcBmp.width - x0).coerceAtLeast(1))
-                                    val ch = (box.height * srcBmp.height).toInt().coerceIn(16, (srcBmp.height - y0).coerceAtLeast(1))
+                                    val availableW = srcBmp.width - x0
+                                    val availableH = srcBmp.height - y0
+                                    if (availableW < 48 || availableH < 48) continue
+                                    val cw = (box.width * srcBmp.width).toInt().coerceIn(16, availableW)
+                                    val ch = (box.height * srcBmp.height).toInt().coerceIn(16, availableH)
                                     if (cw < 48 || ch < 48) continue
                                     val cropBmp = Bitmap.createBitmap(srcBmp, x0, y0, cw, ch)
                                     try {
@@ -2644,31 +2646,14 @@ class SmartCropEngine(private val appContext: android.content.Context? = null) {
                                 }
                                 if (newFaces.isNotEmpty()) {
                                     observations[pIdx] = observations[pIdx].copy(faces = observations[pIdx].faces + newFaces)
-                                    discoveredCamFaces += newFaces
                                 }
                             } finally {
                                 hiSwCopy?.recycle()
                                 hiBmp.recycle()
                             }
                         }
-                        // If tiny stationary webcam face was confirmed on >= 2 of 4 high-res probes at the same corner,
-                        // propagate that stationary webcam anchor to interior observations missing it so ROI lock is smooth!
-                        if (discoveredCamFaces.size >= 2) {
-                            val mx = discoveredCamFaces.map { it.normX }.sorted()[discoveredCamFaces.size / 2]
-                            val my = discoveredCamFaces.map { it.normY }.sorted()[discoveredCamFaces.size / 2]
-                            val mw = discoveredCamFaces.map { it.normW }.sorted()[discoveredCamFaces.size / 2]
-                            val mh = discoveredCamFaces.map { it.normH }.sorted()[discoveredCamFaces.size / 2]
-                            val coherent = discoveredCamFaces.count { abs(it.normX - mx) <= 0.06f && abs(it.normY - my) <= 0.06f } >= 2
-                            if (coherent) {
-                                val anchorFace = DetectedFaceSample(normX = mx, normY = my, normW = mw, normH = mh)
-                                for (k in observations.indices) {
-                                    val hasCam = observations[k].faces.any { abs(it.normX - mx) < 0.08f && abs(it.normY - my) < 0.08f }
-                                    if (!hasCam) {
-                                        observations[k] = observations[k].copy(faces = observations[k].faces + anchorFace)
-                                    }
-                                }
-                            }
-                        }
+                        // Keep only measured detections: a webcam may disappear or become full-screen.
+                        // Never synthesize a visible face across unobserved frames or scene boundaries.
                     } finally {
                         runCatching { hiResDetector.close() }
                     }
@@ -2682,7 +2667,7 @@ class SmartCropEngine(private val appContext: android.content.Context? = null) {
         }
 
         // V4.5+ Visual + OCR Content Classification & Region-Based Webcam ROI Detection
-        val alignedVisuals = buildAlignedVisualSamples(observations, retainedRgb, emptyList())
+        val alignedVisuals = buildAlignedVisualSamples(observations, retainedRgb, fallbackVisualSamples)
         val classification = if (alignedVisuals.isNotEmpty()) {
             com.ravnex.clip.director.ContentClassifier.classify(
                 frames = alignedVisuals,
@@ -2845,7 +2830,11 @@ class SmartCropEngine(private val appContext: android.content.Context? = null) {
             }
             if (out.size >= 3) return out
         }
-        return fallbackSamples
+        val observationsByPts = observations.associateBy { it.ptsUs }
+        return fallbackSamples.map { sample ->
+            val observed = observationsByPts[sample.ptsUs]
+            if (observed != null) sample.copy(faces = observed.faces, ocrBoxes = observed.ocrBoxes) else sample
+        }
     }
 
     suspend fun analyzeCropPlan(
