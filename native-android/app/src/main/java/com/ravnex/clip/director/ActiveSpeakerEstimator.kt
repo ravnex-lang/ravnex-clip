@@ -187,30 +187,46 @@ object ActiveSpeakerEstimator {
                 continue
             }
 
-            // Multi-face shot: fuse equal-footing high-res mouth-patch energy + lip contour oscillation
-            // + Audio-Visual temporal burst correlation (ZERO largest-face bias!)
+            // Multi-face shot: fuse real trained LR-ASD ONNX probability (when available) + speech-band spectral VAD
+            // + high-res mouth-patch energy + lip contour oscillation + Audio-Visual temporal burst correlation!
+            // ZERO largest-face bias!
             val scores = LinkedHashMap<Int, Float>()
+            val anyNeural = realObs.any { it.lrAsdProb >= 0f }
+            val backendTag = if (anyNeural) "LR-ASD-ONNX" else "AV-Heuristic"
+
             for (o in realObs) {
                 val mod = computeSyllabicModulation(lipWindowByTrack[o.localTrackId])
                 val patchScore = computePatchActivityScore(patchWindowByTrack[o.localTrackId])
                 val avSync = computeAvSyncBonus(avPairWindowByTrack[o.localTrackId])
+                val hasNeural = o.lrAsdProb >= 0f
+                val speechBandOk = o.speechBandRatio < 0f || o.speechBandRatio >= 0.24f
 
-                val speechScore = if (vadActive) {
+                val speechScore = if (vadActive && (speechBandOk || (hasNeural && o.lrAsdProb >= 0.58f))) {
                     val audioGain = ((audioRms - 0.09f) / 0.52f).coerceIn(0.48f, 1.25f)
-                    // Gentle yaw allowance so 3/4-profile speakers in 2-person talks aren't silenced!
+                    val bandWeight = if (o.speechBandRatio >= 0f) {
+                        ((o.speechBandRatio - 0.12f) / 0.48f).coerceIn(0.45f, 1.15f)
+                    } else 1.0f
                     val visWeight = (1f - (abs(o.headYawDeg) / 135f).coerceIn(0f, 0.24f))
-                    val yawnPenalty = if (mod.isStaticOpenMouth) 0.22f else 1.0f
-                    // Reject static smiling listener when mouth isn't oscillating syllabically
-                    val staticSmilePenalty = if (o.smilingProb >= 0.74f && !mod.isSyllabicSpeech && patchScore < 0.34f) 0.45f else 1.0f
-                    // Equal-footing fusion: high-res patch works even when ML Kit contour wasn't computed for this face!
+                    val yawnPenalty = if (mod.isStaticOpenMouth && (!hasNeural || o.lrAsdProb < 0.52f)) 0.22f else 1.0f
+                    val staticSmilePenalty = if (o.smilingProb >= 0.74f && !mod.isSyllabicSpeech && patchScore < 0.34f && (!hasNeural || o.lrAsdProb < 0.48f)) {
+                        0.42f
+                    } else 1.0f
+
                     val visualSpeechBase = if (mod.isStaticOpenMouth) {
                         mod.speechScore * 0.35f
                     } else {
                         max(mod.speechScore, patchScore) + minOf(mod.speechScore, patchScore) * 0.28f
                     }
-                    // AV correlation boosts the face whose mouth activity genuinely tracks audio speech bursts vs silence!
-                    val synced = (visualSpeechBase + avSync.coerceIn(-0.18f, 0.38f)).coerceAtLeast(0f)
-                    (synced * audioGain * visWeight * yawnPenalty * staticSmilePenalty).coerceIn(0f, 2.2f)
+                    val heuristicScore = ((visualSpeechBase + avSync.coerceIn(-0.18f, 0.38f)).coerceAtLeast(0f) * audioGain * visWeight * bandWeight)
+                    val fused = if (hasNeural) {
+                        // Calibrated LR-ASD neural speaking probability [0..1] drives primary discrimination (0.68 weight)
+                        // while heuristic lip+AV modulation confirms articulation and prevents transient glitches!
+                        val neuralScaled = (o.lrAsdProb.coerceIn(0f, 1f) * 1.55f)
+                        (neuralScaled * 0.68f + heuristicScore.coerceIn(0f, 1.6f) * 0.32f)
+                    } else {
+                        heuristicScore
+                    }
+                    (fused * yawnPenalty * staticSmilePenalty).coerceIn(0f, 2.2f)
                 } else {
                     0f
                 }
@@ -233,7 +249,8 @@ object ActiveSpeakerEstimator {
                         certainty = SpeakerCertainty.SILENT,
                         confidence = 0.35f,
                         speechScoreByTrack = scores,
-                        reason = "audio_vad_silent"
+                        reason = "audio_vad_silent",
+                        asdBackendTag = backendTag
                     )
                 }
                 topScore < 0.24f -> {
@@ -243,7 +260,8 @@ object ActiveSpeakerEstimator {
                         certainty = SpeakerCertainty.UNCERTAIN_OFFSCREEN,
                         confidence = 0.30f,
                         speechScoreByTrack = scores,
-                        reason = "offscreen_narrator_or_music_no_lip_sync"
+                        reason = "offscreen_narrator_or_music_no_lip_sync",
+                        asdBackendTag = backendTag
                     )
                 }
                 (margin >= 0.20f && topScore >= 0.40f) || (ratio >= 1.75f && topScore >= 0.36f) -> {
@@ -251,9 +269,10 @@ object ActiveSpeakerEstimator {
                         ptsUs = ptsUs,
                         activeTrackId = top.localTrackId,
                         certainty = SpeakerCertainty.SPEAKING_HIGH,
-                        confidence = (0.80f + (margin * 0.30f)).coerceIn(0.80f, 0.97f),
+                        confidence = (0.82f + (margin * 0.28f)).coerceIn(0.82f, 0.98f),
                         speechScoreByTrack = scores,
-                        reason = "av_sync_clear(top=${"%.2f".format(topScore)},margin=${"%.2f".format(margin)})"
+                        reason = "${backendTag.lowercase()}_clear(top=${"%.2f".format(topScore)},margin=${"%.2f".format(margin)})",
+                        asdBackendTag = backendTag
                     )
                 }
                 margin >= 0.11f -> {
@@ -261,9 +280,10 @@ object ActiveSpeakerEstimator {
                         ptsUs = ptsUs,
                         activeTrackId = top.localTrackId,
                         certainty = SpeakerCertainty.SPEAKING_MEDIUM,
-                        confidence = (0.60f + margin * 0.45f).coerceIn(0.60f, 0.79f),
+                        confidence = (0.62f + margin * 0.42f).coerceIn(0.62f, 0.80f),
                         speechScoreByTrack = scores,
-                        reason = "av_sync_moderate(top=${"%.2f".format(topScore)})"
+                        reason = "${backendTag.lowercase()}_moderate(top=${"%.2f".format(topScore)})",
+                        asdBackendTag = backendTag
                     )
                 }
                 else -> {
@@ -273,7 +293,8 @@ object ActiveSpeakerEstimator {
                         certainty = SpeakerCertainty.UNCERTAIN_OFFSCREEN,
                         confidence = 0.40f,
                         speechScoreByTrack = scores,
-                        reason = "crosstalk_tie(top=${"%.2f".format(topScore)},sec=${"%.2f".format(secondScore)})"
+                        reason = "crosstalk_tie(top=${"%.2f".format(topScore)},sec=${"%.2f".format(secondScore)})",
+                        asdBackendTag = backendTag
                     )
                 }
             }

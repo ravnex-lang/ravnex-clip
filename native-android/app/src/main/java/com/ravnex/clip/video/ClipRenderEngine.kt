@@ -315,16 +315,33 @@ class ClipRenderEngine {
                 MediaCodec.createEncoderByType(attempt.mimeType)
             }
             val actualEncoderName = runCatching { encoder.name }.getOrElse { attempt.codecName ?: attempt.mimeType }
-            val supportsVbr = runCatching {
-                encoder.codecInfo.getCapabilitiesForType(attempt.mimeType)
-                    ?.encoderCapabilities
-                    ?.isBitrateModeSupported(MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR) == true
-            }.getOrDefault(false)
+            val encCaps = runCatching { encoder.codecInfo.getCapabilitiesForType(attempt.mimeType) }.getOrNull()
+            val supportsVbr = encCaps?.encoderCapabilities?.isBitrateModeSupported(MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR) == true
+            val supportsCbr = encCaps?.encoderCapabilities?.isBitrateModeSupported(MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR) == true
+            val maxEncBitrateBps = encCaps?.videoCapabilities?.bitrateRange?.upper ?: Int.MAX_VALUE
+            val effectiveBitrate = bitrate.coerceAtMost(maxEncBitrateBps)
+            val useCbrForManual = req.manualBitrateKbps != null && req.manualBitrateKbps > 0 && supportsCbr
+            val bitrateModeUsed = when {
+                useCbrForManual -> "CBR"
+                supportsVbr -> "VBR"
+                supportsCbr -> "CBR"
+                else -> "AUTO"
+            }
+            val encoderBitrateNote = buildString {
+                if (effectiveBitrate < bitrate) {
+                    append("Cihaz kodlayıcı üst sınırı ${"%.1f".format(maxEncBitrateBps / 1_000_000.0)} Mbps (istenen ${"%.1f".format(bitrate / 1_000_000.0)} Mbps kelepçelendi). ")
+                }
+                if (bitrateModeUsed == "VBR") {
+                    append("VBR modunda gerçek ortalama bitrate sahne karmaşıklığına göre hedefin altında kalabilir.")
+                } else if (bitrateModeUsed == "CBR") {
+                    append("Manuel hedef için CBR bitrate modu istendi (donanım hız kontrolüne tabidir).")
+                }
+            }.trim()
 
             val isHevc = attempt.mimeType.equals(MediaFormat.MIMETYPE_VIDEO_HEVC, ignoreCase = true)
             val encFormat = MediaFormat.createVideoFormat(attempt.mimeType, outW, outH).apply {
                 setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
-                setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
+                setInteger(MediaFormat.KEY_BIT_RATE, effectiveBitrate)
                 setInteger(MediaFormat.KEY_FRAME_RATE, fps)
                 setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, req.qualityProfile.iFrameIntervalSec)
                 setInteger(MediaFormat.KEY_COLOR_STANDARD, MediaFormat.COLOR_STANDARD_BT709)
@@ -332,7 +349,9 @@ class ClipRenderEngine {
                 setInteger(MediaFormat.KEY_COLOR_RANGE, MediaFormat.COLOR_RANGE_LIMITED)
                 // Offline non-realtime priority (1) prevents mobile HW encoders from dropping quality for low-latency streaming
                 setInteger(MediaFormat.KEY_PRIORITY, 1)
-                if (supportsVbr) {
+                if (useCbrForManual) {
+                    setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR)
+                } else if (supportsVbr) {
                     setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR)
                 }
                 if (attempt.profile != null) {
@@ -642,7 +661,11 @@ class ClipRenderEngine {
             return ClipRenderResult(
                 success = true,
                 outputFile = req.outputFile,
-                info = verified,
+                info = verified.copy(
+                    targetBitrateKbps = effectiveBitrate / 1000,
+                    bitrateModeUsed = bitrateModeUsed,
+                    encoderBitrateNote = encoderBitrateNote
+                ),
                 gpuSafetyFallbackCount = gpuSafetyFallbackCount,
                 crossShotSyncMismatchCount = crossShotSyncMismatchCount
             )
@@ -769,6 +792,7 @@ class ClipRenderEngine {
         private val uEnhanceParams: Int
         private val uTexelSize: Int
         private val uQuadBounds: Int
+        private val uMaskParams: Int
 
         private val aPosOverlay: Int
         private val aUvOverlay: Int
@@ -832,6 +856,7 @@ class ClipRenderEngine {
             uEnhanceParams = GLES20.glGetUniformLocation(videoProgram, "uEnhanceParams")
             uTexelSize = GLES20.glGetUniformLocation(videoProgram, "uTexelSize")
             uQuadBounds = GLES20.glGetUniformLocation(videoProgram, "uQuadBounds")
+            uMaskParams = GLES20.glGetUniformLocation(videoProgram, "uMaskParams")
 
             aPosOverlay = GLES20.glGetAttribLocation(overlayProgram, "aPos")
             aUvOverlay = GLES20.glGetAttribLocation(overlayProgram, "aUv")
@@ -993,8 +1018,46 @@ class ClipRenderEngine {
                     }
                 }
                 CropMode.GAMING_FACECAM -> {
-                    if (outAspect < 0.95f) {
-                        // Portrait: Top 31% corner facecam close-up; Bottom 68.6% HUD-safe gameplay
+                    val explicitGameSrc = kf.gameSourceRect
+                    val explicitGameDst = kf.gameDestRect
+                    val explicitCamSrc = kf.camSourceRect
+                    val explicitCamDst = kf.camDestRect
+                    if (explicitGameSrc != null && explicitGameDst != null) {
+                        // V4.5+ Single-Source-of-Truth Panel Contract: render gameplay panel FIRST, then webcam panel on top!
+                        if (explicitGameDst.width > 0.01f && explicitGameDst.height > 0.01f) {
+                            drawVideoQuad(
+                                left = explicitGameSrc.left,
+                                bottom = 1f - explicitGameSrc.top - explicitGameSrc.height,
+                                width = explicitGameSrc.width,
+                                height = explicitGameSrc.height,
+                                quadBounds = normDestToNdc(explicitGameDst),
+                                blur = 0f, sharp = sharp, contrast = contrast, sat = sat
+                            )
+                        }
+                        if (explicitCamSrc != null && explicitCamDst != null &&
+                            explicitCamDst.width > 0.01f && explicitCamDst.height > 0.01f
+                        ) {
+                            val maskMode = when (kf.camMaskShape) {
+                                com.ravnex.clip.director.OverlayMaskShape.CIRCLE_OVAL -> 2f
+                                com.ravnex.clip.director.OverlayMaskShape.ROUNDED_RECT -> 1f
+                                else -> 0f
+                            }
+                            val quadPxW = (explicitCamDst.width * outW).coerceAtLeast(1f)
+                            val quadPxH = (explicitCamDst.height * outH).coerceAtLeast(1f)
+                            drawVideoQuad(
+                                left = explicitCamSrc.left,
+                                bottom = 1f - explicitCamSrc.top - explicitCamSrc.height,
+                                width = explicitCamSrc.width,
+                                height = explicitCamSrc.height,
+                                quadBounds = normDestToNdc(explicitCamDst),
+                                blur = 0f, sharp = sharp, contrast = contrast, sat = sat,
+                                maskMode = maskMode,
+                                maskAspect = quadPxW / quadPxH,
+                                maskCornerRadius = if (maskMode == 1f) 0.07f else 0.5f
+                            )
+                        }
+                    } else if (outAspect < 0.95f) {
+                        // Legacy backwards-compatible fallback (only for pre-V4.5+ keyframes lacking explicit panel rects)
                         val camAspect = outW.toFloat() / (outH * 0.31f)
                         val camCrop = CropTrackMath.toNormalizedCropRect(
                             srcDisplayW, srcDisplayH,
@@ -1024,7 +1087,6 @@ class ClipRenderEngine {
                             blur = 0f, sharp = sharp, contrast = contrast, sat = sat
                         )
                     } else {
-                        // Square / Landscape / Ultrawide: Full HUD-safe gameplay + crisp top-right PiP facecam
                         val gameCrop = CropTrackMath.toNormalizedCropRect(
                             srcDisplayW, srcDisplayH,
                             focusX = kf.centerX, focusY = kf.centerY,
@@ -1114,6 +1176,14 @@ class ClipRenderEngine {
             return gpuFallbackHit
         }
 
+        private fun normDestToNdc(dst: com.ravnex.clip.model.NormalizedCropRect): FloatArray {
+            val ndcL = (dst.left * 2f - 1f).coerceIn(-1f, 1f)
+            val ndcR = ((dst.left + dst.width) * 2f - 1f).coerceIn(ndcL, 1f)
+            val ndcT = (1f - dst.top * 2f).coerceIn(-1f, 1f)
+            val ndcB = (1f - (dst.top + dst.height) * 2f).coerceIn(-1f, ndcT)
+            return floatArrayOf(ndcL, ndcB, ndcR, ndcT)
+        }
+
         private fun drawVideoQuad(
             left: Float,
             bottom: Float,
@@ -1123,18 +1193,29 @@ class ClipRenderEngine {
             blur: Float,
             sharp: Float,
             contrast: Float,
-            sat: Float
+            sat: Float,
+            maskMode: Float = 0f,
+            maskAspect: Float = 1f,
+            maskCornerRadius: Float = 0.08f
         ) {
+            if (maskMode > 0.5f) {
+                GLES20.glEnable(GLES20.GL_BLEND)
+                GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
+            }
             GLES20.glUniform4f(uCropRect, left, bottom, width, height)
             GLES20.glUniform4f(uQuadBounds, quadBounds[0], quadBounds[1], quadBounds[2], quadBounds[3])
             GLES20.glUniform1f(uBlurAmount, blur)
             GLES20.glUniform3f(uEnhanceParams, sharp, contrast, sat)
+            GLES20.glUniform3f(uMaskParams, maskMode, maskAspect, maskCornerRadius)
 
             GLES20.glEnableVertexAttribArray(aPosVideo)
             GLES20.glVertexAttribPointer(aPosVideo, 2, GLES20.GL_FLOAT, false, 0, quadPosBuf)
             GLES20.glEnableVertexAttribArray(aUvVideo)
             GLES20.glVertexAttribPointer(aUvVideo, 2, GLES20.GL_FLOAT, false, 0, quadUvBuf)
             GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+            if (maskMode > 0.5f) {
+                GLES20.glDisable(GLES20.GL_BLEND)
+            }
         }
 
         private fun drawSubtitleOverlay() {
@@ -1246,11 +1327,13 @@ class ClipRenderEngine {
                 uniform vec4 uCropRect;
                 uniform mat4 uTexMatrix;
                 varying vec2 vTexCoord;
+                varying vec2 vLocalUv;
                 void main() {
                     vec2 pos = mix(uQuadBounds.xy, uQuadBounds.zw, aPos * 0.5 + 0.5);
                     gl_Position = vec4(pos, 0.0, 1.0);
                     vec2 cropped = uCropRect.xy + aUv * uCropRect.zw;
                     vTexCoord = (uTexMatrix * vec4(cropped, 0.0, 1.0)).xy;
+                    vLocalUv = aUv;
                 }
             """
 
@@ -1261,8 +1344,26 @@ class ClipRenderEngine {
                 uniform float uBlurAmount;
                 uniform vec3 uEnhanceParams;
                 uniform vec2 uTexelSize;
+                uniform vec3 uMaskParams;
                 varying vec2 vTexCoord;
+                varying vec2 vLocalUv;
                 void main() {
+                    float alpha = 1.0;
+                    if (uMaskParams.x > 1.5) {
+                        vec2 d = (vLocalUv - vec2(0.5)) * 2.0;
+                        float dist = length(d);
+                        alpha = 1.0 - smoothstep(0.96, 1.0, dist);
+                        if (alpha <= 0.01) discard;
+                    } else if (uMaskParams.x > 0.5) {
+                        float asp = max(uMaskParams.y, 0.25);
+                        vec2 p = (vLocalUv - vec2(0.5)) * vec2(asp, 1.0);
+                        float rad = clamp(uMaskParams.z, 0.01, 0.45);
+                        vec2 b = vec2(asp * 0.5 - rad, 0.5 - rad);
+                        vec2 q = abs(p) - max(b, vec2(0.0));
+                        float sdf = length(max(q, vec2(0.0))) - rad;
+                        alpha = 1.0 - smoothstep(-0.012, 0.004, sdf);
+                        if (alpha <= 0.01) discard;
+                    }
                     vec4 col;
                     if (uBlurAmount > 0.5) {
                         vec2 uv = clamp(vTexCoord, vec2(0.004), vec2(0.996));
@@ -1304,7 +1405,7 @@ class ClipRenderEngine {
                         float luma = dot(col.rgb, vec3(0.299, 0.587, 0.114));
                         col.rgb = clamp(mix(vec3(luma), col.rgb, sat), 0.0, 1.0);
                     }
-                    gl_FragColor = vec4(col.rgb, 1.0);
+                    gl_FragColor = vec4(col.rgb, alpha);
                 }
             """
 

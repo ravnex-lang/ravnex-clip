@@ -97,7 +97,11 @@ data class FrameObservation(
     /** V4.2 Exact clip-local decoded source presentation timestamp in microseconds. */
     val ptsUs: Long = relMs * 1000L,
     /** V4.5 Detected meaningful computer/monitor/slide/presentation screen bounding box (when visible). */
-    val screenBox: NormalizedCropRect? = null
+    val screenBox: NormalizedCropRect? = null,
+    /** V4.5+ Offline ML Kit OCR boxes detected in this sampled frame (empty when OCR skipped). */
+    val ocrBoxes: List<com.ravnex.clip.director.OcrBoxSample> = emptyList(),
+    /** V4.5+ Speech-band spectral ratio [0..1] (`300..3400 Hz` / total audio energy; -1f when unavailable). */
+    val speechBandRatio: Float = -1f
 )
 
 /** Immutable read-only visual/audio observations for one clip interval, reusable across all output ratios. */
@@ -117,7 +121,13 @@ data class ClipObservationSet(
     val shots: List<Shot> = emptyList(),
     val decodedFramePtsUs: List<Long> = emptyList(),
     val sampledRgbFrames: List<DecodedRgbFrame> = emptyList(),
-    val isVfr: Boolean = false
+    val isVfr: Boolean = false,
+    /** V4.5+ Verified webcam container ROI, visual content classification, HUD zones, and 16kHz PCM for LR-ASD ONNX. */
+    val detectedWebcamRoi: com.ravnex.clip.director.WebcamOverlayRoi? = null,
+    val contentClassification: com.ravnex.clip.director.ContentClassificationResult? = null,
+    val hudProtectedRects: List<NormalizedCropRect> = emptyList(),
+    val sourceFingerprint: String = "",
+    val pcm16kMono: ShortArray? = null
 ) {
     val durationMs: Long get() = (endMs - startMs).coerceAtLeast(1L)
 }
@@ -2233,22 +2243,35 @@ object CropTrackMath {
     }
 }
 
+/** Whole-source visual pre-analysis run BEFORE highlight selection to power true AUTO content classification & multimodal highlight scoring. */
+data class SourceVisualPreAnalysis(
+    val classification: com.ravnex.clip.director.ContentClassificationResult,
+    val motionScoresByMs: List<Pair<Long, Float>>,
+    val sourceFingerprint: String,
+    val analysisTimeMs: Long
+)
+
 /**
- * V4.2 Professional AI Director On-Device Smart Crop Engine:
+ * V4.5+ Professional AI Director On-Device Smart Crop Engine:
  *  - Stage 1: Exact sequential `MediaExtractor + MediaCodec` -> Offscreen EGL `128x72` shot boundary scan
  *    (`ShotDetectionEngine.scanClipExact`, `frameStep = 1`) for ±1-frame cut precision across CFR/VFR/B-frames/rotation/SAR!
- *  - Stage 2: Shot-aware adaptive ML Kit Face + Contour + Roll/Yaw + Lip-Aperture sampling strictly snapped to real decoded
- *    source `ptsUs`, resetting `FaceDetector` at EVERY shot boundary so `trackingId` NEVER leaks across cuts!
- *  - Stage 3: Format-independent `ClipObservationSet` passed into `LayoutDirector.planTimeline(...)` per target aspect ratio
- *    (zero cross-format mutable state leakage, zero cross-shot interpolation, strict `STEP_HOLD` on cuts).
+ *  - Stage 2: Shot-aware adaptive ML Kit Face + Contour + Roll/Yaw + Lip-Aperture + Sparse Offline OCR +
+ *    Selective High-Res 2nd-Pass Webcam Scan strictly snapped to real decoded source `ptsUs`, resetting `FaceDetector` at EVERY shot boundary!
+ *  - Stage 3: Format-independent `ClipObservationSet` (with visual `ContentClassificationResult`, verified `WebcamOverlayRoi`,
+ *    HUD safe-zones, and 16 kHz mono PCM for real MIT LR-ASD ONNX active speaker detection) passed into `LayoutDirector.planTimeline(...)`.
  */
-class SmartCropEngine {
+class SmartCropEngine(private val appContext: android.content.Context? = null) {
 
     companion object {
         private const val TAG = "SmartCropEngine"
         private const val GRID_W = 48
         private const val GRID_H = 27
         private const val MAX_FACE_SAMPLES = 185
+
+        fun computeSourceFingerprint(sourcePath: String): String {
+            val f = java.io.File(sourcePath)
+            return if (f.exists()) "${f.name.hashCode()}_${f.length()}_${f.lastModified()}" else "${sourcePath.hashCode()}"
+        }
     }
 
     private fun createFaceDetector(): FaceDetector = FaceDetection.getClient(
@@ -2460,6 +2483,9 @@ class SmartCropEngine {
 
             val maxSampleEdge = minOf(640, maxOf(srcDisplayW, srcDisplayH).coerceAtLeast(320))
             val totalSamples = schedule.size.coerceAtLeast(1)
+            val ocrStep = maxOf(1, totalSamples / 6)
+            var ocrFramesRun = 0
+            val fallbackVisualSamples = ArrayList<com.ravnex.clip.director.VisualFrameSample>(schedule.size)
 
             for (i in schedule.indices) {
                 val item = schedule[i]
@@ -2493,7 +2519,7 @@ class SmartCropEngine {
                         audioRms = rmsAtFrame,
                         ptsUs = relPtsUs
                     )
-                    onProgress(0.45f + 0.55f * ((i + 1f) / totalSamples))
+                    onProgress(0.45f + 0.45f * ((i + 1f) / totalSamples))
                     continue
                 }
 
@@ -2504,6 +2530,11 @@ class SmartCropEngine {
                     } else bmp
                     val curRgb = downsampleRgb(readableBmp, GRID_W, GRID_H)
                     val faces = if (clipFaceDetector != null) detectAllFaces(clipFaceDetector!!, readableBmp) else emptyList()
+                    val ocrBoxes = if (i % ocrStep == 0 && ocrFramesRun < 6) {
+                        ocrFramesRun++
+                        com.ravnex.clip.ml.OnDeviceOcrEngine.recognizeBitmap(readableBmp, timeoutMs = 1_800L)
+                    } else emptyList()
+
                     val (motionPos, salPos, salBox) = CropTrackMath.computeSubjectSaliencyRgb(
                         curRgb = curRgb,
                         prevRgb = prevRgb,
@@ -2535,14 +2566,113 @@ class SmartCropEngine {
                         sceneDiffScore = effectiveScore,
                         audioRms = rmsAtFrame,
                         ptsUs = relPtsUs,
-                        screenBox = screenBox
+                        screenBox = screenBox,
+                        ocrBoxes = ocrBoxes
+                    )
+                    fallbackVisualSamples += com.ravnex.clip.director.VisualFrameSample(
+                        ptsUs = relPtsUs,
+                        width = GRID_W,
+                        height = GRID_H,
+                        rgb = curRgb,
+                        faces = faces,
+                        ocrBoxes = ocrBoxes
                     )
                     prevRgb = curRgb
                 } finally {
                     swBmpCopy?.recycle()
                     bmp.recycle()
                 }
-                onProgress(0.45f + 0.55f * ((i + 1f) / totalSamples))
+                onProgress(0.45f + 0.45f * ((i + 1f) / totalSamples))
+            }
+
+            // V4.5+ Selective High-Res 2nd-Pass Webcam Face Detection:
+            // If low-res 640px pass did NOT already confirm a small peripheral/corner face, check persistent-border
+            // overlay regions via WebcamOverlayDetector.proposeHighResScanBoxes and crop-scan up to 4 frames at 1280px!
+            val smallPeripheralCount = observations.count { o ->
+                o.faces.any { f -> f.normW <= 0.22f && (f.normX <= 0.30f || f.normX >= 0.70f || f.normY <= 0.26f || f.normY >= 0.74f) }
+            }
+            if (enableFaceDetection && clipFaceDetector != null && observations.size >= 4 &&
+                smallPeripheralCount.toFloat() / observations.size.toFloat() < 0.25f
+            ) {
+                val baseVisualForPropose = buildAlignedVisualSamples(observations, retainedRgb, fallbackVisualSamples)
+                val scanBoxes = com.ravnex.clip.director.WebcamOverlayDetector.proposeHighResScanBoxes(baseVisualForPropose)
+                if (scanBoxes.isNotEmpty()) {
+                    val hiResDetector = createFaceDetector()
+                    try {
+                        val hiEdge = minOf(1280, maxOf(srcDisplayW, srcDisplayH).coerceAtLeast(640))
+                        val probeIndices = listOf(
+                            observations.size / 6,
+                            (observations.size * 2) / 5,
+                            (observations.size * 3) / 5,
+                            (observations.size * 5) / 6
+                        ).map { it.coerceIn(0, observations.lastIndex) }.distinct()
+                        val discoveredCamFaces = mutableListOf<DetectedFaceSample>()
+                        for (pIdx in probeIndices) {
+                            val absUs = startUs + observations[pIdx].ptsUs
+                            val hiBmp = extractAccurateScaledFrame(retriever, absUs, hiEdge) ?: continue
+                            var hiSwCopy: Bitmap? = null
+                            try {
+                                val srcBmp = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && hiBmp.config == Bitmap.Config.HARDWARE) {
+                                    hiBmp.copy(Bitmap.Config.ARGB_8888, false).also { hiSwCopy = it }
+                                } else hiBmp
+                                val newFaces = mutableListOf<DetectedFaceSample>()
+                                for (box in scanBoxes.take(3)) {
+                                    val x0 = (box.left * srcBmp.width).toInt().coerceIn(0, (srcBmp.width - 16).coerceAtLeast(0))
+                                    val y0 = (box.top * srcBmp.height).toInt().coerceIn(0, (srcBmp.height - 16).coerceAtLeast(0))
+                                    val cw = (box.width * srcBmp.width).toInt().coerceIn(16, (srcBmp.width - x0).coerceAtLeast(1))
+                                    val ch = (box.height * srcBmp.height).toInt().coerceIn(16, (srcBmp.height - y0).coerceAtLeast(1))
+                                    if (cw < 48 || ch < 48) continue
+                                    val cropBmp = Bitmap.createBitmap(srcBmp, x0, y0, cw, ch)
+                                    try {
+                                        val subFaces = detectAllFaces(hiResDetector, cropBmp)
+                                        for (sf in subFaces) {
+                                            val mapped = sf.copy(
+                                                normX = (box.left + sf.normX * box.width).coerceIn(0f, 1f),
+                                                normY = (box.top + sf.normY * box.height).coerceIn(0f, 1f),
+                                                normW = (sf.normW * box.width).coerceIn(0.02f, 0.35f),
+                                                normH = (sf.normH * box.height).coerceIn(0.02f, 0.45f),
+                                                trackingId = null
+                                            )
+                                            val alreadyFound = observations[pIdx].faces.any { existing ->
+                                                abs(existing.normX - mapped.normX) < 0.06f && abs(existing.normY - mapped.normY) < 0.06f
+                                            }
+                                            if (!alreadyFound) newFaces += mapped
+                                        }
+                                    } finally {
+                                        cropBmp.recycle()
+                                    }
+                                }
+                                if (newFaces.isNotEmpty()) {
+                                    observations[pIdx] = observations[pIdx].copy(faces = observations[pIdx].faces + newFaces)
+                                    discoveredCamFaces += newFaces
+                                }
+                            } finally {
+                                hiSwCopy?.recycle()
+                                hiBmp.recycle()
+                            }
+                        }
+                        // If tiny stationary webcam face was confirmed on >= 2 of 4 high-res probes at the same corner,
+                        // propagate that stationary webcam anchor to interior observations missing it so ROI lock is smooth!
+                        if (discoveredCamFaces.size >= 2) {
+                            val mx = discoveredCamFaces.map { it.normX }.sorted()[discoveredCamFaces.size / 2]
+                            val my = discoveredCamFaces.map { it.normY }.sorted()[discoveredCamFaces.size / 2]
+                            val mw = discoveredCamFaces.map { it.normW }.sorted()[discoveredCamFaces.size / 2]
+                            val mh = discoveredCamFaces.map { it.normH }.sorted()[discoveredCamFaces.size / 2]
+                            val coherent = discoveredCamFaces.count { abs(it.normX - mx) <= 0.06f && abs(it.normY - my) <= 0.06f } >= 2
+                            if (coherent) {
+                                val anchorFace = DetectedFaceSample(normX = mx, normY = my, normW = mw, normH = mh)
+                                for (k in observations.indices) {
+                                    val hasCam = observations[k].faces.any { abs(it.normX - mx) < 0.08f && abs(it.normY - my) < 0.08f }
+                                    if (!hasCam) {
+                                        observations[k] = observations[k].copy(faces = observations[k].faces + anchorFace)
+                                    }
+                                }
+                            }
+                        }
+                    } finally {
+                        runCatching { hiResDetector.close() }
+                    }
+                }
             }
         } catch (e: Exception) {
             Log.w(TAG, "SmartCrop observation extraction encountered error: ${e.message}")
@@ -2551,6 +2681,34 @@ class SmartCropEngine {
             runCatching { retriever.release() }
         }
 
+        // V4.5+ Visual + OCR Content Classification & Region-Based Webcam ROI Detection
+        val alignedVisuals = buildAlignedVisualSamples(observations, retainedRgb, emptyList())
+        val classification = if (alignedVisuals.isNotEmpty()) {
+            com.ravnex.clip.director.ContentClassifier.classify(
+                frames = alignedVisuals,
+                shotCount = initialShots.size,
+                durationMs = durMs,
+                fileNameHint = java.io.File(sourcePath).name
+            )
+        } else null
+
+        // V4.5+ 16 kHz Mono PCM + Speech-Band VAD + Real MIT LR-ASD ONNX Lazy Initialization (for multi-face clips!)
+        val hasMultiFace = observations.any { it.faces.size >= 2 }
+        var pcm16k: ShortArray? = null
+        if (hasMultiFace) {
+            appContext?.let { ctx -> com.ravnex.clip.ml.LrAsdOnnxEngine.ensureInitialized(ctx) }
+            pcm16k = com.ravnex.clip.video.AudioExtractor.decodeIntervalTo16kMonoPcm(sourcePath, startMs, endMs)
+            if (pcm16k != null && pcm16k.size >= 800) {
+                for (i in observations.indices) {
+                    val centerSample = ((observations[i].ptsUs / 1_000_000.0) * 16_000.0).toInt()
+                        .coerceIn(0, (pcm16k.size - 1).coerceAtLeast(0))
+                    val sbr = com.ravnex.clip.ml.MfccExtractor.computeSpeechBandRatio(pcm16k, centerSample)
+                    observations[i] = observations[i].copy(speechBandRatio = sbr)
+                }
+            }
+        }
+
+        onProgress(1f)
         val motionRatio = motionFrames.toFloat() / observations.size.coerceAtLeast(1)
         return ClipObservationSet(
             sourcePath = sourcePath,
@@ -2567,8 +2725,127 @@ class SmartCropEngine {
             shots = initialShots,
             decodedFramePtsUs = decodedPtsUs,
             sampledRgbFrames = retainedRgb,
-            isVfr = isVfr
+            isVfr = isVfr,
+            detectedWebcamRoi = classification?.webcamRoi,
+            contentClassification = classification,
+            hudProtectedRects = classification?.hudProtectedRects.orEmpty(),
+            sourceFingerprint = computeSourceFingerprint(sourcePath),
+            pcm16kMono = pcm16k
         )
+    }
+
+    /**
+     * V4.5+ Fast Whole-Source Visual Pre-Analysis run BEFORE highlight selection:
+     * Samples ~12 evenly spaced upright frames across the source video, runs ML Kit face + OCR + motion +
+     * WebcamOverlayDetector + ContentClassifier so AUTO content classification and silent gaming/OCR highlight
+     * scoring work accurately even on random filenames like `5268.mp4`!
+     */
+    suspend fun preAnalyzeSource(
+        sourcePath: String,
+        durationMs: Long,
+        cues: List<com.ravnex.clip.model.SubtitleCue> = emptyList(),
+        explicitOverride: VideoContentType = VideoContentType.AUTO,
+        sampleCount: Int = 12
+    ): SourceVisualPreAnalysis {
+        val startedMs = System.currentTimeMillis()
+        val fp = computeSourceFingerprint(sourcePath)
+        val safeDurMs = durationMs.coerceAtLeast(2_000L)
+        val n = sampleCount.coerceIn(6, 16)
+        val visualSamples = ArrayList<com.ravnex.clip.director.VisualFrameSample>(n)
+        val motionScores = ArrayList<Pair<Long, Float>>(n)
+        val retriever = MediaMetadataRetriever()
+        val detector = createFaceDetector()
+        var prevRgb: ByteArray? = null
+
+        try {
+            retriever.setDataSource(sourcePath)
+            val stepMs = (safeDurMs / (n + 1)).coerceAtLeast(300L)
+            for (i in 1..n) {
+                val tMs = (i * stepMs).coerceIn(200L, (safeDurMs - 200L).coerceAtLeast(200L))
+                val bmp = extractAccurateScaledFrame(retriever, tMs * 1000L, 640) ?: continue
+                var swCopy: Bitmap? = null
+                try {
+                    val readable = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && bmp.config == Bitmap.Config.HARDWARE) {
+                        bmp.copy(Bitmap.Config.ARGB_8888, false).also { swCopy = it }
+                    } else bmp
+                    val rgb = downsampleRgb(readable, 96, 54)
+                    val faces = detectAllFaces(detector, readable)
+                    val ocr = if (i % 2 == 1) com.ravnex.clip.ml.OnDeviceOcrEngine.recognizeBitmap(readable, 1_500L) else emptyList()
+                    if (prevRgb != null) {
+                        var diffSum = 0L
+                        for (k in rgb.indices) diffSum += abs((rgb[k].toInt() and 0xFF) - (prevRgb!![k].toInt() and 0xFF))
+                        val mad = (diffSum.toFloat() / (rgb.size * 255f)).coerceIn(0f, 1f)
+                        motionScores += tMs to mad
+                    }
+                    prevRgb = rgb
+                    visualSamples += com.ravnex.clip.director.VisualFrameSample(
+                        ptsUs = tMs * 1000L,
+                        width = 96,
+                        height = 54,
+                        rgb = rgb,
+                        faces = faces,
+                        ocrBoxes = ocr
+                    )
+                } finally {
+                    swCopy?.recycle()
+                    bmp.recycle()
+                }
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Source visual pre-analysis partial error: ${e.message}")
+        } finally {
+            runCatching { detector.close() }
+            runCatching { retriever.release() }
+        }
+
+        val classification = com.ravnex.clip.director.ContentClassifier.classify(
+            frames = visualSamples,
+            shotCount = (motionScores.count { it.second >= 0.16f } + 1).coerceAtLeast(1),
+            durationMs = safeDurMs,
+            cues = cues,
+            fileNameHint = java.io.File(sourcePath).name,
+            explicitOverride = explicitOverride
+        )
+        return SourceVisualPreAnalysis(
+            classification = classification,
+            motionScoresByMs = motionScores,
+            sourceFingerprint = fp,
+            analysisTimeMs = System.currentTimeMillis() - startedMs
+        )
+    }
+
+    private fun buildAlignedVisualSamples(
+        observations: List<FrameObservation>,
+        retainedRgb: List<DecodedRgbFrame>,
+        fallbackSamples: List<com.ravnex.clip.director.VisualFrameSample>
+    ): List<com.ravnex.clip.director.VisualFrameSample> {
+        if (retainedRgb.isNotEmpty() && observations.isNotEmpty()) {
+            val sortedRgb = retainedRgb.sortedBy { it.ptsUs }
+            val out = ArrayList<com.ravnex.clip.director.VisualFrameSample>(observations.size)
+            for (obs in observations) {
+                var best: DecodedRgbFrame? = null
+                var bestDiff = 350_000L
+                for (rf in sortedRgb) {
+                    val d = abs(rf.ptsUs - obs.ptsUs)
+                    if (d < bestDiff) {
+                        bestDiff = d
+                        best = rf
+                    }
+                }
+                if (best != null) {
+                    out += com.ravnex.clip.director.VisualFrameSample(
+                        ptsUs = obs.ptsUs,
+                        width = best.width,
+                        height = best.height,
+                        rgb = best.rgb,
+                        faces = obs.faces,
+                        ocrBoxes = obs.ocrBoxes
+                    )
+                }
+            }
+            if (out.size >= 3) return out
+        }
+        return fallbackSamples
     }
 
     suspend fun analyzeCropPlan(

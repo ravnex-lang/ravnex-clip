@@ -54,7 +54,8 @@ object LayoutDirector {
         val cost: Float,
         val valid: Boolean,
         val reason: String,
-        val rejectNote: String = ""
+        val rejectNote: String = "",
+        val webcamRoi: WebcamOverlayRoi? = null
     )
 
     /**
@@ -130,6 +131,8 @@ object LayoutDirector {
         var totalIdentitySwitches = 0
         var totalSpeakerSwitches = 0
         var totalLowConfFallbacks = 0
+        var anyNeuralAsdUsed = false
+        var anyWebcamUsed = false
         val warnings = mutableListOf<String>()
 
         val hardCutCount = normalizedShots.drop(1).count { it.transitionType == TransitionType.HARD_CUT }
@@ -171,10 +174,20 @@ object LayoutDirector {
             )
             totalIdentitySwitches += tracking.identitySwitchEstimate
 
-            // 2. Shot-local active speaker estimation + offline look-ahead editorial turn planning
+            // 2. Shot-local active speaker estimation (with real LR-ASD ONNX neural fusion on multi-face shots!)
+            val enrichedShotFrames = enrichShotWithNeuralAsdAndSpeechBand(
+                shot = shot,
+                shotObs = shotObs,
+                tracking = tracking,
+                obsSet = obsSet,
+                rgbByPtsUs = rgbByPtsUs
+            )
+            if (enrichedShotFrames.any { (_, list) -> list.any { it.lrAsdProb >= 0f } }) {
+                anyNeuralAsdUsed = true
+            }
             val audioMap = shotObs.associate { it.ptsUs to it.audioRms }
             val speakerFrames = ActiveSpeakerEstimator.estimateForShot(
-                shotFrames = shotObs.map { it.ptsUs to tracking.observationsByPtsUs[it.ptsUs].orEmpty() },
+                shotFrames = enrichedShotFrames,
                 audioRmsByPtsUs = audioMap
             )
             val editorialTargets = ActiveSpeakerEstimator.planEditorialSpeakerTurns(
@@ -200,8 +213,12 @@ object LayoutDirector {
                     targetAspect = targetAspect,
                     contentType = contentType,
                     cropSettings = cropSettings,
-                    warnings = warnings
+                    warnings = warnings,
+                    rgbByPtsUs = rgbByPtsUs
                 )
+                if (chosenEval.mode == CropMode.GAMING_FACECAM && chosenEval.webcamRoi != null) {
+                    anyWebcamUsed = true
+                }
 
                 val seg = LayoutSegment(
                     layoutId = layoutId,
@@ -250,14 +267,30 @@ object LayoutDirector {
             }
         }
 
-        // 4. Pre-render Director Plan Validator: suppresses isolated <1.0s blur/split flicker islands,
-        //    audits strict STEP_HOLD on every hard cut, and clamps any unmotivated intra-shot pose spike!
+        // 4. Pre-render Director Plan Validator + V4.5+ EditorialQualityGate:
+        //    suppresses isolated flicker islands, enforces strict STEP_HOLD on cuts, validates panel contracts!
         val (validatedSegments, validatedPoses) = validateAndSanitizePlan(
             shots = normalizedShots,
             segments = allSegments,
             poses = ensureMonotonicPoses(allPoses)
         )
-        val finalPoses = ensureMonotonicPoses(validatedPoses)
+        val asdBackendTag = if (anyNeuralAsdUsed) "LR-ASD-ONNX" else "AV-Heuristic"
+        val rawTimeline = CropTimeline(
+            clipStartUs = 0L,
+            clipEndUs = clipDurUs,
+            targetAspect = targetAspect,
+            shots = normalizedShots,
+            layoutSegments = validatedSegments,
+            poses = ensureMonotonicPoses(validatedPoses),
+            directorSummaryTr = "",
+            asdBackendTag = asdBackendTag
+        )
+        val qgReport = EditorialQualityGate.auditAndRepair(
+            timeline = rawTimeline,
+            hudProtectedRects = obsSet.hudProtectedRects
+        )
+        warnings += qgReport.warnings
+        val finalPoses = ensureMonotonicPoses(qgReport.timeline.poses)
         val track = finalPoses.map { it.toCropKeyframe() }
         val dominantMode = resolveDominantMode(validatedSegments, requestedMode)
         val modeSwitches = validatedSegments.zipWithNext().count { (a, b) ->
@@ -278,6 +311,7 @@ object LayoutDirector {
             else if (hardCutCount > 0) append(")")
             append(" · ${dominantMode.labelTr}")
             if (modeSwitches > 0) append(" · $modeSwitches düzen geçişi")
+            if (anyNeuralAsdUsed) append(" · LR-ASD ONNX")
             if (avgSharpArea < 0.98f) append(" · Net alan %${(avgSharpArea * 100).toInt()}")
         }
 
@@ -303,17 +337,16 @@ object LayoutDirector {
             jitterRmsNorm = jitterRms,
             avgSharpAreaRatio = avgSharpArea,
             crossShotLeakCount = crossShotLeaks,
-            directorSummaryTr = summaryTr
+            directorSummaryTr = summaryTr,
+            asdBackendTag = asdBackendTag,
+            detectedContentSummary = obsSet.contentClassification?.evidenceSummaryTr.orEmpty(),
+            webcamDetected = anyWebcamUsed || obsSet.detectedWebcamRoi != null,
+            qualityGateRepairs = qgReport.repairsApplied.size
         )
 
-        val timeline = CropTimeline(
-            clipStartUs = 0L,
-            clipEndUs = clipDurUs,
-            targetAspect = targetAspect,
-            shots = normalizedShots,
-            layoutSegments = validatedSegments,
-            poses = finalPoses,
-            directorSummaryTr = summaryTr
+        val timeline = qgReport.timeline.copy(
+            directorSummaryTr = summaryTr,
+            asdBackendTag = asdBackendTag
         )
         val cropPlan = CropPlanResult(
             resolvedMode = dominantMode,
@@ -325,6 +358,69 @@ object LayoutDirector {
             timeline = timeline
         )
         return DirectorPlanOutcome(cropPlan, timeline)
+    }
+
+    /**
+     * Runs genuine on-device MIT-licensed `LR-ASD` ONNX inference on multi-face shots when `LrAsdOnnxEngine`
+     * is ready and synchronized 16 kHz PCM + RGB frames are available. Also attaches speech-band ratio.
+     * Falls back transparently to AV-Heuristic when unavailable (zero fake neural claims!).
+     */
+    private fun enrichShotWithNeuralAsdAndSpeechBand(
+        shot: Shot,
+        shotObs: List<FrameObservation>,
+        tracking: SubjectTrackingEngine.ShotTrackingOutput,
+        obsSet: ClipObservationSet,
+        rgbByPtsUs: Map<Long, DecodedRgbFrame>
+    ): List<Pair<Long, List<SubjectObservation>>> {
+        val speechByPts = shotObs.associate { it.ptsUs to it.speechBandRatio }
+        val pcm = obsSet.pcm16kMono
+        val isMultiFaceShot = tracking.tracks.size >= 2 && shotObs.count { it.faces.size >= 2 } >= 2
+
+        val neuralProbsByTrackAndPts = HashMap<Int, Map<Long, Float>>()
+        if (isMultiFaceShot && pcm != null && pcm.isNotEmpty() && rgbByPtsUs.isNotEmpty() &&
+            com.ravnex.clip.ml.LrAsdOnnxEngine.isReady()
+        ) {
+            val sr = com.ravnex.clip.ml.MfccExtractor.SAMPLE_RATE
+            val shotStartUs = shot.startPtsUs.coerceAtLeast(0L)
+            val shotEndUs = shot.endPtsUs.coerceAtLeast(shotStartUs + 400_000L)
+            val startSample = ((shotStartUs * sr) / 1_000_000L).toInt().coerceIn(0, pcm.size)
+            val endSample = ((shotEndUs * sr) / 1_000_000L).toInt().coerceIn(startSample, pcm.size)
+            if (endSample - startSample >= sr / 5) {
+                val shotPcm = pcm.copyOfRange(startSample, endSample)
+                for (tr in tracking.tracks.sortedByDescending { it.observations.size }.take(4)) {
+                    val cropsWithPts = tr.observations.mapNotNull { ob ->
+                        if (ob.isCoastedOcclusion) return@mapNotNull null
+                        val rgb = rgbByPtsUs[ob.ptsUs] ?: return@mapNotNull null
+                        val crop = com.ravnex.clip.ml.LrAsdOnnxEngine.extractFaceCrop112FromRgb(
+                            rgb.rgb, rgb.width, rgb.height, ob.faceCenterX, ob.faceCenterY, ob.faceW, ob.faceH
+                        )
+                        ob.ptsUs to crop
+                    }
+                    if (cropsWithPts.size < 2) continue
+                    val uniform25Hz = com.ravnex.clip.ml.LrAsdOnnxEngine.buildUniform25HzTrackCrops(
+                        shotStartUs, shotEndUs, cropsWithPts
+                    )
+                    val res = com.ravnex.clip.ml.LrAsdOnnxEngine.inferTrackWindow(shotPcm, uniform25Hz) ?: continue
+                    val mapped = HashMap<Long, Float>()
+                    for (ob in tr.observations) {
+                        val relSec = ((ob.ptsUs - shotStartUs).coerceAtLeast(0L) / 1_000_000.0)
+                        val idx = (relSec * com.ravnex.clip.ml.LrAsdOnnxEngine.TARGET_VIDEO_FPS).toInt()
+                            .coerceIn(0, res.speakingProbs.lastIndex)
+                        mapped[ob.ptsUs] = res.speakingProbs[idx]
+                    }
+                    neuralProbsByTrackAndPts[tr.localTrackId] = mapped
+                }
+            }
+        }
+
+        return shotObs.map { fo ->
+            val sb = speechByPts[fo.ptsUs] ?: -1f
+            val list = tracking.observationsByPtsUs[fo.ptsUs].orEmpty().map { ob ->
+                val prob = neuralProbsByTrackAndPts[ob.localTrackId]?.get(fo.ptsUs) ?: -1f
+                if (prob >= 0f || sb >= 0f) ob.copy(lrAsdProb = prob, speechBandRatio = sb) else ob
+            }
+            fo.ptsUs to list
+        }
     }
 
     /**
@@ -397,6 +493,164 @@ object LayoutDirector {
         return if (prom.size >= 3) Regime.GROUP else Regime.DUO
     }
 
+    private fun resolveSpanWebcamRoi(
+        spanObs: List<FrameObservation>,
+        obsSet: ClipObservationSet,
+        cropSettings: SmartCropSettings,
+        contentType: VideoContentType,
+        motionRatio: Float,
+        explicitHint: Boolean,
+        rgbByPtsUs: Map<Long, DecodedRgbFrame>
+    ): WebcamOverlayRoi? {
+        // 1. User per-source manual webcam ROI override (strictly scoped to matching source fingerprint!)
+        val manualRect = cropSettings.manualWebcamRoi
+        if (manualRect != null && manualRect.width >= 0.06f && manualRect.height >= 0.06f) {
+            val fpMatches = cropSettings.manualRoiSourceFingerprint.isBlank() ||
+                obsSet.sourceFingerprint.isBlank() ||
+                cropSettings.manualRoiSourceFingerprint == obsSet.sourceFingerprint
+            if (fpMatches) {
+                val facesInRoi = spanObs.flatMap { it.faces }.filter { f ->
+                    f.normX in manualRect.left..(manualRect.left + manualRect.width) &&
+                        f.normY in manualRect.top..(manualRect.top + manualRect.height)
+                }
+                val fx = if (facesInRoi.isNotEmpty()) medianOf(facesInRoi.map { it.normX }) else manualRect.left + manualRect.width * 0.5f
+                val fy = if (facesInRoi.isNotEmpty()) medianOf(facesInRoi.map { it.normY }) else manualRect.top + manualRect.height * 0.42f
+                val fw = if (facesInRoi.isNotEmpty()) medianOf(facesInRoi.map { it.normW }) else manualRect.width * 0.45f
+                val fh = if (facesInRoi.isNotEmpty()) medianOf(facesInRoi.map { it.normH }) else manualRect.height * 0.52f
+                return WebcamOverlayRoi(
+                    rect = manualRect,
+                    faceCenterX = fx,
+                    faceCenterY = fy,
+                    faceW = fw,
+                    faceH = fh,
+                    shape = OverlayMaskShape.ROUNDED_RECT,
+                    anchor = WebcamAnchor.CUSTOM,
+                    confidence = 0.99f,
+                    hasHardBorder = true,
+                    borderPersistence = 1f,
+                    exteriorMotionScore = 15f,
+                    presenceRatio = 1f,
+                    isManualOverride = true,
+                    reason = "Kullanıcı manuel webcam ROI"
+                )
+            }
+        }
+
+        // 2. Span-level multi-frame RGB/border/motion/face WebcamOverlayDetector (handles ALL corners, sides, inset, circle, green-screen!)
+        val visualSamples = ArrayList<VisualFrameSample>(spanObs.size)
+        if (rgbByPtsUs.isNotEmpty()) {
+            val rgbKeys = rgbByPtsUs.keys.sorted()
+            for (obs in spanObs) {
+                val exact = rgbByPtsUs[obs.ptsUs] ?: run {
+                    var bestKey: Long? = null
+                    var bestDiff = 260_000L
+                    for (k in rgbKeys) {
+                        val d = abs(k - obs.ptsUs)
+                        if (d < bestDiff) {
+                            bestDiff = d
+                            bestKey = k
+                        }
+                    }
+                    bestKey?.let { rgbByPtsUs[it] }
+                }
+                if (exact != null) {
+                    visualSamples += VisualFrameSample(
+                        ptsUs = obs.ptsUs,
+                        width = exact.width,
+                        height = exact.height,
+                        rgb = exact.rgb,
+                        faces = obs.faces,
+                        ocrBoxes = obs.ocrBoxes
+                    )
+                }
+            }
+        }
+        val hudScore = obsSet.contentClassification?.hudScore ?: 0f
+        val gamingHint = explicitHint || contentType == VideoContentType.GAMING ||
+            obsSet.contentClassification?.resolvedUiContentType == VideoContentType.GAMING
+        if (visualSamples.size >= 3) {
+            val spanDetected = WebcamOverlayDetector.detectWebcamOverlay(
+                frames = visualSamples,
+                hudEvidenceScore = hudScore,
+                explicitGamingHint = gamingHint
+            )
+            if (spanDetected != null) return spanDetected
+            // If span had real RGB frames and webcam disappeared (e.g., full-screen cutscene), only reuse clip-level ROI
+            // if a face is STILL present inside the clip webcam box during this span!
+            val clipRoi = obsSet.detectedWebcamRoi
+            if (clipRoi != null) {
+                val stillPresent = spanObs.count { o ->
+                    o.faces.any { f ->
+                        f.normX in (clipRoi.rect.left - 0.03f)..(clipRoi.rect.left + clipRoi.rect.width + 0.03f) &&
+                            f.normY in (clipRoi.rect.top - 0.03f)..(clipRoi.rect.top + clipRoi.rect.height + 0.03f)
+                    }
+                }.toFloat() / spanObs.size.coerceAtLeast(1)
+                if (stillPresent >= 0.30f) return clipRoi
+            }
+            return null
+        }
+
+        // 3. Pre-verified clip-level webcam ROI (when RGB frames weren't passed into span, e.g. lightweight unit tests)
+        val clipRoi = obsSet.detectedWebcamRoi
+        if (clipRoi != null) {
+            val stillPresent = spanObs.count { o ->
+                o.faces.any { f ->
+                    f.normX in (clipRoi.rect.left - 0.04f)..(clipRoi.rect.left + clipRoi.rect.width + 0.04f) &&
+                        f.normY in (clipRoi.rect.top - 0.04f)..(clipRoi.rect.top + clipRoi.rect.height + 0.04f)
+                }
+            }.toFloat() / spanObs.size.coerceAtLeast(1)
+            if (stillPresent >= 0.25f || clipRoi.isManualOverride) return clipRoi
+        }
+
+        // 4. Pure-face fallback (ONLY when RGB frames unavailable, e.g. observation-only tests) using strict corner validator
+        val strictCorner = CropTrackMath.isStrictGamingCornerWebcam(spanObs, motionRatio, contentType)
+        if (strictCorner || (explicitHint && spanObs.any { it.faces.isNotEmpty() })) {
+            val camFaces = spanObs.mapNotNull { o ->
+                o.faces.filter { f ->
+                    f.normW <= 0.22f && f.normH <= 0.38f &&
+                        (f.normX <= 0.30f || f.normX >= 0.70f || f.normY <= 0.26f || f.normY >= 0.74f)
+                }.minByOrNull { it.normW * it.normH }
+            }
+            val minRatio = if (explicitHint) 0.25f else 0.45f
+            if (camFaces.size.toFloat() / spanObs.size.coerceAtLeast(1) >= minRatio) {
+                val fx = medianOf(camFaces.map { it.normX })
+                val fy = medianOf(camFaces.map { it.normY })
+                val fw = medianOf(camFaces.map { it.normW })
+                val fh = medianOf(camFaces.map { it.normH })
+                val boxW = (fw * 2.35f).coerceIn(0.14f, 0.34f)
+                val boxH = (fh * 2.15f).coerceIn(0.16f, 0.38f)
+                val left = (fx - boxW * 0.50f).coerceIn(0f, (1f - boxW).coerceAtLeast(0f))
+                val top = (fy - boxH * 0.42f).coerceIn(0f, (1f - boxH).coerceAtLeast(0f))
+                val anchor = when {
+                    fx < 0.35f && fy < 0.40f -> WebcamAnchor.TOP_LEFT
+                    fx > 0.65f && fy < 0.40f -> WebcamAnchor.TOP_RIGHT
+                    fx < 0.35f && fy > 0.60f -> WebcamAnchor.BOTTOM_LEFT
+                    fx > 0.65f && fy > 0.60f -> WebcamAnchor.BOTTOM_RIGHT
+                    fx < 0.35f -> WebcamAnchor.LEFT_MID
+                    fx > 0.65f -> WebcamAnchor.RIGHT_MID
+                    else -> WebcamAnchor.CUSTOM
+                }
+                return WebcamOverlayRoi(
+                    rect = NormalizedCropRect(left, top, boxW, boxH),
+                    faceCenterX = fx,
+                    faceCenterY = fy,
+                    faceW = fw,
+                    faceH = fh,
+                    shape = OverlayMaskShape.ROUNDED_RECT,
+                    anchor = anchor,
+                    confidence = if (strictCorner) 0.72f else 0.56f,
+                    hasHardBorder = false,
+                    borderPersistence = 0f,
+                    exteriorMotionScore = motionRatio * 20f,
+                    presenceRatio = camFaces.size.toFloat() / spanObs.size.coerceAtLeast(1),
+                    isManualOverride = false,
+                    reason = "Sabit köşe/kenar yüz kamerası (${anchor.id})"
+                )
+            }
+        }
+        return null
+    }
+
     /**
      * Explicit cost-function evaluator per composition span & target aspect (Section 9):
      * Lower cost wins; invalid candidates (e.g. split failing 5 gates or blur disabled) are strictly eliminated!
@@ -409,8 +663,17 @@ object LayoutDirector {
         targetAspect: Float,
         contentType: VideoContentType,
         cropSettings: SmartCropSettings,
-        warnings: MutableList<String>
+        warnings: MutableList<String>,
+        rgbByPtsUs: Map<Long, DecodedRgbFrame> = emptyMap()
     ): LayoutOptionEval {
+        val effectiveContentType = if (contentType == VideoContentType.AUTO &&
+            obsSet.contentClassification != null &&
+            obsSet.contentClassification.confidence >= 0.48f
+        ) {
+            obsSet.contentClassification.resolvedUiContentType
+        } else {
+            contentType
+        }
         val srcAspect = obsSet.srcDisplayW.toFloat() / obsSet.srcDisplayH.toFloat().coerceAtLeast(1f)
         val aspectDelta = abs(srcAspect - targetAspect) / max(srcAspect, targetAspect).coerceAtLeast(0.1f)
         val blurAllowed = cropSettings.blurPolicy != BlurPolicy.DISABLED
@@ -457,9 +720,11 @@ object LayoutDirector {
         var group3Frames = 0
         var faceFrames = 0
         var motionFrames = 0
+        var ocrRichFrames = 0
         for (o in spanObs) {
             if (o.motionPos != null) motionFrames++
             if (o.faces.isNotEmpty()) faceFrames++
+            if (o.ocrBoxes.size >= 2) ocrRichFrames++
             when (classifyRegime(o.faces)) {
                 Regime.SOLO -> soloFrames++
                 Regime.DUO -> duoFrames++
@@ -472,6 +737,8 @@ object LayoutDirector {
         val duoRatio = duoFrames / total
         val groupRatio = group3Frames / total
         val motionRatio = motionFrames / total
+        val hasVerifiedOcrSlide = (ocrRichFrames / total) >= 0.30f ||
+            (obsSet.contentClassification?.ocrSummary?.slideOrScreenScore ?: 0f) >= 0.45f
 
         // Helper: validate split for this span respecting user SplitPreference and broadcast quality gates
         fun evaluateSplit(forceStacked: Boolean?): LayoutOptionEval {
@@ -521,7 +788,7 @@ object LayoutDirector {
             val passRatio = validCount.toFloat() / multiFrames.size.toFloat()
             val stacked = stackedVotes >= (validCount - stackedVotes)
             val isExplicitSplitPref = splitPref == SplitPreference.TOP_BOTTOM || splitPref == SplitPreference.LEFT_RIGHT
-            val isPodcast = contentType == VideoContentType.PODCAST_INTERVIEW
+            val isPodcast = effectiveContentType == VideoContentType.PODCAST_INTERVIEW
 
             // General AUTO (movies/interviews/vlogs) must NOT unnecessarily split unless truly symmetric sit-down dual speakers!
             val requiredPassRatio = if (isPodcast || requestedMode == CropMode.SPLIT_SCREEN || isExplicitSplitPref) 0.70f else 0.82f
@@ -565,25 +832,60 @@ object LayoutDirector {
             }
         }
 
-        // Explicit GAMING_FACECAM request
+        // Explicit GAMING_FACECAM request: NEVER fabricate fake 0.84/0.80 webcam panel when no real webcam exists!
         if (requestedMode == CropMode.GAMING_FACECAM) {
-            return if (targetAspect >= 1.25f) {
-                LayoutOptionEval(CropMode.FIT, null, false, null, 1f, 0.15f, true, "Geniş oranda oyun + HUD tam görünürlük")
+            if (targetAspect >= 1.25f && cropSettings.gamingPanelStyle != GamingPanelStyle.PIP_OVERLAY) {
+                return LayoutOptionEval(CropMode.FIT, null, false, null, 1f, 0.15f, true, "Geniş oranda oyun + HUD tam görünürlük")
+            }
+            val verifiedCam = resolveSpanWebcamRoi(spanObs, obsSet, cropSettings, effectiveContentType, motionRatio, explicitHint = true, rgbByPtsUs = rgbByPtsUs)
+            if (verifiedCam != null) {
+                return LayoutOptionEval(
+                    mode = CropMode.GAMING_FACECAM,
+                    stackedVertical = null,
+                    useGroupSingleFrame = false,
+                    blurFgBox = null,
+                    sharpAreaRatio = 1f,
+                    cost = 0.18f,
+                    valid = true,
+                    reason = "Doğrulanmış oyun + yüz kamerası (${verifiedCam.anchor.id})",
+                    webcamRoi = verifiedCam
+                )
+            }
+            val warn = "Bu sahnede sabit yüz kamerası doğrulanamadı; sahte kamera kutusu yerine temiz oyun/konu kadrajı kullanıldı (isterseniz Manuel ROI ile işaretleyebilirsiniz)."
+            warnings += warn
+            return if (soloRatio >= 0.55f && groupRatio < 0.25f) {
+                LayoutOptionEval(CropMode.FACE_TRACK, null, false, null, 1f, 0.28f, true, warn, "gaming_no_webcam_fallback")
             } else {
-                LayoutOptionEval(CropMode.GAMING_FACECAM, null, false, null, 1f, 0.22f, true, "Oyun + köşe yüz kamerası")
+                LayoutOptionEval(CropMode.OBJECT_TRACK, null, false, null, 1f, 0.28f, true, warn, "gaming_no_webcam_fallback")
             }
         }
 
         // SMART_AUTO Cost-Function Evaluation:
         val candidates = mutableListOf<LayoutOptionEval>()
 
-        // 1. Strict Gaming Corner Webcam check (takes priority over solo FACE_TRACK so corner webcam never hides gameplay!)
-        val isGamingCorner = CropTrackMath.isStrictGamingCornerWebcam(spanObs, motionRatio, contentType)
+        // 1. V4.5+ Region-Based Webcam Overlay Detection (works in AUTO + SMART_AUTO regardless of filename!)
+        val verifiedWebcamRoi = resolveSpanWebcamRoi(
+            spanObs = spanObs,
+            obsSet = obsSet,
+            cropSettings = cropSettings,
+            contentType = effectiveContentType,
+            motionRatio = motionRatio,
+            explicitHint = false,
+            rgbByPtsUs = rgbByPtsUs
+        )
+        val isGamingCorner = verifiedWebcamRoi != null
         if (isGamingCorner) {
-            if (targetAspect >= 1.25f) {
-                candidates += LayoutOptionEval(CropMode.FIT, null, false, null, 1f, 0.08f, true, "Oyun + HUD geniş oranda tam kare")
+            if (targetAspect >= 1.25f && cropSettings.gamingPanelStyle != GamingPanelStyle.PIP_OVERLAY) {
+                candidates += LayoutOptionEval(
+                    CropMode.FIT, null, false, null, 1f, 0.08f, true,
+                    "Oyun + HUD geniş oranda tam kare", webcamRoi = verifiedWebcamRoi
+                )
             } else {
-                candidates += LayoutOptionEval(CropMode.GAMING_FACECAM, null, false, null, 1f, 0.08f, true, "Sabit köşe yüz kamerası + oyun akışı -> Oyun + Kamera")
+                candidates += LayoutOptionEval(
+                    CropMode.GAMING_FACECAM, null, false, null, 1f, 0.08f, true,
+                    "Doğrulanmış yüz kamerası (${verifiedWebcamRoi!!.anchor.id}) + oyun akışı -> Oyun + Kamera",
+                    webcamRoi = verifiedWebcamRoi
+                )
             }
         }
 
@@ -597,7 +899,7 @@ object LayoutDirector {
         }
 
         // 3. Multi-person (duo or 3+ group): test Group-Fit-First BEFORE split or blur!
-        if (duoRatio >= 0.35f || groupRatio >= 0.30f) {
+        if (!isGamingCorner && (duoRatio >= 0.35f || groupRatio >= 0.30f)) {
             val (fitsInOne, _) = CropTrackMath.canFitGroupInSingleCrop(
                 spanObs, obsSet.srcDisplayW, obsSet.srcDisplayH, targetAspect, cropSettings.faceSafeMargin
             )
@@ -606,7 +908,7 @@ object LayoutDirector {
                 candidates += LayoutOptionEval(
                     mode = CropMode.FACE_TRACK, stackedVertical = null, useGroupSingleFrame = true,
                     blurFgBox = null, sharpAreaRatio = 1f,
-                    cost = if (groupRatio >= 0.30f || contentType != VideoContentType.PODCAST_INTERVIEW) 0.14f else 0.28f,
+                    cost = if (groupRatio >= 0.30f || effectiveContentType != VideoContentType.PODCAST_INTERVIEW) 0.14f else 0.28f,
                     valid = true,
                     reason = "Çok kişili sahne tek keskin kadraja sığdı (sıfır blur, sıfır bölme çizgisi)"
                 )
@@ -628,7 +930,7 @@ object LayoutDirector {
             if (groupRatio < 0.46f) {
                 val activeCost = when {
                     splitPref == SplitPreference.DISABLED -> 0.22f
-                    contentType == VideoContentType.PODCAST_INTERVIEW -> 0.42f
+                    effectiveContentType == VideoContentType.PODCAST_INTERVIEW -> 0.42f
                     else -> 0.24f
                 }
                 candidates += LayoutOptionEval(
@@ -659,20 +961,23 @@ object LayoutDirector {
             }
         }
 
-        // 4. Fallback single-face or face-free scene (V4.5: prioritize persistent screen/demo content over lamp/floor/door!)
+        // 4. Fallback single-face or face-free scene (V4.5+ fix: NEVER trigger BLUR_BG on cinema/gaming/vlog texture
+        //    without explicit EDUCATION content type or verified OCR slide evidence -> fixes cinema_cuts & 5268/5270/5272!)
         if (candidates.isEmpty()) {
-            val persistentScreen = computePersistentScreenBox(spanObs, minPresenceRatio = 0.45f)
+            val persistentScreen = computePersistentScreenBox(spanObs, minPresenceRatio = 0.58f)
             if (faceRatio >= 0.18f) {
                 candidates += LayoutOptionEval(
                     CropMode.FACE_TRACK, null, false, null, 1f, 0.25f, true,
                     "Aktif konuşmacı takibi"
                 )
-            } else if (persistentScreen != null && (targetAspect >= 1.25f || contentType == VideoContentType.EDUCATION || persistentScreen.width >= 0.56f)) {
+            } else if (persistentScreen != null &&
+                (targetAspect >= 1.25f || effectiveContentType == VideoContentType.EDUCATION || (hasVerifiedOcrSlide && persistentScreen.width >= 0.52f))
+            ) {
                 val sharp = computeSharpAreaRatio(obsSet.srcDisplayW, obsSet.srcDisplayH, persistentScreen, targetAspect)
-                if (targetAspect < 0.85f && blurAllowed && contentType != VideoContentType.EDUCATION) {
+                if (targetAspect < 0.85f && blurAllowed && effectiveContentType != VideoContentType.EDUCATION && hasVerifiedOcrSlide) {
                     candidates += LayoutOptionEval(
                         CropMode.BLUR_BG, null, false, persistentScreen, sharp, 0.21f, true,
-                        "Ekran/monitör içeriği algılandı -> Okunaklı ön plan (%${(sharp * 100).toInt()} net alan) + bokeh"
+                        "Doğrulanmış sunum/ekran metni -> Okunaklı ön plan (%${(sharp * 100).toInt()} net alan) + bokeh"
                     )
                 } else {
                     val fullSharp = computeSharpAreaRatio(obsSet.srcDisplayW, obsSet.srcDisplayH, NormalizedCropRect(0f, 0f, 1f, 1f), targetAspect)
@@ -681,7 +986,7 @@ object LayoutDirector {
                         "Ekran/sunum içeriği algılandı -> Bilgi kayıpsız FIT"
                     )
                 }
-            } else if (targetAspect >= 1.25f || contentType == VideoContentType.EDUCATION) {
+            } else if (targetAspect >= 1.25f || effectiveContentType == VideoContentType.EDUCATION) {
                 val sharp = computeSharpAreaRatio(obsSet.srcDisplayW, obsSet.srcDisplayH, NormalizedCropRect(0f, 0f, 1f, 1f), targetAspect)
                 candidates += LayoutOptionEval(
                     CropMode.FIT, null, false, null, sharp, 0.22f, true,
@@ -690,10 +995,12 @@ object LayoutDirector {
             } else {
                 candidates += LayoutOptionEval(
                     CropMode.OBJECT_TRACK, null, false, null, 1f, 0.35f, true,
-                    if (persistentScreen != null) {
-                        "Ekran/monitör odaklı sabit kadraj takibi"
+                    if (effectiveContentType == VideoContentType.GAMING) {
+                        "Tam ekran oyun aksiyonu (sıfır gereksiz blur)"
+                    } else if (persistentScreen != null) {
+                        "Ekran/monitör odaklı sabit tam ekran kadraj (sıfır gereksiz blur)"
                     } else {
-                        "Ana nesne ve zemin/lamba/kapı bastırmalı sabit kadraj"
+                        "Ana nesne ve zemin/lamba/kapı bastırmalı tam ekran kadraj"
                     }
                 )
             }
@@ -772,7 +1079,7 @@ object LayoutDirector {
         var lowConfFallbacks = 0
         val maxAutoZoom = cropSettings.maxAutoZoom.coerceIn(1.0f, 2.5f)
         val fg = chosen.blurFgBox ?: NormalizedCropRect(0f, 0f, 1f, 1f)
-        val persistentScreen = computePersistentScreenBox(spanObs, minPresenceRatio = 0.40f)
+        val persistentScreen = computePersistentScreenBox(spanObs, minPresenceRatio = 0.58f)
         val screenCenter: Pair<Float, Float>? = persistentScreen?.let {
             (it.left + it.width * 0.5f).coerceIn(0.10f, 0.90f) to (it.top + it.height * 0.5f).coerceIn(0.16f, 0.72f)
         }
@@ -934,42 +1241,104 @@ object LayoutDirector {
             }
 
             CropMode.GAMING_FACECAM -> {
-                var lastSecX = 0.84f; var lastSecY = 0.80f; var lastSecW = 0.14f; var lastSecH = 0.20f
-                val camSamples = spanObs.mapNotNull { o -> o.faces.minByOrNull { it.normW * it.normH } }
-                if (camSamples.isNotEmpty()) {
-                    // Lock corner webcam to its steady median position (webcams never move!)
-                    lastSecX = medianOf(camSamples.map { it.normX })
-                    lastSecY = medianOf(camSamples.map { it.normY })
-                    lastSecW = medianOf(camSamples.map { it.normW })
-                    lastSecH = medianOf(camSamples.map { it.normH })
+                // V4.5+ Unified PanelRenderContract: webcam ROI stays strictly locked to its verified container
+                // (ZERO gameplay leakage into cam panel, ZERO double-webcam duplication, ZERO fake 0.84/0.80!).
+                val camRoi = chosen.webcamRoi ?: obsSet.detectedWebcamRoi ?: run {
+                    val camSamples = spanObs.mapNotNull { o -> o.faces.minByOrNull { it.normW * it.normH } }
+                    val fx = if (camSamples.isNotEmpty()) medianOf(camSamples.map { it.normX }) else 0.16f
+                    val fy = if (camSamples.isNotEmpty()) medianOf(camSamples.map { it.normY }) else 0.78f
+                    val fw = if (camSamples.isNotEmpty()) medianOf(camSamples.map { it.normW }) else 0.08f
+                    val fh = if (camSamples.isNotEmpty()) medianOf(camSamples.map { it.normH }) else 0.14f
+                    val bw = (fw * 2.35f).coerceIn(0.14f, 0.34f)
+                    val bh = (fh * 2.15f).coerceIn(0.16f, 0.38f)
+                    WebcamOverlayRoi(
+                        rect = NormalizedCropRect(
+                            left = (fx - bw * 0.50f).coerceIn(0f, (1f - bw).coerceAtLeast(0f)),
+                            top = (fy - bh * 0.42f).coerceIn(0f, (1f - bh).coerceAtLeast(0f)),
+                            width = bw,
+                            height = bh
+                        ),
+                        faceCenterX = fx, faceCenterY = fy, faceW = fw, faceH = fh,
+                        shape = OverlayMaskShape.ROUNDED_RECT, anchor = WebcamAnchor.CUSTOM,
+                        confidence = 0.65f, hasHardBorder = false, borderPersistence = 0f,
+                        exteriorMotionScore = 10f, presenceRatio = 0.6f, reason = "face_derived_webcam_roi"
+                    )
                 }
-                val fGX = OneEuroFilter1D(minCutoff = 0.24f * speed, beta = 0.55f * speed)
-                val fGY = OneEuroFilter1D(minCutoff = 0.22f * speed, beta = 0.50f * speed)
-                var tgtGX = 0.50f; var tgtGY = 0.52f
+
+                val manualGameRect = cropSettings.manualGameRoi?.takeIf { r ->
+                    r.width >= 0.20f && r.height >= 0.20f && (
+                        cropSettings.manualRoiSourceFingerprint.isBlank() ||
+                            obsSet.sourceFingerprint.isBlank() ||
+                            cropSettings.manualRoiSourceFingerprint == obsSet.sourceFingerprint
+                        )
+                }
+                val panelStyle = cropSettings.gamingPanelStyle
+
+                // Gameplay focus stays calm and centered (tripod-locked unless strong sustained motion shifts away!)
+                val fGX = OneEuroFilter1D(minCutoff = 0.18f * speed, beta = 0.35f * speed)
+                val fGY = OneEuroFilter1D(minCutoff = 0.18f * speed, beta = 0.32f * speed)
+                val defaultFocusX = manualGameRect?.let { it.left + it.width * 0.5f } ?: 0.50f
+                val defaultFocusY = manualGameRect?.let { it.top + it.height * 0.5f } ?: 0.50f
+                var tgtGX = defaultFocusX
+                var tgtGY = defaultFocusY
+
                 for ((idx, obs) in spanObs.withIndex()) {
                     val posePtsUs = if (idx == 0) spanStartUs else obs.ptsUs
                     val tSec = posePtsUs / 1_000_000.0
-                    val gameTarget = obs.motionPos ?: obs.saliencyPos ?: (0.50f to 0.52f)
-                    val gx: Float; val gy: Float
-                    if (idx == 0) {
-                        tgtGX = gameTarget.first; tgtGY = gameTarget.second
-                        fGX.filter(tgtGX, tSec); fGY.filter(tgtGY, tSec)
-                        gx = tgtGX; gy = tgtGY
+                    val gx: Float
+                    val gy: Float
+                    if (manualGameRect != null || cropSettings.editMode == DirectorEditMode.LOCKED_FRAME) {
+                        gx = defaultFocusX
+                        gy = defaultFocusY
                     } else {
-                        tgtGX = pullDeadZone(tgtGX, gameTarget.first, 0.048f)
-                        tgtGY = pullDeadZone(tgtGY, gameTarget.second, 0.055f)
-                        gx = fGX.filter(tgtGX, tSec).coerceIn(0f, 1f)
-                        gy = fGY.filter(tgtGY, tSec).coerceIn(0f, 1f)
+                        // Gentle gameplay bias toward interior action while resisting noisy corner HUD flicker
+                        val rawGame = obs.motionPos?.takeIf { it.first in 0.22f..0.78f && it.second in 0.22f..0.78f }
+                            ?: (0.50f to 0.50f)
+                        val biasedX = rawGame.first * 0.45f + 0.50f * 0.55f
+                        val biasedY = rawGame.second * 0.35f + 0.50f * 0.65f
+                        if (idx == 0) {
+                            tgtGX = biasedX; tgtGY = biasedY
+                            fGX.filter(tgtGX, tSec); fGY.filter(tgtGY, tSec)
+                            gx = tgtGX; gy = tgtGY
+                        } else {
+                            tgtGX = pullDeadZone(tgtGX, biasedX, 0.065f)
+                            tgtGY = pullDeadZone(tgtGY, biasedY, 0.070f)
+                            gx = fGX.filter(tgtGX, tSec).coerceIn(0.25f, 0.75f)
+                            gy = fGY.filter(tgtGY, tSec).coerceIn(0.25f, 0.75f)
+                        }
                     }
+
+                    val baseContract = WebcamOverlayDetector.planPanelContract(
+                        camRoi = camRoi,
+                        srcDisplayW = obsSet.srcDisplayW,
+                        srcDisplayH = obsSet.srcDisplayH,
+                        targetAspect = targetAspect,
+                        gameplayFocusX = gx,
+                        gameplayFocusY = gy,
+                        hudProtectedRects = obsSet.hudProtectedRects,
+                        style = panelStyle
+                    )
+                    val finalGameSrc = manualGameRect ?: baseContract.gameSourceRect
                     poses += CropPose(
                         ptsUs = posePtsUs, shotId = shot.shotId, layoutId = layoutId,
                         activeMode = CropMode.GAMING_FACECAM,
-                        centerX = gx, centerY = gy, zoom = 1f,
-                        secondaryX = lastSecX, secondaryY = lastSecY, secondaryZoom = 1.48f,
-                        secondaryFaceW = lastSecW, secondaryFaceH = lastSecH,
+                        centerX = (finalGameSrc.left + finalGameSrc.width * 0.5f).coerceIn(0f, 1f),
+                        centerY = (finalGameSrc.top + finalGameSrc.height * 0.5f).coerceIn(0f, 1f),
+                        zoom = 1f,
+                        secondaryX = camRoi.faceCenterX,
+                        secondaryY = camRoi.faceCenterY,
+                        secondaryZoom = 1.40f,
+                        secondaryFaceW = camRoi.faceW,
+                        secondaryFaceH = camRoi.faceH,
+                        camSourceRect = baseContract.camSourceRect,
+                        camDestRect = baseContract.camDestRect,
+                        camMaskShape = baseContract.camMaskShape,
+                        gameSourceRect = finalGameSrc,
+                        gameDestRect = baseContract.gameDestRect,
                         interpolation = if (idx == 0) InterpolationMode.STEP_HOLD else InterpolationMode.SMOOTH,
-                        confidence = if (camSamples.isNotEmpty()) 0.88f else 0.60f,
-                        decisionReason = chosen.reason, sharpAreaRatio = 1f
+                        confidence = camRoi.confidence,
+                        decisionReason = "${chosen.reason} · ${baseContract.reason}",
+                        sharpAreaRatio = 1f
                     )
                 }
                 return Triple(poses, 0, 0)
@@ -984,9 +1353,7 @@ object LayoutDirector {
                 for ((idx, obs) in spanObs.withIndex()) {
                     val posePtsUs = if (idx == 0) spanStartUs else obs.ptsUs
                     val curRgb = rgbByPtsUs[obs.ptsUs]
-                    val frameScreenCenter = obs.screenBox?.let {
-                        (it.left + it.width * 0.5f).coerceIn(0.10f, 0.90f) to (it.top + it.height * 0.5f).coerceIn(0.16f, 0.72f)
-                    } ?: screenCenter
+                    val frameScreenCenter = screenCenter
 
                     var targetX: Float? = null
                     var targetY: Float? = null
@@ -1140,11 +1507,10 @@ object LayoutDirector {
                         if (targetSubj != null && !targetSubj.isCoastedOcclusion) {
                             var resolvedX = targetSubj.frameCenterX
                             var resolvedY = targetSubj.frameCenterY
-                            // V4.5 Screen/Demo Co-Framing (5221 32-38s fix):
-                            // When a solo speaker sits beside a persistent computer/monitor screen, lean framing
-                            // gently toward the speaker+screen union while STRICTLY keeping the speaker's face
-                            // inside safe horizontal margins so neither speaker nor screen is arbitrarily sacrificed!
-                            val activeScreen = obs.screenBox ?: persistentScreen
+                            // V4.5+ Screen/Demo Co-Framing (preserves 5221 AND fixes panel_passerby 13->0 regression!):
+                            // Use ONLY shot-constant `persistentScreen` (NEVER frame-flickering `obs.screenBox`!) so
+                            // bright podium backdrops never trigger spurious intra-shot camera nudges.
+                            val activeScreen = persistentScreen
                             if (activeScreen != null && trackedNow.size == 1 && !chosen.useGroupSingleFrame) {
                                 val margin = cropSettings.faceSafeMargin.coerceIn(0.20f, 0.55f)
                                 val faceHalfSafe = targetSubj.faceW * (0.55f + margin * 0.45f) + 0.025f

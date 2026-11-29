@@ -397,7 +397,13 @@ data class SmartCropSettings(
     /** V4.2 Blur background opt-out control (never blurs when DISABLED). */
     val blurPolicy: BlurPolicy = BlurPolicy.AUTO,
     /** V4.2 Optional in-app diagnostics panel toggle (NEVER burns debug overlay into exported MP4!). */
-    val showDiagnosticsPanel: Boolean = false
+    val showDiagnosticsPanel: Boolean = false,
+    /** V4.5+ Gaming+Webcam panel layout preference (default: AUTO_TOP_CAM). */
+    val gamingPanelStyle: com.ravnex.clip.director.GamingPanelStyle = com.ravnex.clip.director.GamingPanelStyle.AUTO_TOP_CAM,
+    /** V4.5+ Optional user-drawn manual webcam & gameplay ROI (scoped strictly to manualRoiSourceFingerprint). */
+    val manualWebcamRoi: NormalizedCropRect? = null,
+    val manualGameRoi: NormalizedCropRect? = null,
+    val manualRoiSourceFingerprint: String = ""
 )
 
 data class CropKeyframe(
@@ -438,7 +444,13 @@ data class CropKeyframe(
     /** V4.2 Explicit interpolation rule at this keyframe boundary (STEP_HOLD on every shot/layout/virtual-cut boundary). */
     val interpolation: InterpolationMode = if (isSceneCut) InterpolationMode.STEP_HOLD else InterpolationMode.SMOOTH,
     /** V4.2 Fraction [0..1] of output pixels occupied by sharp foreground content (1.0 for full-bleed modes). */
-    val sharpAreaRatio: Float = 1f
+    val sharpAreaRatio: Float = 1f,
+    /** V4.5+ Explicit verified panel source/dest rects & mask shape (Single Source of Truth for Renderer!). */
+    val camSourceRect: NormalizedCropRect? = null,
+    val camDestRect: NormalizedCropRect? = null,
+    val camMaskShape: com.ravnex.clip.director.OverlayMaskShape = com.ravnex.clip.director.OverlayMaskShape.NONE,
+    val gameSourceRect: NormalizedCropRect? = null,
+    val gameDestRect: NormalizedCropRect? = null
 ) {
     val effectivePtsUs: Long get() = if (ptsUs >= 0L) ptsUs else timeMs * 1000L
 }
@@ -465,7 +477,12 @@ data class CropQualityMetrics(
     val jitterRmsNorm: Float = 0f,
     val avgSharpAreaRatio: Float = 1f,
     val crossShotLeakCount: Int = 0,
-    val directorSummaryTr: String = ""
+    val directorSummaryTr: String = "",
+    /** V4.5+ Active Speaker model backend, detected content category & webcam ROI telemetry. */
+    val asdBackendTag: String = "AV-Heuristic",
+    val detectedContentSummary: String = "",
+    val webcamDetected: Boolean = false,
+    val qualityGateRepairs: Int = 0
 )
 
 data class NormalizedCropRect(
@@ -924,7 +941,12 @@ data class ExportedVideoInfo(
     val renderDurationMs: Long = 0L,
     val aspectRatioLabel: String = "9:16",
     val audioModeUsed: String = "",
-    val targetBitrateKbps: Int = 0
+    val targetBitrateKbps: Int = 0,
+    /** V4.5+ Honest encoder bitrate diagnostics separating requested target vs measured VBR/CBR output. */
+    val bitrateModeUsed: String = "VBR",
+    val encoderBitrateNote: String = "",
+    val asdBackendUsed: String = "",
+    val detectedContentLabel: String = ""
 )
 
 data class ClipCandidate(
@@ -1018,7 +1040,11 @@ data class ExportConfig(
     val polishTurkishSubtitlesWithAi: Boolean = false,
     val aiQualityProfile: com.ravnex.clip.ai.AiQualityProfile = com.ravnex.clip.ai.AiQualityProfile.BALANCED,
     val enhancement: EnhancementConfig = EnhancementConfig(),
-    val generateSeoAndCover: Boolean = true
+    val generateSeoAndCover: Boolean = true,
+    /** V4.5+ Explicit opt-in for sending short candidate video clips to Gemini Video Understanding API. */
+    val allowCloudVideoUpload: Boolean = false,
+    /** V4.5+ Optional user glossary terms (comma/newline separated) for Tor/Thor & proper-noun subtitle accuracy. */
+    val customGlossaryText: String = ""
 ) {
     val primaryAspectRatio: VideoAspectRatio
         get() = outputAspectRatios.firstOrNull() ?: VideoAspectRatio.VERTICAL_9_16

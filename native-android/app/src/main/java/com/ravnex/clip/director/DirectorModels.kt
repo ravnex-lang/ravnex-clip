@@ -96,7 +96,11 @@ data class SubjectObservation(
     /** V4.5 Forehead-compensated high-res 640px mouth+jaw motion energy (populated equally for ALL faces). */
     val mouthPatchEnergy: Float = 0f,
     /** ML Kit smiling probability [0..1] (-1 if unavailable). */
-    val smilingProb: Float = -1f
+    val smilingProb: Float = -1f,
+    /** V4.5+ Real MIT-licensed LR-ASD ONNX neural speaking probability [0..1] (-1f when unavailable/fallback). */
+    val lrAsdProb: Float = -1f,
+    /** V4.5+ Speech-band spectral ratio [0..1] (`300..3400 Hz` / total audio energy; -1f when unavailable). */
+    val speechBandRatio: Float = -1f
 )
 
 /** Shot-scoped persistent subject trajectory (strictly reset at every hard cut; ZERO biometric DB). */
@@ -124,7 +128,8 @@ data class ActiveSpeakerFrameResult(
     val certainty: SpeakerCertainty,
     val confidence: Float,
     val speechScoreByTrack: Map<Int, Float> = emptyMap(),
-    val reason: String = ""
+    val reason: String = "",
+    val asdBackendTag: String = "AV-Heuristic"
 )
 
 /** Cost-evaluated editorial layout decision spanning `[startPtsUs, endPtsUs)` inside a single shot. */
@@ -176,7 +181,13 @@ data class CropPose(
     val interpolation: InterpolationMode = InterpolationMode.SMOOTH,
     val confidence: Float = 1f,
     val decisionReason: String = "",
-    val sharpAreaRatio: Float = 1f
+    val sharpAreaRatio: Float = 1f,
+    /** V4.5+ Verified explicit panel source/dest rects & mask shape (Single Source of Truth for GPU Renderer). */
+    val camSourceRect: NormalizedCropRect? = null,
+    val camDestRect: NormalizedCropRect? = null,
+    val camMaskShape: OverlayMaskShape = OverlayMaskShape.NONE,
+    val gameSourceRect: NormalizedCropRect? = null,
+    val gameDestRect: NormalizedCropRect? = null
 ) {
     fun toCropKeyframe(): CropKeyframe = CropKeyframe(
         timeMs = ptsUs / 1000L,
@@ -203,7 +214,12 @@ data class CropPose(
         ptsUs = ptsUs,
         layoutId = layoutId,
         interpolation = interpolation,
-        sharpAreaRatio = sharpAreaRatio
+        sharpAreaRatio = sharpAreaRatio,
+        camSourceRect = camSourceRect,
+        camDestRect = camDestRect,
+        camMaskShape = camMaskShape,
+        gameSourceRect = gameSourceRect,
+        gameDestRect = gameDestRect
     )
 }
 
@@ -221,7 +237,8 @@ data class CropTimeline(
     val shots: List<Shot>,
     val layoutSegments: List<LayoutSegment>,
     val poses: List<CropPose>,
-    val directorSummaryTr: String = ""
+    val directorSummaryTr: String = "",
+    val asdBackendTag: String = "AV-Heuristic"
 ) {
     val cutPtsUsList: List<Long>
         get() = buildList {
@@ -296,7 +313,23 @@ data class CropTimeline(
                 interpolation = InterpolationMode.SMOOTH,
                 confidence = a.confidence + (b.confidence - a.confidence) * t,
                 decisionReason = a.decisionReason,
-                sharpAreaRatio = a.sharpAreaRatio + (b.sharpAreaRatio - a.sharpAreaRatio) * t
+                sharpAreaRatio = a.sharpAreaRatio + (b.sharpAreaRatio - a.sharpAreaRatio) * t,
+                camSourceRect = a.camSourceRect,
+                camDestRect = a.camDestRect,
+                camMaskShape = a.camMaskShape,
+                gameSourceRect = lerpRect(a.gameSourceRect, b.gameSourceRect, t),
+                gameDestRect = a.gameDestRect
+            )
+        }
+
+        private fun lerpRect(a: NormalizedCropRect?, b: NormalizedCropRect?, t: Float): NormalizedCropRect? {
+            if (a == null) return null
+            if (b == null) return a
+            return NormalizedCropRect(
+                left = a.left + (b.left - a.left) * t,
+                top = a.top + (b.top - a.top) * t,
+                width = a.width + (b.width - a.width) * t,
+                height = a.height + (b.height - a.height) * t
             )
         }
 
@@ -357,7 +390,12 @@ data class CropTimeline(
                 ptsUs = sourceRelPtsUs,
                 layoutId = a.layoutId,
                 interpolation = InterpolationMode.SMOOTH,
-                sharpAreaRatio = a.sharpAreaRatio + (b.sharpAreaRatio - a.sharpAreaRatio) * t
+                sharpAreaRatio = a.sharpAreaRatio + (b.sharpAreaRatio - a.sharpAreaRatio) * t,
+                camSourceRect = a.camSourceRect,
+                camDestRect = a.camDestRect,
+                camMaskShape = a.camMaskShape,
+                gameSourceRect = lerpRect(a.gameSourceRect, b.gameSourceRect, t),
+                gameDestRect = a.gameDestRect
             )
         }
     }

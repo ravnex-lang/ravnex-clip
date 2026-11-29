@@ -7,8 +7,8 @@ plugins {
 def ksPath = System.getenv('RAVNEX_KEYSTORE_PATH')
 def hasReleaseKey = ksPath != null && new File(ksPath).exists()
 def strictReleaseSigning = (project.findProperty('ravnexStrictReleaseSigning') ?: System.getenv('RAVNEX_STRICT_RELEASE_SIGNING') ?: 'false').toString().toBoolean()
-def customVersionCode = (project.findProperty('ravnexVersionCode') ?: '45').toString().toInteger()
-def customVersionName = (project.findProperty('ravnexVersionName') ?: '4.5.0').toString()
+def customVersionCode = (project.findProperty('ravnexVersionCode') ?: '47').toString().toInteger()
+def customVersionName = (project.findProperty('ravnexVersionName') ?: '4.5.1').toString()
 
 if (strictReleaseSigning && !hasReleaseKey) {
     throw new GradleException(
@@ -114,15 +114,20 @@ dependencies {
     implementation 'com.squareup.okhttp3:okhttp:4.12.0'
     implementation 'androidx.security:security-crypto:1.1.0'
 
-    // On-device, offline, free: ML Kit face detection (trackingId + contours + classification), language ID & translation
+    // On-device, offline, free: ML Kit face detection, text recognition (HUD/OCR), language ID & translation
     implementation 'com.google.mlkit:face-detection:16.1.7'
+    implementation 'com.google.mlkit:text-recognition:16.0.1'
     implementation 'com.google.mlkit:language-id:17.0.6'
     implementation 'com.google.mlkit:translate:17.0.3'
+
+    // Single lightweight neural runtime for MIT-licensed LR-ASD Active Speaker Detection (3.21 MiB ONNX)
+    implementation 'com.microsoft.onnxruntime:onnxruntime-android:1.22.0'
 
     // Unit & instrumented testing
     testImplementation 'junit:junit:4.13.2'
     testImplementation 'org.json:json:20240303'
     testImplementation 'com.squareup.okhttp3:mockwebserver:4.12.0'
+    testImplementation 'com.microsoft.onnxruntime:onnxruntime:1.22.0'
     androidTestImplementation 'androidx.test:runner:1.6.2'
     androidTestImplementation 'androidx.test:rules:1.6.1'
     androidTestImplementation 'androidx.test.ext:junit:1.2.1'

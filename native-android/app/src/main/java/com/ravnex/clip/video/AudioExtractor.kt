@@ -523,4 +523,118 @@ object AudioExtractor {
         }
         return AudioAnalysisResult(windowMs, rms, pauses, hasEnergy)
     }
+
+    /**
+     * V4.5+ Decodes a clip interval `[startMs..endMs]` into 16 kHz mono signed 16-bit PCM (`ShortArray`)
+     * for exact MFCC-13 extraction (`MfccExtractor`) and on-device MIT LR-ASD ONNX active speaker inference.
+     * Strictly bounded (<= 180s) and safe on any Android MediaCodec audio stream (AAC/MP3/Opus/PCM).
+     */
+    fun decodeIntervalTo16kMonoPcm(
+        sourcePath: String,
+        startMs: Long,
+        endMs: Long,
+        maxDurationMs: Long = 180_000L
+    ): ShortArray? {
+        val safeStartMs = startMs.coerceAtLeast(0L)
+        val safeEndMs = endMs.coerceAtMost(safeStartMs + maxDurationMs)
+        val durMs = safeEndMs - safeStartMs
+        if (durMs < 200L) return null
+        val startUs = safeStartMs * 1000L
+        val endUs = safeEndMs * 1000L
+
+        val extractor = MediaExtractor()
+        var decoder: MediaCodec? = null
+        return try {
+            extractor.setDataSource(sourcePath)
+            var audioTrack = -1
+            for (i in 0 until extractor.trackCount) {
+                if (extractor.getTrackFormat(i).getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true) {
+                    audioTrack = i
+                    break
+                }
+            }
+            if (audioTrack < 0) return null
+
+            val fmt = extractor.getTrackFormat(audioTrack)
+            val mime = fmt.getString(MediaFormat.KEY_MIME) ?: return null
+            var sampleRate = if (fmt.containsKey(MediaFormat.KEY_SAMPLE_RATE)) fmt.getInteger(MediaFormat.KEY_SAMPLE_RATE) else 44100
+            var channels = if (fmt.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) fmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT) else 1
+
+            extractor.selectTrack(audioTrack)
+            extractor.seekTo((startUs - 50_000L).coerceAtLeast(0L), MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+
+            decoder = MediaCodec.createDecoderByType(mime)
+            decoder.configure(fmt, null, null, 0)
+            decoder.start()
+
+            val expectedMonoSamples = ((durMs / 1000.0) * sampleRate).toInt().coerceIn(4000, 12_000_000)
+            var monoBuf = ShortArray(expectedMonoSamples + sampleRate)
+            var monoLen = 0
+            val info = MediaCodec.BufferInfo()
+            var inputDone = false
+            var outputDone = false
+            var steps = 0
+
+            while (!outputDone && steps < 120_000) {
+                steps++
+                if (!inputDone) {
+                    val inIdx = decoder.dequeueInputBuffer(TIMEOUT_US)
+                    if (inIdx >= 0) {
+                        val buf = decoder.getInputBuffer(inIdx)!!
+                        val size = extractor.readSampleData(buf, 0)
+                        val ts = extractor.sampleTime
+                        if (size < 0 || ts < 0 || ts > endUs + 80_000L) {
+                            decoder.queueInputBuffer(inIdx, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                            inputDone = true
+                        } else {
+                            decoder.queueInputBuffer(inIdx, 0, size, ts, 0)
+                            extractor.advance()
+                        }
+                    }
+                }
+                val outIdx = decoder.dequeueOutputBuffer(info, TIMEOUT_US)
+                if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                    val of = decoder.outputFormat
+                    if (of.containsKey(MediaFormat.KEY_SAMPLE_RATE)) sampleRate = of.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+                    if (of.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) channels = of.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceAtLeast(1)
+                } else if (outIdx >= 0) {
+                    val eos = (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
+                    val buf = decoder.getOutputBuffer(outIdx)
+                    if (buf != null && info.size >= 2 && info.presentationTimeUs >= startUs - 40_000L && info.presentationTimeUs <= endUs + 40_000L) {
+                        buf.position(info.offset)
+                        buf.limit(info.offset + info.size)
+                        val sBuf = buf.slice().order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
+                        val frames = sBuf.remaining() / channels.coerceAtLeast(1)
+                        val needed = monoLen + frames
+                        if (needed > monoBuf.size) {
+                            monoBuf = monoBuf.copyOf(maxOf(needed, monoBuf.size * 2))
+                        }
+                        if (channels <= 1) {
+                            for (f in 0 until frames) {
+                                monoBuf[monoLen++] = sBuf.get()
+                            }
+                        } else {
+                            for (f in 0 until frames) {
+                                var acc = 0
+                                for (c in 0 until channels) acc += sBuf.get().toInt()
+                                monoBuf[monoLen++] = (acc / channels).coerceIn(-32768, 32767).toShort()
+                            }
+                        }
+                    }
+                    decoder.releaseOutputBuffer(outIdx, false)
+                    if (eos) outputDone = true
+                }
+            }
+            if (monoLen < 160) return null
+            val trimmed = if (monoLen == monoBuf.size) monoBuf else monoBuf.copyOf(monoLen)
+            com.ravnex.clip.ml.MfccExtractor.resampleTo16k(trimmed, sampleRate)
+        } catch (e: Exception) {
+            Log.w(TAG, "16kHz PCM interval decode failed: ${e.message}")
+            null
+        } finally {
+            runCatching { decoder?.stop() }
+            runCatching { decoder?.release() }
+            runCatching { extractor.release() }
+        }
+    }
 }
