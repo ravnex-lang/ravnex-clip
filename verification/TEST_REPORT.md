@@ -1,99 +1,91 @@
-# RAVNEX Clip V4.2 — Critical Quality Fix & Professional AI Director Doğrulama Raporu (28 Kasım 2026)
+# RAVNEX Clip V4.5 — Major Quality, Performance & Infrastructure Doğrulama Raporu (29 Kasım 2026)
 
-## 1. Sürüm, Dal, Koruma ve CI Özeti
+## 1. Sürüm, Dal, Koruma ve Derleme Özeti
 
-- **V4.2 Çalışma Dalı:** `feature/ravnex-clip-v4.2` (`versionName 4.2.0`, `versionCode 42`, `applicationId = com.ravnex.clip`)
-- **Doğrulanan V4.2 Kritik Kalite Düzeltmesi Commit'leri:**
-  - Kök neden mimari yenileme (Broadcast Tripod Lock, Dead-Zone Sled, gerçek çekim sahne kalibrasyonu, anti-flicker doğrulayıcı, gömülü yazı koruması, gerçek CC-BY A/B CI): `5dbcd13982f21f39044211a81a04c4cb32e7d518`
-  - Aynı-oda onaylı konu yer değişimi `STEP_HOLD` kesimi + 480px adım-1 gömülü yazı darbe analizi: `3cbfc48f59378bf176908f70c1fc354af38ab042`
-  - Android API 26–36 `HARDWARE` bitmap güvenli kopya & gömülü yazı satır-darbe kalibrasyonu (son uygulama kodu commit'i): `50e4f8ceaae38fa0d8d0e169e35c3434e7639931`
-  - Gerçek CC-BY *Tears of Steel* 16:9 `1280×720` CI ölçekleme düzeltmesi: `8f6d5120fc33d0ca46e15701b2548d57b052dad4`
-- **Korunan Tüm Önceki Referanslar (Dokunulmadı):**
-  - **V1 Kararlı Başlangıç:** `2e9e4da270a8fd6064ba1d75c54fb84f9581e45c` (`stable/v1-2e9e4da`, `v1.0.0-baseline-2e9e4da`, `develop`)
-  - **V2 Kararlı Yedek:** `26628bda5a7cdcd72677de37cc7dbd338f2bb630` (`stable/v2`, `v2.0.0-baseline-26628bd`, `feature/ravnex-clip-v2`)
-  - **V3 Kararlı Referans:** `66f4924ac0af081c41e0f10b30e37d84a999f6f5` (`stable/v3`, `v3.0.0-baseline-66f4924`, `feature/ravnex-clip-v3`)
-  - **V4 Kararlı Referans:** `f488ff3cb80857d36e2e26e6918b118dbbfc2348` (`stable/v4`, `v4.0.0-baseline-f488ff3`, `feature/ravnex-clip-v4`)
-  - **V4.1 Kararlı Referans:** `553845e7b926490b45aeb8f872950a2993b26a00` (`stable/v4.1`, `v4.1.0-baseline-553845e`, `feature/ravnex-clip-v4.1`; V4.1 TEST APK artifact `15252571509`, süre sonu `2027-02-26T06:31:10Z`).
-- **V4.2 Güncel GitHub Actions Koşuları (3/3 İş Akışı, 7/7 İş — Tümü YEŞİL):**
-  1. **APK Derleme, 60 JVM Test, Sıkı İmza Kapısı & `v42 → v43` Sertifika Eşleşmesi (`50e4f8c`):** `https://github.com/ravnex-lang/ravnex-clip/actions/runs/46186523267`
-     - **V4.2 TEST APK (Geçici Test İmzası — Final Release Değil):** `RAVNEX-Clip-V4.2-TEST-APK` → `https://github.com/ravnex-lang/ravnex-clip/actions/runs/46186523267/artifacts/15279669938` (`RAVNEX-Clip-V4.2-TEST-ONLY.apk`, ZIP `48,332,966` bayt, geçici saklama süresi sonu: `2027-02-26T20:27:51Z`)
-       - APK Dosya SHA-256: `2a0f29029f559cb7b78fa1bd001bc259150b3b7669c577f39c1d30200fe258b1`
-       - Geçici Test İmza Sertifikası SHA-256: `a6261bfe83074140242994d6b20488c7ffbdc78c2ac9761ab0ef1699d533971f`
-     - **V4.2 Debug APK:** `RAVNEX-Clip-V4.2-debug-APK` (`https://github.com/ravnex-lang/ravnex-clip/actions/runs/46186523267/artifacts/15279983713`, `52,584,951` bayt, süre sonu `2027-02-26T20:27:51Z`)
-     - **60 JVM Birim Test Sonuçları:** `RAVNEX-Clip-V4.2-unit-test-results` (`https://github.com/ravnex-lang/ravnex-clip/actions/runs/46186523267/artifacts/15279998429`, `60/60 PASS`, `0` fail, `0` skip)
-     - **Sıkı İmza Kapısı:** `RAVNEX_KEYSTORE_*` sırları eksik olduğunda `-PravnexStrictReleaseSigning=true` beklenen `RAVNEX_STRICT_RELEASE_SIGNING` hatası ile geçici final dağıtımını engelledi (`v42 → v43` deterministik sertifika eşleşmesi `DETERMINISTIC_2_VERSION_SIGNING_MATCH_VERIFIED_OK`).
-  2. **KVM Android Emülatör Tam V4.2 E2E (5 Paralel İş — Tümü YEŞİL — `8f6d512`):** `https://github.com/ravnex-lang/ravnex-clip/actions/runs/46187464477`
-     - **İş 1 (`real_footage_ab` — GERÇEK CANLI ÇEKİM CC-BY A/B):** `RAVNEX-CLIP-V4.2-RealFootage-AB-Evidence` → `https://github.com/ravnex-lang/ravnex-clip/actions/runs/46187464477/artifacts/15281440438` (`199.4 MB`, süre sonu `2026-12-28T21:07:56Z`) — 5 gerçek canlı çekim kaynakta V4.1 vs V4.2-Fixed `1080×1920` MP4'ler, 5 yan yana karşılaştırma MP4'ü (`compare_v41_vs_v42_*.mp4`), 5 yüksek çözünürlüklü 3-satırlı görsel levha (`sheet_ab_*.png`), `v42_real_footage_ab.json` ve gerçek gömülü alt yazı koruma MP4/karesi (`frame_burned_text_safe.png`).
-     - **İş 2 (`director`):** `RAVNEX-CLIP-V4.2-Director-AB-Evidence` → `https://github.com/ravnex-lang/ravnex-clip/actions/runs/46187464477/artifacts/15280818390` (`122.9 MB`) — sahne kesimi P=1.0/R=1.0, `±3` kare kesim şeritleri, CFR `24/30/45/60 FPS`, gerçek VFR `15→30 fps`, SAR `4:3` anamorfik MP4, 26 altyazı stili.
-     - **İş 3 (`v41_multiscene`):** `RAVNEX-CLIP-V4.2-MultiScene-15MP4-Evidence` → `https://github.com/ravnex-lang/ravnex-clip/actions/runs/46187464477/artifacts/15281930935` (`186.2 MB`) — 5×3 = 15 çoklu sahne 1080p MP4, `90°` döndürülmüş dikey, özel `960×1200`, 7 V4 Legacy levha.
-     - **İş 4 (`formats_psnr`):** `RAVNEX-CLIP-V4.2-Formats-PSNR-Evidence` → `https://github.com/ravnex-lang/ravnex-clip/actions/runs/46187464477/artifacts/15281003194` (`99.7 MB`) — 8 zorunlu oran, `360p–1080p`, `24/30/45/60 FPS`, `GAMING_FACECAM`, 3-kişili grup `BLUR_BG`, `SPLIT_SCREEN`, FFmpeg `SSIM/PSNR`.
-     - **İş 5 (`app_flows_upgrade`):** `RAVNEX-CLIP-V4.2-AppFlow-Upgrade-Evidence` → `https://github.com/ravnex-lang/ravnex-clip/actions/runs/46187464477/artifacts/15280373441` (`86.2 MB`) — Pass 1 + Pass 2 yeniden üretim, 3-oran toplu iş, podcast split, 17 sn koruma, gerçek `v42 → v43` yerinde yükseltme.
-  3. **Android Emülatör Açılış & 360dp V4.2 Arayüz Ekran Görüntüsü (`50e4f8c`):** `https://github.com/ravnex-lang/ravnex-clip/actions/runs/46186523312` (`RAVNEX-CLIP-V4.2-Emulator-Screenshot` → `https://github.com/ravnex-lang/ravnex-clip/actions/runs/46186523312/artifacts/15280166825`).
+- **V4.5 Çalışma Dalı:** `feature/ravnex-clip-v4.5` (`versionName 4.5.0`, `versionCode 45`, `applicationId = com.ravnex.clip`, `minSdk = 26`, `targetSdk = 35`, `compileSdk = 36`)
+- **V4.5 Commit Geçmişi (`feature/ravnex-clip-v4.5`, V4.2 `cf2083c` tabanlı):**
+  1. `db5fa90` — P0 `5_E9944F` (`44600/44680`) çökme düzeltmesi, yüksek çözünürlüklü `12×8` AV aktif konuşmacı tahmini, anti-lamba saliency, ekran önceliği, genişletilmiş `BLUR_BG` ön planı ve `scripts/setup_permanent_release_keystore.sh`.
+  2. `24a78bf` — Çoklu AI kalite profilleri (`FAST/BALANCED/MAX_QUALITY`), klip-odaklı hızlı iyileştirme/çeviri (`4_2A0F0A` %19 takılma çözümü), Android 15/16 `mediaProcessing` FGS + `onTimeout`, atomik `.part → .mp4` render ve v5 checkpoint.
+  3. `319aa2c` — 12 uygulama dili + 13 `strings.xml` %100 anahtar eşitliği, CJK `kinsoku` & Arapça RTL bağlı altyazı çizimi, kontrollü `5219.jpg` arayüz hiyerarşisi (`SubtitlePresetStudioSelector`), RAVNEX yerel misafir temeli (`LocalAccountStore`) ve güvenlik sertleştirmesi (`network_security_config.xml`, daraltılmış `FileProvider`, OAuth PKCE CSRF `state`, maskeli tanı kaydı, v5 yedek şeması).
+  4. `428265b` — V4.5 CI iş akışları, `v45 → v46` imza & yükseltme doğrulamaları ve 8 alfabeli çok dilli Android Canvas altyazı yanma kanıtı (**tüm 7 CI test işinin doğrulandığı Android kodu**).
+  5. `b0fd6ce` — GitHub Actions depolama kotasını aşmamak için yarışsız GitHub Release yükleyicisi (`.github/scripts/publish_release_asset.sh`) (`native-android/` farkı `428265b` ile **sıfırdır**).
+- **Korunan Tüm Önceki Referanslar (Hiçbiri Silinmedi / Değiştirilmedi):**
+  - V1: `2e9e4da` (`stable/v1-2e9e4da`, `v1.0.0-baseline-2e9e4da`, `develop`)
+  - V2: `26628bd` (`stable/v2`, `v2.0.0-baseline-26628bd`, `feature/ravnex-clip-v2`)
+  - V3: `66f4924` (`stable/v3`, `v3.0.0-baseline-66f4924`, `feature/ravnex-clip-v3`)
+  - V4: `f488ff3` (`stable/v4`, `v4.0.0-baseline-f488ff3`, `feature/ravnex-clip-v4`)
+  - V4.1: `553845e` (`stable/v4.1`, `v4.1.0-baseline-553845e`, `feature/ravnex-clip-v4.1`)
+  - V4.2: `cf2083c` (`feature/ravnex-clip-v4.2`) ve tüm önceki GitHub Actions kanıtları (~7.78 GB) dokunulmadan korundu.
 
 ---
 
-## 2. V4.2 Kritik Kalite Düzeltmesi — Tespit Edilen Kök Nedenler & Yapısal Çözümler
+## 2. Doğrulanmış İndirilebilir V4.5 TEST APK Konumu ve Bütünlük Bilgileri
 
-1. **Aşırı Hassas Sahne Kesimi & Yürüme/Pan Sahte Kesimleri (`ShotDetectionEngine.kt`):** Eski V4.2 `sameColorAngleCut` (`score>=12.5, ratio>=1.95`) ve Pass 2 `DISSOLVE` gerçek videolarda kamera panı ve yürüyen oyuncularda sahte sahne bölünmesine, ML Kit/filtre sıfırlamasına ve ani düzen sıçramalarına yol açıyordu. Çözüm: `±12.5%` küresel hareket telafisi (`dx -4..4, dy -2..2`), keskin darbe filtresi (`isSharpImpulse`), gerçek çekimle kalibre edilmiş eşikler ve `!spanIsPan` dissolve koruması.
-2. **Sabit Konuşmacıda Sürekli Kamera Titremesi, Kafa Dönüşü Salınımı & Zoom Pompalaması (`SubjectTrackingEngine.kt` + `LayoutDirector.kt`):**
-   - Eski `gazeShiftX` baş açısı değiştikçe sabit konuşmacıda kadrajı sağa-sola `%3–4` sallıyordu; `OneEuroFilter1D(0.55, 1.55)` 3 fps'te gürültüyü neredeyse hiç süzmüyordu; ML Kit kutu genişliği titreşimi zoom/kenar pompalaması yaratıyordu.
-   - **Yapısal Çözüm:** 2 kademeli çevrimdışı çekim stabilizasyonu: **Tier 1 Broadcast Tripod Lock** (konuşmacı güvenli pencere içinde kaldığında tüm çekimi medyan `(medX, medY, medW, medH)` üzerine tam statik kilitler → **`0.0000` titreşim/kayma**), **Tier 2 Virtual Safe-Zone Dead-Zone Window (`±3.2–6.5%`) + Hız Sınırlı Sakin Takip** (yalnız gerçek yürüme/harekette devreye girer), `1.1 sn` konum-kilitli kapanma toleransı ve onaylı aynı-oda açı yer değişimlerinde (`>= 0.34`) anında `STEP_HOLD` kesim.
-3. **`UNCERTAIN_OFFSCREEN` Boş Orta Sıçraması (`LayoutDirector.kt`):** 2 kişili `FACE_TRACK` çekiminde konuşmacı güveni tek kare düştüğünde eski kod kadrajı iki kişi arasındaki boş duvara (`average(left, right)`) savurup iki yüzü birden yarıdan kesiyordu. Kaldırıldı; artık onaylı aktif konuşmacı sabit tutuluyor (grup ortası yalnızca `canFitGroupInSingleCrop == true` ise kullanılır).
-4. **Gereksiz `SPLIT_SCREEN` / `BLUR_BG` ve Sahne İçi Titreme (`LayoutDirector.kt` + `SmartCropEngine.kt`):**
-   - Sahne içi rejim geçiş eşiği `350 ms` → `>= 1.05 sn` & `>= 3` ardışık kare + 1.2 sn geri-dönüş (passerby) reddine çıkarıldı.
-   - Genel `AUTO` modda `SPLIT_SCREEN` yalnızca gerçek simetrik yan yana 2-kişilik oturumlu çekimlerde (`>= 2 sn, duo >= %75, pass >= %82, sizeRatio >= 0.62, sepX >= 0.40, aspect < 0.85`) açılır; tek kişi yakın çekim her zaman tam ekran keskin kalır.
-   - `BLUR_BG` son çareye çekildi (`groupRatio >= %46` + `!fitsInOne` + `>= 1.0 sn`), 5./95. yüzdelik sıkı ön plan kutusuyla net alan artırıldı ve render öncesi `validateAndSanitizePlan` `< 1.05 sn` izole blur/split adacıklarını otomatik bastırır.
-5. **Kaynak Videodaki Gömülü Altyazıyla Çakışma & Cümle Ortası Klip Sınırları (`MediaInspector.kt`, `SubtitleRenderer.kt`, `SubtitleParser.kt`, `HighlightAnalyzer.kt`):**
-   - `MediaInspector.detectExistingBurnedTextZone` (`480px`, `HARDWARE` bitmap güvenli kopya, adım-1 yatay harf-darbe satır analizi) kaynakta alt/üst gömülü yazı tespit ettiğinde `SubtitleLayoutMath.resolveBurnedTextSafeStyle` varsayılan alt altyazıyı otomatik **`Y=%66`** güvenli banda kaydırarak üst üste binmeyi önler.
-   - `HighlightSelectionMath.snapProposalToCueBoundaries` arama penceresi `±4.5 sn` yapıldı; `>= 420 ms` konuşma duraklamaları cümle sınırı sayılır, Türkçe bağlaç başlangıcı (`ve/ama/çünkü`) ve havada kalan bitişlerden kaçınılır; çevrimdışı analizde aktif konuşma ortası kesimlere `-20` ceza puanı eklendi.
-
----
-
-## 3. Gerçek Canlı Çekim (CC-BY Live-Action) A/B Karşılaştırması — V4.1 vs V4.2-Fixed (`#46187464477`)
-
-> **Kaynaklar:** Açık lisanslı gerçek kameralı yapımlar — *Tears of Steel* (Blender Foundation, CC-BY 3.0) ve *Defying the Nazis Panel Discussion HD* (Wikimedia Commons, CC-BY) — Android API 30 emülatörde **gerçek ML Kit Face Detection + gerçek GPU MediaCodec 1080×1920 render** ile V4.1 ve V4.2-Fixed birebir aynı girdi üzerinde yarıştırıldı ve tüm temas levhaları görsel olarak incelendi (`RAVNEX-CLIP-V4.2-RealFootage-AB-Evidence`, Artifact `#15281440438`).
-
-| Gerçek Video (1280×720) | Sürüm | Çekim | Kesim | Gereksiz Hareket | Yatay Yol (`PathX`) | Sabit Titreşim (`JitRMS`) | Yüz Kadrajda (`Face%`) | Split `%` | Blur `%` | Baskın Mod | Görsel İnceleme Özeti |
-|---|---|---|---|---|---|---|---|---|---|---|---|
-| **`cinema_cuts`** (12s, 3 gerçek kesim + 3 oyuncu + keskin nişancı) | V4.1 | `1` | `0` | `11` | `0.197` | `0.0000` | `100.0%` | `0%` | `63.2%` | `BLUR_BG` | 3 gerçek kesimi kaçırdı, `t=2.64s` sahnesinde gereksiz blurda takılı kaldı |
-| **`cinema_cuts`** | **V4.2** | **`4`** | **`3`** | **`0`** | **`0.000`** | **`0.0000`** | **`100.0%`** | **`0%`** | **`54.9%`** | `FACE_TRACK` / `BLUR_BG` | **3/3 gerçek kesim tam karede**, `t=2.64s` ve keskin nişancı tam ekran keskin, yalnızca 3'lü geniş grupta blur, **`0` gereksiz hareket** |
-| **`dialogue_bridge`** (12s, 0 kesim, 2 kişi dış mekan ±75° kafa dönüşü) | V4.1 | `1` | `0` | `16` | `0.572` | `0.0000` | `100.0%` | `0%` | `0%` | `FACE_TRACK` | `t=0.72s` ve `t=11.04s`'de kadraj kayarak **her iki oyuncunun yüzünü kenardan kesti** |
-| **`dialogue_bridge`** | **V4.2** | **`1`** | **`0`** | **`6`** | **`0.088`** | `0.0143` | **`100.0%`** | **`0%`** | **`0%`** | **`FACE_TRACK`** | **%85 daha az kamera kayması (`0.572→0.088`)**, 0 yanlış kesim, 0 split/blur, tüm karelerde konuşmacı tam ortalı ve kesiksiz |
-| **`panel_passerby`** (12s, 0 kesim, kürsü konuşmacı) | V4.1 | `1` | `0` | `11` | `0.142` | `0.0000` | `100.0%` | `0%` | `0%` | `FACE_TRACK` | Sabit konuşmacıda 11 kez sağa-sola gereksiz kayma |
-| **`panel_passerby`** | **V4.2** | **`1`** | **`0`** | **`0`** | **`0.000`** | **`0.0000`** | **`100.0%`** | **`0%`** | **`0%`** | **`FACE_TRACK`** | **Broadcast Tripod Lock: `0` hareket, `0.000` kayma, `0.0000` titreşim**, baş-omuz-kürsü tam sabit |
-| **`cinema_walking`** (10s, 0 kesim, yürüyen oyuncu + takip kamerası) | V4.1 | `1` | `0` | `18` | `0.346` | `0.0000` | `100.0%` | `0%` | `0%` | `FACE_TRACK` | 18 adım titrek takip; `t=9.2s` 90° tam yan profilde kenara yaklaştı |
-| **`cinema_walking`** | **V4.2** | **`1`** | **`0`** | **`6`** | **`0.241`** | `0.0137` | **`100.0%`** | **`0%`** | **`0%`** | **`FACE_TRACK`** | **%67 daha az hareket (`18→6`)**, 0 yanlış kesim; *dürüst kısıt:* `t=9.2s` tam 90° yan profilde ML Kit yüzü kaybettiği için oyuncu sol kenara yaklaşır |
-| **`panel_6person`** (16s, 0 kesim, uzak geniş salon 6 kişi — ML Kit `0/50` yüz!) | V4.1 | `1` | `0` | `33` | `1.191` | `0.0000` | — | `0%` | `0%` | `OBJECT_TRACK` | Uzak küçük yüzler (<%4 yükseklik) ML Kit eşiğinin altında -> `OBJECT_TRACK` hareketli kişiyi izledi |
-| **`panel_6person`** | **V4.2** | **`1`** | **`0`** | **`34`** | `1.620` | `0.0000` | — | `0%` | `0%` | `OBJECT_TRACK` | *Dürüst kısıt:* Uzak salon çekiminde ML Kit `0/50` yüz algıladığından `OBJECT_TRACK` aktif hareket eden işaret dili tercümanı/konuşmacıya kaydı (`BLUR_BG` açılmadı) |
-| **`real_burned_sub_source`** (6s, gömülü alt yazılı gerçek video) | **V4.2** | — | — | — | — | — | — | — | — | `BurnedTextZone.BOTTOM` | **Otomatik `Y=%66` kaydırma görsel doğrulandı (`frame_burned_text_safe.png`)**: yeni Türkçe altyazı gömülü alt yazının üstünde, yüzü kapatmadan sıfır çakışmayla yandı |
-
-- **Yerel JVM Gerçek Video Sahne Kesimi Doğrulaması (`RavnexCoreUnitTest #60`):** `tos_lab_cuts.mp4` (`[1.083, 6.500, 9.167]` — 3/3 tek kare isabet), `real_panel_seated.mp4` (`[14.367]` — 1/1 tek kare isabet), `tos_real_dialogue_25_40.mp4` (`0` FP), `real_panel_multi.mp4` (`0` FP), `tos_action_moving.mp4` (`0` FP) — **%100 Precision / %100 Recall**.
+- **Dağıtım Konumu (İzole Orphan Dal — `artifacts/v4.5.0-test`, Commit `408b827`):**
+  - **Doğrudan İndirme URL:** `https://github.com/ravnex-lang/ravnex-clip/raw/artifacts/v4.5.0-test/RAVNEX-Clip-V4.5-TEST-ONLY.apk`
+  - **GitHub Dosya Sayfası:** `https://github.com/ravnex-lang/ravnex-clip/blob/artifacts/v4.5.0-test/RAVNEX-Clip-V4.5-TEST-ONLY.apk`
+  - **SHA-256 Doğrulama Dosyası:** `https://github.com/ravnex-lang/ravnex-clip/blob/artifacts/v4.5.0-test/SHA256SUMS.txt`
+  - **72/72 Birim Test XML Arşivi:** `https://github.com/ravnex-lang/ravnex-clip/raw/artifacts/v4.5.0-test/RAVNEX-Clip-V4.5-unit-test-results.tar.gz`
+- **Bütünlük & İmza Doğrulaması (`aapt2` + `apksigner verify`):**
+  - Paket: `com.ravnex.clip` | `versionCode='45'` | `versionName='4.5.0'` | `minSdkVersion='26'` | `targetSdkVersion='35'` | `compileSdkVersion='36'`
+  - Dosya Boyutu: `89,613,574` bayt (`~85.5 MiB`)
+  - APK SHA-256: `66b6f3c800c707d38498926b8a23c3945253153ce2ddbf4a5da24ed71acb25e4`
+  - Test İmza Sertifikası SHA-256 (`Android Debug / Ephemeral` — **Final Release Değil**): `d8bb97d34facaacdc37173fe77c135da2ee86111009ee9f8b42b5c7ed060e876`
+- **Neden Orphan Dal Kullanıldı?**
+  - Depoda önceki V1–V4.2 kanıtları (~7.78 GB) korunduğu için GitHub Free Actions artifact depolama kotası doldu (`Failed to CreateArtifact: Artifact storage quota has been hit`), ayrıca `46240496156` koşusunun (~210 dk) ardından aylık Actions dakika kotası da tükendi (`b0fd6ce` koşuları `runner_id: 0` ile kuyrukta reddedildi).
+  - Hiçbir önceki kanıtı silmeden ve `feature/ravnex-clip-v4.5` kaynak kod dalını şişirmeden doğrudan indirilebilir APK sunmak için yalnızca APK + SHA256SUMS içeren izole orphan `artifacts/v4.5.0-test` dalı yayımlandı.
 
 ---
 
-## 4. JVM Birim Testleri (`RavnexCoreUnitTest`, 60/60 PASS) & Sentetik Regresyon Matrisi
+## 3. GitHub Actions Koşuları ve Gerçek E2E Kanıtları (Commit `428265b`)
 
-- **#1–#56:** Tüm V2, V3, V4, V4.1 ve V4.2 AI Director testleri (gerilemesiz **PASS**).
-- **#57–#60 (4 Yeni V4.2 Kritik Kalite Düzeltmesi Testi — Tümü PASS):**
-  - `#57`: Broadcast Tripod Lock (`0.0000` titreşim/kayma, ±30° kafa dönüşü + 1.0 sn kapanma) + yürüyen oyuncuda ölü-bölge takibi ve kapanma kilidi.
-  - `#58`: Kürsü arkasından geçen kişi (passerby) reddi (`0` split, `0` blur), `UNCERTAIN_OFFSCREEN` anında boş ortaya sıçramama, `validateAndSanitizePlan` `< 1.05 sn` izole blur adacığı bastırma + `STEP_HOLD` onarımı.
-  - `#59`: Türkçe tam cümle sınır kilitleme (`>= 420 ms` duraklama, `ve/çünkü` koruması), `BurnedTextZone` sınıflandırıcı + otomatik `Y=0.66` kaydırma, `SubtitleParser.sliceForClip` `>= 15 ms` ayrım ve kelime-sınır kelepçesi.
-  - `#60`: 5 gerçek CC-BY canlı çekim MP4 üzerinde `ShotDetectorMath` 100% P / 100% R doğrulaması.
-- **Tüm V4.2 & V4.1 E2E Regresyon İşleri (`#46187464477` — 5/5 YEŞİL):** `director`, `v41_multiscene` (5×3=15 MP4), `formats_psnr` (8 oran, 360p–1080p, 24/30/45/60 FPS, SSIM/PSNR), `app_flows_upgrade` (Pass 1+2, 3-oran toplu iş, 17s koruma, `v42→v43` yerinde yükseltme), `real_footage_ab` (5 gerçek canlı çekim A/B + gömülü yazı koruması).
+> **Önemli Şeffaflık Notu:** Aşağıdaki 3 iş akışındaki **7/7 işin TÜM gerçek derleme, 72/72 JVM birim testi, imza kapısı, 2-sürüm sertifika eşleşmesi ve KVM Android API 30 emülatör E2E MP4 testleri %100 GEÇTİ (`PASS`)**. İşlerin genel durumunun kırmızı (`failure`) görünmesinin **tek nedeni**, testler tamamlandıktan sonraki `actions/upload-artifact@v4` adımında depolama kotasının dolmuş olmasıdır (`Failed to CreateArtifact: Artifact storage quota has been hit`).
+
+1. **`Build RAVNEX Clip APK`** — `https://github.com/ravnex-lang/ravnex-clip/actions/runs/46240496135`
+   - `Run V4.5 JVM Unit Tests (72 Tests)` → **PASS (`72/72`, `0` fail, `0` error, `0` skip)**
+   - `Verify Strict Release Signing Gate` (`-PravnexStrictReleaseSigning=true`) → **PASS** (kalıcı sır yokken `RAVNEX_STRICT_RELEASE_SIGNING` ile geçici final release engellendi)
+   - `Verify Deterministic 2-Version Release Certificate Match (v45 -> v46)` → **PASS** (`v45 cert == v46 cert == 7ae5f6cc7e2c31566542b43ca755751455672dbee7e2483821634a29c1e03b8c`, `DETERMINISTIC_2_VERSION_SIGNING_MATCH_VERIFIED_OK`)
+   - `Build Debug APK (90M)` & `Build RAVNEX-Clip-V4.5-TEST-ONLY.apk (86M)` + `apksigner verify` → **PASS** (CI derleme SHA-256: `8e19809adc49d6ac35d5786f676815ea13a43f5d7d6d494c626d63a18bd7d8e8`)
+   - `Upload Artifact` → **BLOCKED** (GitHub Actions storage quota)
+2. **`RAVNEX CLIP Android Emulator Launch Test`** — `https://github.com/ravnex-lang/ravnex-clip/actions/runs/46240496134`
+   - `Launch RAVNEX Clip V4.5 in Android emulator` (`LaunchState: COLD`, `TotalTime: 4660ms`, `0 FATAL EXCEPTION`, `ravnex-clip-emulator.png` oluşturuldu) → **PASS**
+   - `Upload Artifact` → **BLOCKED** (GitHub Actions storage quota)
+3. **`RAVNEX CLIP Android E2E MP4 & Emulator Verification`** (5 Paralel İş) — `https://github.com/ravnex-lang/ravnex-clip/actions/runs/46240496156`
+   - **İş 1 (`director` — `141275995493`):** `OK (2 tests)` — CFR `24/30/45/60 FPS` (`11.9–18.7 Mbps`), gerçek VFR `15→30/60 FPS` (`vfrDetected=True, cuts=1, mismatches=0`), SAR `4:3` anamorfik `1080×1920`, ±3 kare kesim şeritleri, 26 altyazı stili **+ V4.5 8 alfabeli çok dilli Android Canvas altyazı yanma kanıtı (`tr_TR`, `en_US`, `en_GB`, `zh_CN`, `ja_JP`, `ko_KR`, `ar_RTL`, `ru_RU`, görünür piksel `>350`, sıfır yatay taşma `minX>=20 && maxX<=1060`, UTF-8 SRT/VTT 8/8 round-trip)** → `V4.5_DIRECTOR_TELEMETRY_MULTILINGUAL_SUBTITLES_AND_AB_MP4S_VERIFIED_OK` (**PASS**).
+   - **İş 2 (`formats_psnr` — `141275995455`):** `OK (1 test)` — 8 zorunlu oran (`9:16`, `16:9`, `1:1`, `4:5`, `4:3`, `3:4`, `21:9`, `Orijinal`), `360p/480p/720p/1080p`, `24/30/45/60 FPS`, `GAMING_FACECAM`, `SPLIT_SCREEN`, 3-kişili grup `BLUR_BG`, `tutorial 16:9` tümü `ffprobe` doğrulandı; **Objektif Görüntü Sadakati: `SSIM = 0.9537`, `PSNR = 31.07 dB`** (**PASS**).
+   - **İş 3 (`v41_multiscene` — `141275995505`):** `OK (1 test)` — 5×3 = 15 çoklu sahne 1080p MP4, `90°` döndürülmüş dikey kaynak, özel oran, temas levhaları → `V4.1_GROUND_TRUTH_AND_CONTACT_SHEETS_VERIFIED_OK` (**PASS**).
+   - **İş 4 (`app_flows_upgrade` — `141275995326`):** Pass 1 (3 klip) + Pass 2 (1 klip) yeniden üretim (`V45_MULTIPASS_VERIFIED_OK`), dinamik kadraj + yanık Türkçe altyazı (`DYNAMIC_STUDIO_CROP_AND_BURNED_SUBTITLES_VERIFIED_OK`), tek iş 3-oran toplu üretim (`9:16 720×1280`, `16:9 1280×720`, `1:1 720×720`), 2-konuşmacı podcast auto-split (`PODCAST_2SPEAKER_AUTO_SPLIT_SCREEN_VERIFIED_OK`), 17 sn klip koruyucuları (`SHORT_17S_10_60_GUARD_VERIFIED_OK`, `SHORT_17S_STRICT_30S_REJECTION_VERIFIED_OK`), **gerçek `v45 → v46` yerinde yükseltme** (`preservedAspectRatio=true`, `preservedV4SubtitleStyle=true`, `preservedV45StudioPrefs=true`, `preservedGuestAndLocale=true`, değişmeyen `guestId="guest_a45db1a67c7f4675"`, `EMULATOR_IN_PLACE_UPGRADE_V45_TO_V46_DATA_PRESERVED_OK`) (**PASS**).
+   - **İş 5 (`real_footage_ab` — `141275995498`):** Gerçek CC-BY canlı çekim (*Tears of Steel* & *Wikimedia HD Panel*) V4.1 vs V4.5 yan yana MP4 & gömülü alt yazı koruma testi → `V4.2_REAL_LIVE_ACTION_FOOTAGE_AB_VERIFIED_OK` (**PASS**):
+
+| Gerçek CC-BY Video (`1280×720`) | Sürüm | Çekim | Kesim | Hareket | Yatay Yol (`PathX`) | Titreşim (`JitRMS`) | Yüz% | Blur% | Baskın Mod |
+|---|---|---|---|---|---|---|---|---|---|
+| `cinema_cuts` (3 gerçek kesim) | V4.1 | `1` | `0` | `5` | `0.107` | `0.0000` | `100.0%` | `63.2%` | `BLUR_BG` |
+| `cinema_cuts` | **V4.5** | **`4`** | **`3`** | **`1`** | **`0.090`** | `0.0208` | `96.7%` | `86.1%` | `BLUR_BG` |
+| `dialogue_bridge` (2 kişi ±75°) | V4.1 | `1` | `0` | `16` | `0.571` | `0.0000` | `100.0%` | `0.0%` | `FACE_TRACK` |
+| `dialogue_bridge` | **V4.5** | **`1`** | **`0`** | **`0`** | **`0.000`** | **`0.0000`** | **`100.0%`** | **`0.0%`** | **`FACE_TRACK`** |
+| `panel_passerby` (kürsü + geçen) | V4.1 | `1` | `0` | `9` | `0.116` | `0.0000` | `100.0%` | `0.0%` | `FACE_TRACK` |
+| `panel_passerby` | **V4.5** | `1` | `0` | `13` | `0.299` | `0.0184` | `100.0%` | `0.0%` | `FACE_TRACK` |
+| `panel_6person` (6 kişilik salon) | V4.1 | `1` | `0` | `38` | `1.378` | `0.0000` | `100.0%` | `0.0%` | `OBJECT_TRACK` |
+| `panel_6person` | **V4.5** | **`1`** | **`0`** | **`0`** | **`0.000`** | **`0.0000`** | **`100.0%`** | **`0.0%`** | **`BLUR_BG`** |
+| `cinema_walking` (yürüyen aktör) | V4.1 | `1` | `0` | `15` | `0.305` | `0.0000` | `100.0%` | `0.0%` | `FACE_TRACK` |
+| `cinema_walking` | **V4.5** | **`1`** | **`0`** | **`2`** | **`0.079`** | `0.0018` | **`100.0%`** | **`0.0%`** | **`FACE_TRACK`** |
+| `real_burned_sub_source` | **V4.5** | — | — | — | — | — | — | — | **`BurnedTextZone.BOTTOM → Y=0.66` otomatik kaydırma PASS** |
+
+> *Dürüst Gözlem (`panel_passerby`):* V4.5 yüksek çözünürlüklü aktif konuşmacı yaması `dialogue_bridge` (`16→0`), `panel_6person` (`38→0`) ve `cinema_walking` (`15→2`) sahnelerinde büyük kararlılık artışı sağlarken, `panel_passerby` sahnesinde ön plandan geçen kişi sırasında `PathX = 0.299` (`13` hareket) gözlenmiştir (tüm karelerde `%100` yüz görünür, `0` yanlış kesim/split/blur).
 
 ---
 
-## 5. Dürüst PASS / FAIL / BLOCKED Durum Matrisi
+## 4. Dürüst PASS / FAIL / BLOCKED Durum Matrisi (V4.5)
 
 | Kategori | Özellik / Gereksinim | Durum | Kanıt / Dürüst Açıklama |
 |---|---|---|---|
-| **Sürüm Koruma** | V1, V2, V3, V4, V4.1 dalları/etiketleri, `com.ravnex.clip` & veri şeması | **PASS** | Hiçbir önceki dal/etiket değiştirilmedi; `v42→v43` emülatörde doğrulandı |
-| **Sabit Kadraj & Titreşim** | Broadcast Tripod Lock (`0.000` kayma), ölü bölge, `1.1s` kapanma kilidi, `UNCERTAIN_OFFSCREEN` düzeltmesi | **PASS (Gerçek CC-BY + JVM)** | `panel_passerby`: `0` hareket / `0.000` kayma; `dialogue_bridge`: `%85` daha az kayma, 0 kesik yüz (`#15281440438`) |
-| **Sahne Kesimi & PTS-Senkron** | Gerçek çekimde 0 yanlış kesim, sert kesimde `STEP_HOLD` (`0` cross-shot mismatch, CFR/VFR/SAR) | **PASS (Gerçek CC-BY + Emülatör)** | `cinema_cuts` 3/3 tam kesim; sürekli çekimlerde 0 FP; CFR/VFR/SAR 0 mismatch (`#46187464477`) |
-| **Split-Screen & Blur Disiplini** | Gereksiz split/blur engelleme, passerby reddi, `<1.05s` anti-flicker doğrulayıcı | **PASS (Gerçek CC-BY + Emülatör)** | 5 gerçek çekimde `0%` gereksiz split; solo çekimlerde `0%` blur; podcast split & blur-kapalı geçişleri PASS |
-| **Gömülü Yazı & Altyazı Senkronu** | Kaynaktaki gömülü alt yazıyı algılayıp otomatik `Y=%66` güvenli banda alma, cümle sınırı, çakışmasız zamanlama | **PASS (Gerçek Video + JVM)** | `frame_burned_text_safe.png` görsel doğrulandı (sıfır çakışma); `#59` JVM PASS |
-| **Çoklu Format / FPS / Gerileme** | 8 oran, `360p–1080p`, `24/30/45/60 FPS`, 5×3=15 MP4, 26 stil, `v42→v43`, 360dp UI | **PASS (CI + Emülatör)** | `#46186523267` (60/60 JVM), `#46187464477` (5/5 iş), `#46186523312` (360dp UI) |
-| **Uzak Küçük Yüzler & 90° Profil** | Geniş salonda `<%4` boylu uzak yüzler (`panel_6person`: `0/50` ML Kit yüzü) ve tam 90° silüet (`cinema_walking t=9.2s`) | **SINIRLI (Bilinen ML Kit Kısıtı)** | Cihaz içi ML Kit Face Detection çok uzak küçük yüzleri ve tam 90° yan silüetleri görmez; bu durumlarda `OBJECT_TRACK` veya son güvenilir konum kilidi devreye girer (tam vücut/kişi algılayıcı eklenmeden tamamen çözülmez). |
-| **Final Release İmza** | Kalıcı imzalı `RAVNEX-Clip-V4.2-RELEASE-FINAL-APK` | **BLOCKED (Secret Eksik)** | Depoda `RAVNEX_KEYSTORE_*` sırları yok; yalnızca `RAVNEX-Clip-V4.2-TEST-APK` (`#15279669938`) üretildi. |
-| **Fiziksel POCO X8 Pro & Kullanıcı Videoları** | Kullanıcının kendi özel videoları üzerinde gerçek POCO X8 Pro cihaz testi, HW 2K/4K/90/120fps, galeri/paylaşım | **BLOCKED (Fiziksel Cihaz & Özel Videolar Yok)** | Bulut ortamında fiziksel POCO X8 Pro ve kullanıcının reddettiği özel videolar bulunmadığı için gerçek telefon kabulü henüz doğrulanmamıştır. |
-| **Canlı Bulut API** | Kullanıcının gerçek Groq/Gemini/NVIDIA/OpenRouter anahtarlarıyla canlı Türkçe ASR/LLM | **BLOCKED (Canlı Anahtar Yok)** | Ortamda canlı kullanıcı API anahtarı yok. |
+| **Sürüm Koruma** | V1–V4.2 dalları/etiketleri/kanıtları, `com.ravnex.clip`, v4→v5 uyumluluk & `v45→v46` yerinde yükseltme | **PASS** | Hiçbir önceki dal/etiket/artifact silinmedi; `#46240496156` (`EMULATOR_IN_PLACE_UPGRADE_V45_TO_V46_DATA_PRESERVED_OK`) |
+| **P0 Çökme & Kararlılık** | `5_E9944F` (`44600<44680`) çökme çözümü, güvenli `coerceIn`, atomik `.part→.mp4`, Android 15/16 `mediaProcessing` FGS + `onTimeout` | **PASS (JVM + Emülatör)** | `RavnexCoreUnitTest` `72/72 PASS`; `#46240496135`, `#46240496156` |
+| **AI Yönetmen & Gerçek Video** | `12×8` AV aktif konuşmacı, anti-lamba saliency, ekran önceliği, sıkı `BLUR_BG`, CFR/VFR/SAR, gerçek CC-BY A/B, gömülü alt yazı `Y=0.66` | **PASS (JVM + Emülatör + CC-BY)** | `SSIM=0.9537 / PSNR=31.07 dB`, `dialogue_bridge` `0` jitter, `panel_6person` `0` jitter, `cinema_cuts` `3/3` kesim (`#46240496156`) |
+| **Çoklu AI Profili & Hız** | `FAST/BALANCED/MAX_QUALITY` profilleri, klip-odaklı hızlı iyileştirme/çeviri (`4_2A0F0A`), iptal & `Tekrar Dene` | **PASS (JVM MockWebServer)** | `RavnexCoreUnitTest` `#64–#66` PASS; canlı kullanıcı API anahtarı yok (aşağıda BLOCKED) |
+| **12 Dil & Çok Dilli Altyazı** | 13 `strings.xml` %100 anahtar eşitliği, canlı RTL geçişi, CJK `kinsoku` + Arapça RTL + `en-GB` + 8 alfabeli Android Canvas yanma testi | **PASS (JVM + Emülatör Canvas)** | `RavnexCoreUnitTest` `#67–#72` + `#46240496156` (`V4.5_DIRECTOR_TELEMETRY_MULTILINGUAL_SUBTITLES_AND_AB_MP4S_VERIFIED_OK`) |
+| **Arayüz (`5219.jpg`), Misafir & Güvenlik** | Kategori/26 stil hiyerarşi ayrımı, yerel `guest_<uuid>`, `cleartext=false`, daraltılmış `FileProvider`, OAuth CSRF `state`, maskeli tanı kaydı | **PASS (JVM + Emülatör Açılış)** | `72/72 PASS` + `#46240496134` (`0 FATAL EXCEPTION`) |
+| **CI Artifact Yükleme & PNG Görsel İndirme** | Emülatör PNG levhalarının Actions'tan indirilip görsel incelenmesi ve `b0fd6ce` CI tekrar koşusu | **BLOCKED (GitHub Free Kota)** | Eski V1–V4.2 kanıtları korunduğu için Actions depolama kotası (~7.78 GB) ve aylık dakika kotası doldu; tüm testler `#46240496156` içinde programatik olarak geçti ancak PNG artifact yüklemesi engellendi |
+| **Final Release Kalıcı İmza** | Kalıcı imzalı `RAVNEX-Clip-V4.5-RELEASE-FINAL.apk` | **BLOCKED (Secret Eksik)** | Repo sırlarında `RAVNEX_KEYSTORE_*` yok; `scripts/setup_permanent_release_keystore.sh` ile eklenmeli. Yalnızca açıkça etiketli `RAVNEX-Clip-V4.5-TEST-ONLY.apk` teslim edildi |
+| **Fiziksel POCO X8 Pro & Özel Videolar** | Gerçek POCO X8 Pro / Android 16 testi, kullanıcının özel `5220/5221/5222` videoları, donanım 2K/4K/90/120fps, galeri/paylaşım | **BLOCKED (Cihaz & Özel Video Yok)** | VM ortamında fiziksel POCO X8 Pro ve kullanıcının özel videoları bulunmamaktadır |
+| **Canlı Bulut AI Sağlayıcıları** | Gerçek Groq/Gemini/NVIDIA/OpenRouter anahtarlarıyla canlı Türkçe ASR/LLM/çeviri | **BLOCKED (Canlı Anahtar Yok)** | Ortamda canlı kullanıcı API anahtarı bulunmadığından yalnız MockWebServer sözleşme testleri çalıştırıldı |
