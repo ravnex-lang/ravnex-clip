@@ -400,7 +400,14 @@ object LayoutDirector {
                     val uniform25Hz = com.ravnex.clip.ml.LrAsdOnnxEngine.buildUniform25HzTrackCrops(
                         shotStartUs, shotEndUs, cropsWithPts
                     )
-                    val res = com.ravnex.clip.ml.LrAsdOnnxEngine.inferTrackWindow(shotPcm, uniform25Hz) ?: continue
+                    val res = try {
+                        com.ravnex.clip.ml.LrAsdOnnxEngine.inferTrackWindow(shotPcm, uniform25Hz)
+                    } catch (e: Exception) {
+                        if (e is java.util.concurrent.CancellationException) throw e
+                        android.util.Log.w("RavnexASD", "Neural inference failed; using AV fallback: ${e.javaClass.simpleName}")
+                        null
+                    } ?: continue
+                    if (res.speakingProbs.isEmpty() || res.speakingProbs.any { !it.isFinite() || it < 0f || it > 1f }) continue
                     val mapped = HashMap<Long, Float>()
                     for (ob in tr.observations) {
                         val relSec = ((ob.ptsUs - shotStartUs).coerceAtLeast(0L) / 1_000_000.0)
