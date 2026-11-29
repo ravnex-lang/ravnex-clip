@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
@@ -136,32 +136,38 @@ jobs:
         if: always()
         shell: bash
         run: shred -u /tmp/ravnex-release.keystore 2>/dev/null || rm -f /tmp/ravnex-release.keystore
-      - name: Upload Permanent Release Final APK
-        if: env.HAS_PERMANENT_KEYSTORE == 'true'
-        uses: actions/upload-artifact@v4
-        with:
-          name: RAVNEX-Clip-V4.5-RELEASE-FINAL-APK
-          path: native-android/app/build/outputs/apk/release/app-release.apk
-          if-no-files-found: error
-          retention-days: 90
-      - name: Upload Clearly Labeled V4.5 TEST APK (Ephemeral Signing - Not Final Release)
-        if: env.HAS_PERMANENT_KEYSTORE != 'true'
-        uses: actions/upload-artifact@v4
-        with:
-          name: RAVNEX-Clip-V4.5-TEST-APK
-          path: native-android/app/build/outputs/apk/release/RAVNEX-Clip-V4.5-TEST-ONLY.apk
-          if-no-files-found: error
-          retention-days: 90
-      - uses: actions/upload-artifact@v4
-        with:
-          name: RAVNEX-Clip-V4.5-debug-APK
-          path: native-android/app/build/outputs/apk/debug/app-debug.apk
-          if-no-files-found: error
-          retention-days: 90
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: RAVNEX-Clip-V4.5-unit-test-results
-          path: native-android/app/build/test-results/testDebugUnitTest/
-          if-no-files-found: warn
-          retention-days: 30
+      - name: Publish V4.5 Release/Test APKs & Unit Test Results to GitHub Release
+        if: always() && github.event_name != 'pull_request'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          chmod +x .github/scripts/publish_release_asset.sh
+          mkdir -p /tmp/v45-release-assets
+          ASSETS=()
+          if [ "${HAS_PERMANENT_KEYSTORE:-false}" = "true" ]; then
+            TAG="v4.5.0"
+            export IS_FINAL_RELEASE="true"
+            if [ -f native-android/app/build/outputs/apk/release/app-release.apk ]; then
+              cp native-android/app/build/outputs/apk/release/app-release.apk /tmp/v45-release-assets/RAVNEX-Clip-V4.5-RELEASE-FINAL.apk
+              ASSETS+=(/tmp/v45-release-assets/RAVNEX-Clip-V4.5-RELEASE-FINAL.apk)
+            fi
+          else
+            TAG="v4.5.0-test"
+            export IS_FINAL_RELEASE="false"
+            if [ -f native-android/app/build/outputs/apk/release/RAVNEX-Clip-V4.5-TEST-ONLY.apk ]; then
+              cp native-android/app/build/outputs/apk/release/RAVNEX-Clip-V4.5-TEST-ONLY.apk /tmp/v45-release-assets/RAVNEX-Clip-V4.5-TEST-ONLY.apk
+              ASSETS+=(/tmp/v45-release-assets/RAVNEX-Clip-V4.5-TEST-ONLY.apk)
+            fi
+          fi
+          if [ -f native-android/app/build/outputs/apk/debug/app-debug.apk ]; then
+            cp native-android/app/build/outputs/apk/debug/app-debug.apk /tmp/v45-release-assets/RAVNEX-Clip-V4.5-debug.apk
+            ASSETS+=(/tmp/v45-release-assets/RAVNEX-Clip-V4.5-debug.apk)
+          fi
+          if [ -d native-android/app/build/test-results/testDebugUnitTest ]; then
+            tar -czf /tmp/v45-release-assets/RAVNEX-Clip-V4.5-unit-test-results.tar.gz -C native-android/app/build/test-results testDebugUnitTest
+            ASSETS+=(/tmp/v45-release-assets/RAVNEX-Clip-V4.5-unit-test-results.tar.gz)
+          fi
+          test "${#ASSETS[@]}" -gt 0
+          bash .github/scripts/publish_release_asset.sh "$TAG" "${ASSETS[@]}"

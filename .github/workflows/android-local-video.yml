@@ -7,9 +7,10 @@ on:
       - 'native-android/**'
       - '.github/workflows/android-local-video.yml'
       - '.github/scripts/offline_mp4_test.sh'
+      - '.github/scripts/publish_release_asset.sh'
       - 'verification/fixtures/**'
 permissions:
-  contents: read
+  contents: write
 jobs:
   mp4:
     name: "V4.5 E2E — ${{ matrix.label }}"
@@ -358,15 +359,23 @@ jobs:
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
           script: bash .github/scripts/offline_mp4_test.sh ${{ matrix.suite }}
-      - name: "Upload ${{ matrix.artifact }}"
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: ${{ matrix.artifact }}
-          path: |
-            /tmp/ravnex-evidence/
-          if-no-files-found: warn
-          retention-days: 30
+      - name: "Publish ${{ matrix.artifact }} to GitHub Release"
+        if: always() && github.event_name != 'pull_request'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          chmod +x .github/scripts/publish_release_asset.sh
+          if [ -d /tmp/ravnex-evidence ] && [ -n "$(ls -A /tmp/ravnex-evidence 2>/dev/null)" ]; then
+            tar -czf "/tmp/${{ matrix.artifact }}.tar.gz" -C /tmp/ravnex-evidence .
+            ASSETS=("/tmp/${{ matrix.artifact }}.tar.gz")
+            if [ -f /tmp/ravnex-evidence/v42/v45_multilingual_subtitles_sheet.png ]; then
+              cp /tmp/ravnex-evidence/v42/v45_multilingual_subtitles_sheet.png /tmp/V4.5-multilingual-subtitles-sheet.png
+              ASSETS+=(/tmp/V4.5-multilingual-subtitles-sheet.png)
+            fi
+            bash .github/scripts/publish_release_asset.sh "v4.5.0-test" "${ASSETS[@]}"
+          fi
 
   app_flows_upgrade:
     name: V4.5 Full App Multi-Clip, Multi-Format Batch, Podcast Split, 17s Guard & v45->v46 Upgrade
@@ -470,20 +479,30 @@ jobs:
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
           script: bash .github/scripts/offline_mp4_test.sh app_flows
-      - name: Upload V4.5 App-Flow Multi-Clip, Batch, Podcast & v45->v46 Upgrade Evidence
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: RAVNEX-CLIP-V4.5-AppFlow-Upgrade-Evidence
-          path: |
-            /tmp/ravnex-evidence/
-          if-no-files-found: warn
-          retention-days: 30
+      - name: Publish V4.5 App-Flow Multi-Clip, Batch, Podcast & v45->v46 Upgrade Evidence to GitHub Release
+        if: always() && github.event_name != 'pull_request'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          chmod +x .github/scripts/publish_release_asset.sh
+          if [ -d /tmp/ravnex-evidence ] && [ -n "$(ls -A /tmp/ravnex-evidence 2>/dev/null)" ]; then
+            tar -czf /tmp/RAVNEX-CLIP-V4.5-AppFlow-Upgrade-Evidence.tar.gz -C /tmp/ravnex-evidence .
+            ASSETS=(/tmp/RAVNEX-CLIP-V4.5-AppFlow-Upgrade-Evidence.tar.gz)
+            if [ -f /tmp/ravnex-evidence/upgrade_probe_v45_seed.json ]; then
+              ASSETS+=(/tmp/ravnex-evidence/upgrade_probe_v45_seed.json)
+            fi
+            if [ -f /tmp/ravnex-evidence/upgrade_probe_v46_verify.json ]; then
+              ASSETS+=(/tmp/ravnex-evidence/upgrade_probe_v46_verify.json)
+            fi
+            bash .github/scripts/publish_release_asset.sh "v4.5.0-test" "${ASSETS[@]}"
+          fi
 
   real_footage_ab:
     name: V4.5 Real Live-Action Footage A/B (Cinema Cuts, Dialogue, Passerby, 6-Person Panel, Walking & Burned-Text Guard)
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 55
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -563,12 +582,23 @@ jobs:
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
           script: bash .github/scripts/offline_mp4_test.sh real_footage_ab
-      - name: Upload RAVNEX-CLIP-V4.5-RealFootage-AB-Evidence
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: RAVNEX-CLIP-V4.5-RealFootage-AB-Evidence
-          path: |
-            /tmp/ravnex-evidence/
-          if-no-files-found: warn
-          retention-days: 30
+      - name: Publish RAVNEX-CLIP-V4.5-RealFootage-AB-Evidence to GitHub Release
+        if: always() && github.event_name != 'pull_request'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          chmod +x .github/scripts/publish_release_asset.sh
+          if [ -d /tmp/ravnex-evidence ] && [ -n "$(ls -A /tmp/ravnex-evidence 2>/dev/null)" ]; then
+            tar -czf /tmp/RAVNEX-CLIP-V4.5-RealFootage-AB-Evidence.tar.gz -C /tmp/ravnex-evidence .
+            ASSETS=(/tmp/RAVNEX-CLIP-V4.5-RealFootage-AB-Evidence.tar.gz)
+            for preview in real_ab/sheet_ab_cinema_cuts.png real_ab/sheet_ab_dialogue_bridge.png real_ab/frame_burned_text_safe.png v42_real_footage_ab.json; do
+              if [ -f "/tmp/ravnex-evidence/$preview" ]; then
+                base="$(basename "$preview")"
+                cp "/tmp/ravnex-evidence/$preview" "/tmp/V4.5-${base}"
+                ASSETS+=("/tmp/V4.5-${base}")
+              fi
+            done
+            bash .github/scripts/publish_release_asset.sh "v4.5.0-test" "${ASSETS[@]}"
+          fi

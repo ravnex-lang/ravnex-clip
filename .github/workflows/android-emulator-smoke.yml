@@ -6,8 +6,9 @@ on:
     paths:
       - 'native-android/**'
       - '.github/workflows/android-emulator-smoke.yml'
+      - '.github/scripts/publish_release_asset.sh'
 permissions:
-  contents: read
+  contents: write
 jobs:
   launch:
     runs-on: ubuntu-latest
@@ -57,13 +58,23 @@ jobs:
             ! grep -q 'FATAL EXCEPTION' /tmp/ravnex-logcat.txt
             test -s /tmp/ravnex-activity.txt
             test -s /tmp/ravnex-clip-emulator.png
-      - name: Upload emulator UI screenshot
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: RAVNEX-CLIP-V4.5-Emulator-Screenshot
-          path: |
-            /tmp/ravnex-clip-emulator.png
-            /tmp/ravnex-logcat.txt
-          if-no-files-found: warn
-          retention-days: 14
+      - name: Publish V4.5 emulator UI screenshot & logcat to GitHub Release
+        if: always() && github.event_name != 'pull_request'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          chmod +x .github/scripts/publish_release_asset.sh
+          ASSETS=()
+          if [ -f /tmp/ravnex-clip-emulator.png ]; then
+            cp /tmp/ravnex-clip-emulator.png /tmp/RAVNEX-CLIP-V4.5-emulator-screenshot.png
+            ASSETS+=(/tmp/RAVNEX-CLIP-V4.5-emulator-screenshot.png)
+          fi
+          if [ -f /tmp/ravnex-logcat.txt ]; then
+            cp /tmp/ravnex-logcat.txt /tmp/RAVNEX-CLIP-V4.5-emulator-logcat.txt
+            ASSETS+=(/tmp/RAVNEX-CLIP-V4.5-emulator-logcat.txt)
+          fi
+          if [ "${#ASSETS[@]}" -gt 0 ]; then
+            bash .github/scripts/publish_release_asset.sh "v4.5.0-test" "${ASSETS[@]}"
+          fi
