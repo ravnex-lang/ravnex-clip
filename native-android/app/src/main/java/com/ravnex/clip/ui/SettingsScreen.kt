@@ -19,6 +19,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -62,6 +63,10 @@ fun SettingsScreen(
     var vaultOptIn by remember { mutableStateOf(false) }
     var vaultPass1 by remember { mutableStateOf("") }
     var vaultPass2 by remember { mutableStateOf("") }
+    val selectedAppLanguage by com.ravnex.clip.i18n.AppLocaleManager.selectedLanguage.collectAsState()
+    var localProfile by remember { mutableStateOf(com.ravnex.clip.account.LocalAccountStore.getOrCreateProfile(context)) }
+    var guestNameDraft by remember(localProfile.guestId) { mutableStateOf(localProfile.displayName) }
+    var diagText by remember { mutableStateOf(com.ravnex.clip.storage.DiagnosticLogStore.readAll(context)) }
 
     if (showHelpDialog) {
         HelpCenterDialog(
@@ -86,13 +91,100 @@ fun SettingsScreen(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                "Ayarlar ve Tanılama",
+                com.ravnex.clip.i18n.appStr(com.ravnex.clip.R.string.settings_title),
                 color = RavnexColors.TextPrimary,
                 fontSize = 21.sp,
                 fontWeight = FontWeight.Bold
             )
             OutlinedButton(onClick = { showHelpDialog = true }) {
-                Text("? Yardım Rehberi", fontSize = 11.sp, color = RavnexColors.Accent)
+                Text(com.ravnex.clip.i18n.appStr(com.ravnex.clip.R.string.studio_guide_short), fontSize = 11.sp, color = RavnexColors.Accent)
+            }
+        }
+
+        // V4.5 12-Language App Selector (Persisted, Live Switch without Killing Active Render Jobs, RTL for Arabic!)
+        SectionCard(
+            title = com.ravnex.clip.i18n.appStr(com.ravnex.clip.R.string.settings_language_title),
+            subtitle = com.ravnex.clip.i18n.appStr(com.ravnex.clip.R.string.settings_language_subtitle)
+        ) {
+            ChoiceChipRow(
+                items = com.ravnex.clip.i18n.AppLanguage.entries,
+                selected = selectedAppLanguage,
+                label = { lang ->
+                    if (lang.isRtl) "${lang.nativeLabel} (RTL)" else lang.nativeLabel
+                },
+                onSelect = { lang ->
+                    val busy = ClipPipelineController.state.value.isBusy
+                    com.ravnex.clip.i18n.AppLocaleManager.setLanguage(
+                        context = context,
+                        language = lang,
+                        allowSystemLocaleSync = !busy
+                    )
+                }
+            )
+        }
+
+        // V4.5 Local Guest Profile & RAVNEX Core Foundation (NO fake login / NO V5 cloud sync)
+        SectionCard(
+            title = com.ravnex.clip.i18n.appStr(com.ravnex.clip.R.string.settings_guest_title),
+            subtitle = com.ravnex.clip.i18n.appStr(com.ravnex.clip.R.string.settings_guest_subtitle)
+        ) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                StatusPill("ID: ${localProfile.guestId}", RavnexColors.Purple)
+                StatusPill("Mod: Yerel Misafir", RavnexColors.Success)
+                StatusPill("Core: ${com.ravnex.clip.account.V45LocalCoreContractStub.apiContractVersion}", RavnexColors.TextSecondary)
+            }
+            Spacer(Modifier.height(8.dp))
+            OutlinedTextField(
+                value = guestNameDraft,
+                onValueChange = { guestNameDraft = it },
+                label = { Text("Yerel Stüdyo Adı") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+            Spacer(Modifier.height(6.dp))
+            OutlinedButton(
+                onClick = {
+                    localProfile = com.ravnex.clip.account.LocalAccountStore.updateDisplayName(context, guestNameDraft)
+                    ClipPipelineController.postToast("Yerel profil adı güncellendi ✓")
+                },
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(com.ravnex.clip.i18n.appStr(com.ravnex.clip.R.string.settings_guest_save_name), fontSize = 12.sp, color = RavnexColors.TextPrimary)
+            }
+        }
+
+        // V4.5 Redacted Local Diagnostics Log
+        SectionCard(
+            title = com.ravnex.clip.i18n.appStr(com.ravnex.clip.R.string.settings_diagnostics_title),
+            subtitle = com.ravnex.clip.i18n.appStr(com.ravnex.clip.R.string.settings_diagnostics_subtitle)
+        ) {
+            val previewLines = remember(diagText) {
+                diagText.lines().filter { it.isNotBlank() }.takeLast(6).joinToString("\n")
+                    .ifBlank { "Kayıtlı hata veya uyarı olayı yok." }
+            }
+            Text(previewLines, color = RavnexColors.TextSecondary, fontSize = 10.sp)
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                OutlinedButton(
+                    onClick = {
+                        diagText = com.ravnex.clip.storage.DiagnosticLogStore.readAll(context)
+                        val file = com.ravnex.clip.storage.DiagnosticLogStore.exportRedactedLogFile(context)
+                        GallerySaver.shareFile(context, file, "text/plain", "RAVNEX Clip Maskeli Tanılama Günlüğü")
+                    },
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text(com.ravnex.clip.i18n.appStr(com.ravnex.clip.R.string.settings_diagnostics_export), fontSize = 11.sp, color = RavnexColors.Purple)
+                }
+                OutlinedButton(
+                    onClick = {
+                        com.ravnex.clip.storage.DiagnosticLogStore.clear(context)
+                        diagText = ""
+                        ClipPipelineController.postToast("Tanılama günlüğü temizlendi.")
+                    },
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text(com.ravnex.clip.i18n.appStr(com.ravnex.clip.R.string.settings_diagnostics_clear), fontSize = 11.sp, color = RavnexColors.TextSecondary)
+                }
             }
         }
 
@@ -282,7 +374,7 @@ fun SettingsScreen(
         }
 
         SectionCard(
-            title = "İmza Durumu, Sürüm ve Geri Dönüş (V1 / V2 / V3 / V4)",
+            title = "İmza Durumu, Sürüm ve Geri Dönüş (V1 / V2 / V3 / V4 / V4.2 / V4.5)",
             subtitle = "Şeffaf sertifika, TEST/RELEASE ayrımı ve veri koruma durumu"
         ) {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -294,9 +386,9 @@ fun SettingsScreen(
             }
             Spacer(Modifier.height(8.dp))
             Text(
-                "• Paket Kimliği: ${context.packageName} (V1/V2/V3 ile birebir korunmuştur)\n" +
+                "• Paket Kimliği: ${context.packageName} (V1–V4.2 ile birebir korunmuştur)\n" +
                     "• Şifreli Anahtar Deposu: ${ApiKeyStore.FILE_NAME}\n" +
-                    "• Korunan Dallar: V1 (stable/v1-2e9e4da), V2 (stable/v2 · v2.0.0-baseline-26628bd), V3 (stable/v3 · v3.0.0-baseline-66f4924).\n" +
+                    "• Korunan Dallar: V1 (stable/v1-2e9e4da), V2 (stable/v2), V3 (stable/v3), V4 (stable/v4), V4.1 (stable/v4.1), V4.2 (feature/ravnex-clip-v4.2).\n" +
                     "• İmza Gerçeği: Geçici TEST imzalı sürümler arasında kurulum öncesi yedek alınmalı; GitHub Secrets'a kalıcı RAVNEX_KEYSTORE_* eklendiğinde sonraki tüm RELEASE güncellemeleri veri kayıpsız doğrudan üstüne kurulur.",
                 color = RavnexColors.TextSecondary,
                 fontSize = 12.sp
@@ -331,12 +423,13 @@ fun SettingsScreen(
             }
         }
 
-        SectionCard(title = "RAVNEX Clip V4 Hakkında") {
+        SectionCard(title = com.ravnex.clip.i18n.appStr(com.ravnex.clip.R.string.settings_about_title)) {
             Text("Sürüm: ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})", color = RavnexColors.TextPrimary, fontSize = 13.sp)
             Spacer(Modifier.height(4.dp))
             Text(
                 "• Çoklu format yerel video stüdyosu: 9:16, 16:9, 1:1, 4:5, 4:3, 3:4, 21:9, Orijinal ve Özel boyut.\n" +
-                    "• Sabit boyutlu 26 profesyonel Türkçe altyazı stili + SRT/WebVTT desteği.\n" +
+                    "• 12 uygulama dili (RTL Arapça & en-GB/en-US dahil) + 12 dil altyazı çevirisi (CJK/Arapça uyumlu) + 26 sabit boyutlu stil.\n" +
+                    "• Canlı katalog destekli AI Kalite Profilleri (Hızlı/Dengeli/Maksimum), Android 15/16 mediaProcessing FGS, v5 kontrol noktası.\n" +
                     "• Reklamsız, filigransız, aboneliksiz; Ücretsiz Mod varsayılan açıktır.",
                 color = RavnexColors.TextSecondary,
                 fontSize = 12.sp

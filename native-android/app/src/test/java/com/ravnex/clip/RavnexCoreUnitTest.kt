@@ -3168,6 +3168,228 @@ class RavnexCoreUnitTest {
         assertEquals(true, restored.polishTurkishSubtitlesWithAi)
         assertEquals(com.ravnex.clip.ai.AiQualityProfile.MAX_QUALITY, restored.aiQualityProfile)
     }
+
+    // 67. V4.5 12-Language App Localization XML Parity, Format Specifiers, UK vs US Spelling & RTL/CJK Script Verification
+    @Test
+    fun v45TwelveLanguageXmlParityFormatSpecifiersAndUkUsDistinction() {
+        assertEquals("AppLanguage must have SYSTEM + 12 explicit languages = 13", 13, com.ravnex.clip.i18n.AppLanguage.entries.size)
+        assertTrue(com.ravnex.clip.i18n.AppLanguage.ARABIC.isRtl)
+        assertEquals(com.ravnex.clip.i18n.AppLanguage.ENGLISH_GB, com.ravnex.clip.i18n.AppLanguage.fromTag("en_GB"))
+        assertEquals(com.ravnex.clip.i18n.AppLanguage.CHINESE_SIMPLIFIED, com.ravnex.clip.i18n.AppLanguage.fromTag("zh-CN"))
+
+        val resDir = listOf(java.io.File("src/main/res"), java.io.File("app/src/main/res")).first { it.isDirectory }
+        val expectedFolders = listOf(
+            "values", "values-tr", "values-en-rUS", "values-en-rGB",
+            "values-zh-rCN", "values-ja", "values-ko", "values-ru",
+            "values-es", "values-it", "values-ar", "values-de", "values-fr"
+        )
+        fun parseStringsXml(file: java.io.File): Map<String, String> {
+            assertTrue("Missing localization file: ${file.path}", file.isFile)
+            val doc = javax.xml.parsers.DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(file)
+            val nodes = doc.getElementsByTagName("string")
+            val out = LinkedHashMap<String, String>()
+            for (i in 0 until nodes.length) {
+                val el = nodes.item(i) as org.w3c.dom.Element
+                val key = el.getAttribute("name")
+                val value = el.textContent.trim()
+                assertTrue("Empty string value for '$key' in ${file.path}", value.isNotEmpty())
+                out[key] = value
+            }
+            return out
+        }
+
+        val specRegex = Regex("""%\d+\$[ds]""")
+        val baseMap = parseStringsXml(java.io.File(resDir, "values/strings.xml"))
+        assertTrue("Base Turkish strings.xml must contain >= 55 keys (got ${baseMap.size})", baseMap.size >= 55)
+
+        val allMaps = LinkedHashMap<String, Map<String, String>>()
+        for (folder in expectedFolders) {
+            val map = parseStringsXml(java.io.File(resDir, "$folder/strings.xml"))
+            allMaps[folder] = map
+            assertEquals("Key set mismatch in $folder/strings.xml", baseMap.keys, map.keys)
+            for ((k, baseVal) in baseMap) {
+                val baseSpecs = specRegex.findAll(baseVal).map { it.value }.toList().sorted()
+                val locSpecs = specRegex.findAll(map.getValue(k)).map { it.value }.toList().sorted()
+                assertEquals("Format specifier mismatch for key '$k' in $folder", baseSpecs, locSpecs)
+            }
+        }
+
+        // Authentic UK vs US regional spelling assertions
+        val us = allMaps.getValue("values-en-rUS")
+        val uk = allMaps.getValue("values-en-rGB")
+        assertTrue("en-US must use 'Color'", us.getValue("sub_color_text").contains("Color"))
+        assertTrue("en-GB must use 'Colour'", uk.getValue("sub_color_text").contains("Colour"))
+        assertTrue("en-US must use 'Center'", us.getValue("sub_position_title").contains("Center"))
+        assertTrue("en-GB must use 'Centre'", uk.getValue("sub_position_title").contains("Centre"))
+        assertTrue("en-US must use 'Behavior'", us.getValue("sub_sizing_title").contains("Behavior"))
+        assertTrue("en-GB must use 'Behaviour'", uk.getValue("sub_sizing_title").contains("Behaviour"))
+        assertTrue("en-GB must use 'Catalogue'", uk.getValue("ai_profile_title").contains("Catalogue"))
+        assertTrue("en-GB must use 'cancelling'", uk.getValue("settings_language_subtitle").contains("cancelling"))
+
+        // Authentic script checks (Arabic RTL, Simplified Chinese, Japanese, Korean, Russian)
+        assertTrue("values-ar must contain Arabic RTL script", com.ravnex.clip.subtitle.SubtitleLayoutMath.containsRtl(allMaps.getValue("values-ar").getValue("nav_studio")))
+        assertTrue("values-zh-rCN must contain CJK script", com.ravnex.clip.subtitle.SubtitleLayoutMath.containsCjk(allMaps.getValue("values-zh-rCN").getValue("nav_studio")))
+        assertTrue("values-ja must contain Japanese script", com.ravnex.clip.subtitle.SubtitleLayoutMath.containsCjk(allMaps.getValue("values-ja").getValue("nav_studio")))
+        assertTrue("values-ko must contain Hangul script", com.ravnex.clip.subtitle.SubtitleLayoutMath.containsCjk(allMaps.getValue("values-ko").getValue("nav_studio")))
+        assertTrue("values-ru must contain Cyrillic", allMaps.getValue("values-ru").getValue("nav_studio").any { it in '\u0400'..'\u04FF' })
+    }
+
+    // 68. V4.5 CJK Character/Kinsoku Wrapping, Arabic RTL Detection, Multilingual Pagination & UK Spelling Fallback
+    @Test
+    fun v45CjkKinsokuWrappingArabicRtlAndBritishSpellingFallback() {
+        // Space-free Simplified Chinese (zh-CN) with comma & period punctuation
+        val zhText = "这是一个非常清晰的专业短视频字幕测试，确保汉字在手机屏幕上完美居中换行。"
+        val zhLines = com.ravnex.clip.subtitle.SubtitleLayoutMath.wrapByPixelWidth(zhText, maxPixelWidth = 22f, maxLines = 2) { it.length.toFloat() }
+        assertEquals("Chinese cue must split cleanly across 2 balanced lines (got $zhLines)", 2, zhLines.size)
+        assertFalse("Line 2 MUST NEVER start with forbidden kinsoku punctuation (got '${zhLines[1]}')",
+            zhLines[1].first() in setOf('。', '、', '，', '！', '？'))
+        assertEquals("Rejoined Chinese text must preserve every character without inserted spaces", zhText, zhLines.joinToString(""))
+
+        // Space-free Japanese (ja-JP) with kana + kanji + punctuation
+        val jaText = "この動画ではスマートクロップと字幕の自動配置を確認します。"
+        val jaLines = com.ravnex.clip.subtitle.SubtitleLayoutMath.wrapByPixelWidth(jaText, maxPixelWidth = 18f, maxLines = 2) { it.length.toFloat() }
+        assertEquals("Japanese cue must split cleanly across 2 balanced lines (got $jaLines)", 2, jaLines.size)
+        assertFalse("Japanese line 2 MUST NEVER start with kinsoku punctuation (got '${jaLines[1]}')",
+            jaLines[1].first() in setOf('。', '、', '，', '！', '？', 'ー', 'っ', 'ッ'))
+        assertEquals(jaText, jaLines.joinToString(""))
+
+        // Long unspaced Chinese cue paginates cleanly in FIXED size mode without shrinking to 25%!
+        val longZh = SubtitleCue(startMs = 0L, endMs = 6_000L, text = zhText + zhText)
+        val pagedZh = com.ravnex.clip.subtitle.SubtitleLayoutMath.paginateCuesByPixelWidth(listOf(longZh), safeWidth = 20f, maxLines = 2) { it.length.toFloat() }
+        assertTrue("Long Chinese cue must paginate into >= 2 sub-cues (got ${pagedZh.size})", pagedZh.size >= 2)
+        val zhFont = com.ravnex.clip.subtitle.SubtitleLayoutMath.resolveCueFontSizePx(
+            text = pagedZh.first().text, baseFontPx = 58f, safeWidth = 20f, maxLines = 2,
+            sizingMode = com.ravnex.clip.model.SubtitleSizingMode.FIXED
+        ) { s, _ -> s.length.toFloat() }
+        assertEquals("Paginated CJK cue must preserve exact FIXED font size 58f", 58f, zhFont, 0.01f)
+
+        // Arabic RTL detection
+        val arText = "هذا اختبار ترجمة احترافية باللغة العربية مع محاذاة صحيحة."
+        assertTrue(com.ravnex.clip.subtitle.SubtitleLayoutMath.containsRtl(arText))
+        assertFalse(com.ravnex.clip.subtitle.SubtitleLayoutMath.containsRtl("Merhaba dünya"))
+
+        // Offline UK British English adaptation preserves capitalization
+        val ukAdapted = com.ravnex.clip.ai.OnDeviceTranslator.applyBritishSpellingFallback(
+            "Color the Center text and optimize your favorite program!"
+        )
+        assertEquals("Colour the Centre text and optimise your favourite programme!", ukAdapted)
+    }
+
+    // 69. V4.5 Local Guest Profile & RAVNEX Core Contract Isolation from ApiKeyStore (No V5 Cloud Leak)
+    @Test
+    fun v45LocalGuestProfileContractIsolationFromApiKeyStore() {
+        assertNotEquals(
+            "LocalAccountStore prefs MUST stay completely isolated from ApiKeyStore!",
+            ApiKeyStore.FILE_NAME,
+            com.ravnex.clip.account.LocalAccountStore.PREFS_NAME
+        )
+        val fresh = com.ravnex.clip.account.LocalAccountStore.createFreshGuestProfile("Stüdyo A")
+        assertTrue(fresh.guestId.startsWith("guest_"))
+        assertEquals(com.ravnex.clip.account.RavnexAccountMode.LOCAL_GUEST, fresh.mode)
+        val roundTrip = com.ravnex.clip.account.RavnexLocalProfile.fromJson(fresh.toJson())
+        assertEquals(fresh.guestId, roundTrip.guestId)
+        assertEquals("Stüdyo A", roundTrip.displayName)
+        assertFalse("RAVNEX Core cloud login MUST stay disabled in V4.5", com.ravnex.clip.account.V45LocalCoreContractStub.isCoreEnabledInBuild())
+        assertFalse(com.ravnex.clip.account.V45LocalCoreContractStub.hasCoreSessionToken())
+    }
+
+    // 70. V4.5 OAuth PKCE CSRF State Validation & Strict /openrouter Callback Path Enforcement
+    @Test
+    fun v45OAuthPkceCsrfStateAndCallbackPathHardening() {
+        // Valid callback with exact path + matching cryptographic CSRF state passes
+        val ok = com.ravnex.clip.ai.OAuthPkceManager.validateCallback(
+            scheme = "ravnexclip",
+            host = "oauth",
+            path = "/openrouter",
+            code = "auth_code_123456",
+            returnedState = "nonce_abc123xyz987",
+            expectedState = "nonce_abc123xyz987"
+        )
+        assertTrue("Valid callback must succeed", ok.isSuccess)
+        assertEquals("auth_code_123456", ok.getOrNull())
+
+        // Mismatched CSRF state MUST be rejected
+        val badState = com.ravnex.clip.ai.OAuthPkceManager.validateCallback(
+            scheme = "ravnexclip", host = "oauth", path = "/openrouter",
+            code = "auth_code_123456", returnedState = "attacker_nonce", expectedState = "nonce_abc123xyz987"
+        )
+        assertTrue("CSRF state mismatch MUST fail", badState.isFailure)
+
+        // Missing expected or returned state MUST be rejected
+        val missingState = com.ravnex.clip.ai.OAuthPkceManager.validateCallback(
+            scheme = "ravnexclip", host = "oauth", path = "/openrouter",
+            code = "auth_code_123456", returnedState = null, expectedState = "nonce_abc123xyz987"
+        )
+        assertTrue("Missing CSRF state MUST fail", missingState.isFailure)
+
+        // Wrong callback path MUST be rejected
+        val badPath = com.ravnex.clip.ai.OAuthPkceManager.validateCallback(
+            scheme = "ravnexclip", host = "oauth", path = "/evil",
+            code = "auth_code_123456", returnedState = "nonce_abc123xyz987", expectedState = "nonce_abc123xyz987"
+        )
+        assertTrue("Unexpected OAuth path MUST fail", badPath.isFailure)
+    }
+
+    // 71. V4.5 Backup Schema v5 Round-Trip + Legacy v4 Backwards Compatibility + Zero Plaintext Secrets
+    @Test
+    fun v45BackupSchemaV5RoundTripAndV4BackwardsCompatZeroSecrets() {
+        val cfg = com.ravnex.clip.model.ExportConfig(
+            clipCount = 6,
+            translateTo = com.ravnex.clip.model.LanguageOption.ARABIC,
+            aiQualityProfile = com.ravnex.clip.ai.AiQualityProfile.MAX_QUALITY
+        )
+        val profile = com.ravnex.clip.account.LocalAccountStore.createFreshGuestProfile("Yedek Profil")
+        val v5Json = com.ravnex.clip.storage.BackupRestoreManager.buildBackupJson(
+            jobs = emptyList(),
+            customPresets = emptyList(),
+            studioConfig = cfg,
+            localProfile = profile,
+            appLanguageTag = "tr-TR"
+        )
+        val root = org.json.JSONObject(v5Json)
+        assertEquals(5, root.getInt("schemaVersion"))
+        assertEquals(false, root.getBoolean("containsApiKeys"))
+        assertFalse("Standard backup MUST never contain secret key fields", v5Json.contains("AIza") || v5Json.contains("gsk_"))
+
+        val parsedV5 = com.ravnex.clip.storage.BackupRestoreManager.parseBackupJsonV5(v5Json)
+        assertEquals(6, parsedV5.studioConfig?.clipCount)
+        assertEquals(com.ravnex.clip.model.LanguageOption.ARABIC, parsedV5.studioConfig?.translateTo)
+        assertEquals(profile.guestId, parsedV5.localProfile?.guestId)
+        assertEquals("tr-TR", parsedV5.appLanguageTag)
+
+        // Legacy v4 backup (without studioPreferences/localProfile) still parses cleanly!
+        val legacyV4 = """{"schemaVersion":4,"containsApiKeys":false,"jobs":[],"customSubtitlePresets":[]}"""
+        val parsedV4 = com.ravnex.clip.storage.BackupRestoreManager.parseBackupJsonV5(legacyV4)
+        assertEquals(0, parsedV4.jobs.size)
+        org.junit.Assert.assertNull(parsedV4.studioConfig)
+    }
+
+    // 72. V4.5 AndroidManifest, Network Security Config, Locales Config & FileProvider Static Security Assertions
+    @Test
+    fun v45ManifestNetworkSecurityLocalesAndFileProviderHardening() {
+        val mainDir = listOf(java.io.File("src/main"), java.io.File("app/src/main")).first { it.isDirectory }
+        val manifest = java.io.File(mainDir, "AndroidManifest.xml").readText(Charsets.UTF_8)
+        assertFalse("Manifest MUST NOT enable global usesCleartextTraffic=true", manifest.contains("usesCleartextTraffic=\"true\""))
+        assertTrue("Manifest MUST declare FOREGROUND_SERVICE_MEDIA_PROCESSING", manifest.contains("FOREGROUND_SERVICE_MEDIA_PROCESSING"))
+        assertTrue("ClipProcessingService MUST declare mediaProcessing|dataSync", manifest.contains("mediaProcessing|dataSync"))
+        assertTrue("Manifest MUST enable supportsRtl=true for Arabic RTL", manifest.contains("supportsRtl=\"true\""))
+        assertTrue("Manifest MUST reference @xml/network_security_config", manifest.contains("@xml/network_security_config"))
+        assertTrue("Manifest MUST reference @xml/locales_config", manifest.contains("@xml/locales_config"))
+        assertTrue("OAuth intent-filter MUST restrict path to /openrouter", manifest.contains("android:path=\"/openrouter\""))
+
+        val netSec = java.io.File(mainDir, "res/xml/network_security_config.xml").readText(Charsets.UTF_8)
+        assertTrue("Global base-config MUST forbid cleartext traffic", netSec.contains("base-config cleartextTrafficPermitted=\"false\""))
+
+        val filePaths = java.io.File(mainDir, "res/xml/file_paths.xml").readText(Charsets.UTF_8)
+        assertFalse("FileProvider MUST NOT expose root path=\".\"", filePaths.contains("path=\".\""))
+        assertTrue("FileProvider must expose exports/", filePaths.contains("path=\"exports/\""))
+        assertTrue("FileProvider must expose ravnex_jobs/", filePaths.contains("path=\"ravnex_jobs/\""))
+
+        val localesCfg = java.io.File(mainDir, "res/xml/locales_config.xml").readText(Charsets.UTF_8)
+        for (tag in listOf("tr-TR", "en-US", "en-GB", "zh-CN", "ja-JP", "ko-KR", "ru-RU", "es-ES", "it-IT", "ar", "de-DE", "fr-FR")) {
+            assertTrue("locales_config.xml missing locale '$tag'", localesCfg.contains("android:name=\"$tag\""))
+        }
+    }
 }
 
 

@@ -201,6 +201,95 @@ object SubtitleLayoutMath {
         )
     }
 
+    private val KINSOKU_NO_LINE_START = setOf(
+        '。', '、', '，', '！', '？', '：', '；', '）', '」', '』', '】', '》', '〉',
+        '・', 'ー', '々', 'っ', 'ゃ', 'ゅ', 'ょ', 'ッ', 'ャ', 'ュ', 'ョ',
+        '.', ',', '!', '?', ';', ':', ')', ']', '}'
+    )
+    private val CJK_CLAUSE_BREAK_END = setOf('。', '、', '，', '！', '？', '：', '；', '」', '』', '】', ',', '.', '!', '?')
+
+    fun isCjkChar(c: Char): Boolean {
+        val code = c.code
+        return code in 0x4E00..0x9FFF || // CJK Unified Ideographs
+            code in 0x3400..0x4DBF ||    // CJK Extension A
+            code in 0x3040..0x309F ||    // Hiragana
+            code in 0x30A0..0x30FF ||    // Katakana
+            code in 0xAC00..0xD7AF ||    // Hangul Syllables
+            code in 0x3000..0x303F ||    // CJK Symbols and Punctuation
+            code in 0xFF00..0xFFEF       // Fullwidth Forms
+    }
+
+    fun isRtlChar(c: Char): Boolean {
+        val code = c.code
+        return code in 0x0590..0x05FF || // Hebrew
+            code in 0x0600..0x06FF ||    // Arabic
+            code in 0x0750..0x077F ||    // Arabic Supplement
+            code in 0x08A0..0x08FF ||    // Arabic Extended-A
+            code in 0xFB50..0xFDFF ||    // Arabic Presentation Forms-A
+            code in 0xFE70..0xFEFF       // Arabic Presentation Forms-B
+    }
+
+    fun containsCjk(text: String): Boolean {
+        var cjk = 0
+        for (ch in text) if (isCjkChar(ch)) {
+            cjk++
+            if (cjk >= 2) return true
+        }
+        return false
+    }
+
+    fun containsRtl(text: String): Boolean = text.any { isRtlChar(it) }
+
+    /**
+     * Tokenizes CJK text (zh-CN / ja-JP / dense ko-KR) into indivisible visual atoms:
+     *  - Keeps Latin/ASCII words & numbers intact (e.g. "1080p", "RAVNEX").
+     *  - Splits CJK ideographs/kana individually while gluing forbidden line-start `kinsoku` punctuation
+     *    (`。、，！？：；）」』】`) onto the preceding atom so a wrapped line NEVER starts with dangling punctuation!
+     */
+    fun tokenizeCjkUnits(text: String): List<String> {
+        val out = mutableListOf<String>()
+        val asciiBuf = StringBuilder()
+        fun flushAscii() {
+            if (asciiBuf.isNotEmpty()) {
+                out += asciiBuf.toString()
+                asciiBuf.clear()
+            }
+        }
+        for (ch in text) {
+            when {
+                ch.isWhitespace() -> {
+                    flushAscii()
+                    if (out.isNotEmpty() && !out.last().endsWith(" ")) {
+                        out[out.lastIndex] = out.last() + " "
+                    }
+                }
+                ch in KINSOKU_NO_LINE_START -> {
+                    flushAscii()
+                    if (out.isNotEmpty()) {
+                        out[out.lastIndex] = out.last() + ch
+                    } else {
+                        out += ch.toString()
+                    }
+                }
+                isCjkChar(ch) -> {
+                    flushAscii()
+                    out += ch.toString()
+                }
+                else -> asciiBuf.append(ch)
+            }
+        }
+        flushAscii()
+        return out.map { it.trimEnd() }.filter { it.isNotEmpty() }
+    }
+
+    /** True when text needs space-free CJK character wrapping (e.g. zh-CN, ja-JP, or unspaced ko-KR). */
+    private fun shouldUseCjkCharWrap(cleaned: String, spaceWords: List<String>): Boolean {
+        if (!containsCjk(cleaned)) return false
+        // If there are very few spaces relative to CJK characters (typical Chinese/Japanese), use CJK unit wrapping!
+        val cjkCount = cleaned.count { isCjkChar(it) }
+        return spaceWords.size <= 2 || (cjkCount >= 6 && spaceWords.size < cjkCount / 3)
+    }
+
     /**
      * Computes the exact rendered font size for a cue under FIXED vs DYNAMIC mode.
      *  - FIXED (default): strictly returns [baseFontPx] UNLESS a single unbreakable word exceeds [safeWidth]
@@ -219,9 +308,10 @@ object SubtitleLayoutMath {
         val cleaned = text.replace(Regex("\\s+"), " ").trim()
         if (cleaned.isEmpty()) return baseFontPx
         val words = cleaned.split(' ').filter { it.isNotEmpty() }
+        val atomicTokens = if (shouldUseCjkCharWrap(cleaned, words)) tokenizeCjkUnits(cleaned) else words
 
-        // Check if any SINGLE unbreakable word exceeds safeWidth at baseFontPx
-        val widestSingleWord = words.maxOfOrNull { measureAtSize(it, baseFontPx) } ?: 0f
+        // Check if any SINGLE unbreakable word/atom exceeds safeWidth at baseFontPx
+        val widestSingleWord = atomicTokens.maxOfOrNull { measureAtSize(it, baseFontPx) } ?: 0f
         if (widestSingleWord > safeWidth && widestSingleWord > 0f) {
             return (baseFontPx * (safeWidth / widestSingleWord) * 0.98f).coerceAtLeast(baseFontPx * 0.25f)
         }
@@ -255,10 +345,9 @@ object SubtitleLayoutMath {
     }
 
     /**
-     * V4 Fixed-Size Natural Speech-Group Paginator:
+     * V4.5 Fixed-Size Natural Speech-Group Paginator (Turkish, Latin, Cyrillic, Arabic RTL & CJK-aware):
      * Splits any cue that would overflow [maxLines] lines at the chosen fixed font size into sequential
-     * natural Turkish sub-cues, strictly preserving real per-word timestamps (`hasRealWordTimestamps`)!
-     * Guarantees short AND long spoken sentences render at the EXACT same fixed font size with zero shrink-jumps!
+     * natural sub-cues, strictly preserving real per-word timestamps (`hasRealWordTimestamps`)!
      */
     fun paginateCuesByPixelWidth(
         cues: List<SubtitleCue>,
@@ -282,22 +371,24 @@ object SubtitleLayoutMath {
                 continue
             }
 
-            // Build timed words list (preferring real ASR words if word count matches, else proportional timing)
-            val rawTokens = cleaned.split(' ').filter { it.isNotEmpty() }
+            val spaceTokens = cleaned.split(' ').filter { it.isNotEmpty() }
+            val isCjkUnspaced = shouldUseCjkCharWrap(cleaned, spaceTokens)
+            val rawTokens = if (isCjkUnspaced) tokenizeCjkUnits(cleaned) else spaceTokens
+            val joinSep = if (isCjkUnspaced) "" else " "
             if (rawTokens.size <= 1) {
                 out += cue
                 continue
             }
-            val timedWords: List<SubtitleWord> = if (cue.words.size == rawTokens.size) {
+            val timedWords: List<SubtitleWord> = if (!isCjkUnspaced && cue.words.size == rawTokens.size) {
                 cue.words
-            } else if (cue.words.isNotEmpty() && cue.hasRealWordTimestamps) {
+            } else if (!isCjkUnspaced && cue.words.isNotEmpty() && cue.hasRealWordTimestamps) {
                 cue.words
             } else {
                 val dur = (cue.endMs - cue.startMs).coerceAtLeast(250L)
-                val totalWeight = rawTokens.sumOf { it.length.coerceAtLeast(2) }.toDouble()
+                val totalWeight = rawTokens.sumOf { it.length.coerceAtLeast(1) }.toDouble()
                 var cursor = cue.startMs.toDouble()
                 rawTokens.map { tok ->
-                    val share = (tok.length.coerceAtLeast(2) / totalWeight) * dur
+                    val share = (tok.length.coerceAtLeast(1) / totalWeight) * dur
                     val s = cursor.toLong()
                     cursor += share
                     val e = cursor.toLong().coerceAtLeast(s + 70L)
@@ -310,7 +401,7 @@ object SubtitleLayoutMath {
 
             fun pageFits(words: List<SubtitleWord>): Boolean {
                 if (words.size <= 1) return true
-                val candidate = words.joinToString(" ") { it.text }
+                val candidate = words.joinToString(joinSep) { it.text }
                 val wrapped = wrapByPixelWidth(candidate, safeWidth, limitLines, measureWidth)
                 return wrapped.size <= limitLines && wrapped.all { measureWidth(it) <= safeWidth + 0.5f }
             }
@@ -318,9 +409,8 @@ object SubtitleLayoutMath {
             for (w in timedWords) {
                 val probe = curPage + w
                 if (curPage.isNotEmpty() && !pageFits(probe)) {
-                    // Prefer breaking right after punctuation or before a Turkish glue word if nearby
                     val lastTokNorm = curPage.last().text.lowercase(TR_LOCALE).trimEnd(',', '.', '!', '?', ';', ':')
-                    if (curPage.size >= 3 && lastTokNorm in TURKISH_GLUE_WORDS) {
+                    if (!isCjkUnspaced && curPage.size >= 3 && lastTokNorm in TURKISH_GLUE_WORDS) {
                         val carry = curPage.removeAt(curPage.lastIndex)
                         pages += curPage
                         curPage = mutableListOf(carry, w)
@@ -334,7 +424,7 @@ object SubtitleLayoutMath {
             }
             if (curPage.isNotEmpty()) pages += curPage
 
-            // Anti-orphan page balance: if the final page has a single lone word, try borrowing 1 word from previous page
+            // Anti-orphan page balance: if the final page has a single lone word/char, try borrowing 1 unit from previous page
             if (pages.size >= 2 && pages.last().size == 1 && pages[pages.lastIndex - 1].size >= 3) {
                 val prev = pages[pages.lastIndex - 1]
                 val borrowed = prev.last()
@@ -345,16 +435,16 @@ object SubtitleLayoutMath {
                 }
             }
 
-            // Proportional split for translatedText if present
-            val trWords = cue.translatedText?.trim()?.takeIf { it.isNotEmpty() }?.split(Regex("\\s+")).orEmpty()
+            val trText = cue.translatedText?.trim()?.takeIf { it.isNotEmpty() }
+            val trIsCjk = trText != null && shouldUseCjkCharWrap(trText, trText.split(Regex("\\s+")).filter { it.isNotEmpty() })
+            val trUnits = if (trText == null) emptyList() else if (trIsCjk) tokenizeCjkUnits(trText) else trText.split(Regex("\\s+")).filter { it.isNotEmpty() }
+            val trJoin = if (trIsCjk) "" else " "
             var trCursor = 0
 
             pages.forEachIndexed { pIdx, pageWords ->
-                val pText = pageWords.joinToString(" ") { it.text }.trim()
+                val pText = pageWords.joinToString(joinSep) { it.text }.trim()
                 val pStart = if (pIdx == 0) cue.startMs else pageWords.first().startMs
                 var pEnd = if (pIdx == pages.lastIndex) cue.endMs else pageWords.last().endMs.coerceAtLeast(pStart + 220L)
-                // If the next page belongs to the SAME spoken sentence with only a tiny breath gap (<= 240ms),
-                // bridge pEnd smoothly to avoid blank flicker frames without modifying real SubtitleWord timestamps!
                 if (pIdx < pages.lastIndex) {
                     val nextPageStart = pages[pIdx + 1].first().startMs
                     val gap = nextPageStart - pEnd
@@ -362,10 +452,10 @@ object SubtitleLayoutMath {
                         pEnd = (nextPageStart - 15L).coerceAtLeast(pEnd)
                     }
                 }
-                val pTranslated = if (trWords.isNotEmpty()) {
-                    val share = ((pageWords.size.toFloat() / timedWords.size.coerceAtLeast(1)) * trWords.size).toInt().coerceAtLeast(1)
-                    val endTr = if (pIdx == pages.lastIndex) trWords.size else (trCursor + share).coerceAtMost(trWords.size)
-                    val slice = if (trCursor < endTr) trWords.subList(trCursor, endTr).joinToString(" ") else ""
+                val pTranslated = if (trUnits.isNotEmpty()) {
+                    val share = ((pageWords.size.toFloat() / timedWords.size.coerceAtLeast(1)) * trUnits.size).toInt().coerceAtLeast(1)
+                    val endTr = if (pIdx == pages.lastIndex) trUnits.size else (trCursor + share).coerceAtMost(trUnits.size)
+                    val slice = if (trCursor < endTr) trUnits.subList(trCursor, endTr).joinToString(trJoin) else ""
                     trCursor = endTr
                     slice.ifBlank { null }
                 } else null
@@ -376,8 +466,8 @@ object SubtitleLayoutMath {
                     text = pText,
                     translatedText = pTranslated,
                     speakerLabel = cue.speakerLabel,
-                    words = pageWords.toList(),
-                    hasRealWordTimestamps = cue.hasRealWordTimestamps
+                    words = if (isCjkUnspaced) emptyList() else pageWords.toList(),
+                    hasRealWordTimestamps = if (isCjkUnspaced) false else cue.hasRealWordTimestamps
                 )
             }
         }
@@ -386,8 +476,9 @@ object SubtitleLayoutMath {
 
     /**
      * Wraps [text] using exact measured pixel widths up to [maxPixelWidth] and [maxLines].
-     * Never splits a word in half. When 2 lines are required, picks the split point that balances
-     * both lines visually while avoiding Turkish orphan words / dangling conjunctions!
+     *  - Latin / Turkish / Cyrillic / Arabic / Korean (spaced): word-boundary balanced anti-orphan wrapping.
+     *  - CJK (Simplified Chinese zh-CN, Japanese ja-JP, unspaced Korean): character & kinsoku-aware balanced wrapping
+     *    so lines NEVER overflow and NEVER start with forbidden CJK punctuation (`。、，！？：；）」』】`)!
      */
     fun wrapByPixelWidth(
         text: String,
@@ -397,11 +488,16 @@ object SubtitleLayoutMath {
     ): List<String> {
         val cleaned = text.replace(Regex("\\s+"), " ").trim()
         if (cleaned.isEmpty()) return emptyList()
-        val words = cleaned.split(' ').filter { it.isNotEmpty() }
-        if (words.size == 1 || maxLines <= 1) return listOf(cleaned)
+        if (maxLines <= 1) return listOf(cleaned)
 
         // Fits comfortably on 1 single line -> NEVER break early!
         if (measureWidth(cleaned) <= maxPixelWidth) return listOf(cleaned)
+
+        val words = cleaned.split(' ').filter { it.isNotEmpty() }
+        if (shouldUseCjkCharWrap(cleaned, words)) {
+            return wrapCjkByPixelWidth(cleaned, maxPixelWidth, maxLines, measureWidth)
+        }
+        if (words.size == 1) return listOf(cleaned)
 
         // V4 Anti-Orphan & Turkish Clause-Aware Balanced 2-Line Split
         var bestSplitIdx = -1
@@ -453,6 +549,69 @@ object SubtitleLayoutMath {
 
         if (lines.size > maxLines) {
             return rebalanceWordCount(words, maxLines)
+        }
+        return lines
+    }
+
+    private fun wrapCjkByPixelWidth(
+        cleaned: String,
+        maxPixelWidth: Float,
+        maxLines: Int,
+        measureWidth: (String) -> Float
+    ): List<String> {
+        val units = tokenizeCjkUnits(cleaned)
+        if (units.size <= 1) return listOf(cleaned)
+
+        // Balanced 2-line split respecting kinsoku atoms & clause punctuation
+        var bestSplit = -1
+        var bestCost = Float.MAX_VALUE
+        for (i in 1 until units.size) {
+            val l1 = units.subList(0, i).joinToString("")
+            val l2 = units.subList(i, units.size).joinToString("")
+            val w1 = measureWidth(l1)
+            val w2 = measureWidth(l2)
+            if (w1 <= maxPixelWidth && w2 <= maxPixelWidth) {
+                val diff = abs(w1 - w2)
+                val orphan = if (units.size >= 5 && (i == 1 || units.size - i == 1)) maxPixelWidth * 0.65f else 0f
+                val clauseBonus = if (l1.lastOrNull() in CJK_CLAUSE_BREAK_END) -maxPixelWidth * 0.18f else 0f
+                val cost = diff + orphan + clauseBonus
+                if (cost < bestCost) {
+                    bestCost = cost
+                    bestSplit = i
+                }
+            }
+        }
+        if (bestSplit > 0) {
+            return listOf(
+                units.subList(0, bestSplit).joinToString(""),
+                units.subList(bestSplit, units.size).joinToString("")
+            )
+        }
+
+        // Greedy CJK pixel wrap up to maxLines
+        val lines = mutableListOf<String>()
+        val cur = StringBuilder()
+        for (u in units) {
+            val cand = cur.toString() + u
+            if (cur.isNotEmpty() && measureWidth(cand) > maxPixelWidth) {
+                lines += cur.toString()
+                cur.clear()
+            }
+            cur.append(u)
+        }
+        if (cur.isNotEmpty()) lines += cur.toString()
+
+        if (lines.size > maxLines) {
+            val target = maxLines.coerceIn(1, units.size)
+            val perLine = (units.size.toFloat() / target).coerceAtLeast(1f)
+            val rebalanced = mutableListOf<String>()
+            var idx = 0
+            for (l in 0 until target) {
+                val endIdx = if (l == target - 1) units.size else ((l + 1) * perLine).toInt().coerceIn(idx + 1, units.size - (target - l - 1))
+                rebalanced += units.subList(idx, endIdx).joinToString("")
+                idx = endIdx
+            }
+            return rebalanced
         }
         return lines
     }
@@ -817,10 +976,12 @@ class SubtitleRenderer(var style: SubtitleStyle = SubtitleStyle()) {
                 canvas.drawRoundRect(rect, cornerRadius, cornerRadius, bgPaint)
             }
 
+            val drawWholeConnectedLine = SubtitleLayoutMath.containsRtl(line.text) ||
+                (SubtitleLayoutMath.containsCjk(line.text) && line.words.size <= 2)
             if (line.isSecondaryTranslation) {
                 if (strokeW > 0f) canvas.drawText(line.text, line.x, line.baselineY, secondaryStrokePaint)
                 canvas.drawText(line.text, line.x, line.baselineY, secondaryFillPaint)
-            } else if (activeWordIndex >= 0 && line.words.isNotEmpty()) {
+            } else if (!drawWholeConnectedLine && activeWordIndex >= 0 && line.words.isNotEmpty()) {
                 var cursorX = line.x
                 line.words.forEachIndexed { idxInLine, word ->
                     val isActive = globalWordCounter == activeWordIndex

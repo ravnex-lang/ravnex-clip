@@ -47,14 +47,25 @@ data class EncryptedKeyVaultSummary(
  */
 object BackupRestoreManager {
 
-    private const val BACKUP_SCHEMA_VERSION = 4
+    private const val BACKUP_SCHEMA_VERSION = 5
     private const val VAULT_SCHEMA_VERSION = 4
     private const val PBKDF2_ITERATIONS = 120_000
     private const val MIN_PASSPHRASE_LENGTH = 10
 
+    data class ParsedBackupV5(
+        val jobs: List<JobRecord>,
+        val customPresets: List<SavedSubtitlePreset>,
+        val studioConfig: com.ravnex.clip.model.ExportConfig? = null,
+        val localProfile: com.ravnex.clip.account.RavnexLocalProfile? = null,
+        val appLanguageTag: String? = null
+    )
+
     fun buildBackupJson(
         jobs: List<JobRecord>,
-        customPresets: List<SavedSubtitlePreset>
+        customPresets: List<SavedSubtitlePreset>,
+        studioConfig: com.ravnex.clip.model.ExportConfig? = null,
+        localProfile: com.ravnex.clip.account.RavnexLocalProfile? = null,
+        appLanguageTag: String? = null
     ): String {
         val jobsArr = JSONArray()
         jobs.forEach { jobsArr.put(JobHistoryStore.jobRecordToJson(it)) }
@@ -75,19 +86,30 @@ object BackupRestoreManager {
             .put("securityNotice", "API anahtarlari standart yedek dosyasina DAHIL EDILMEZ. Sifreli anahtar kasasi yalnizca acik kullanici onayi ve guclu parola ile ayri olusturulur.")
             .put("jobs", jobsArr)
             .put("customSubtitlePresets", presetsArr)
+        studioConfig?.let { root.put("studioPreferences", StudioPreferencesStore.toJson(it)) }
+        localProfile?.let { root.put("localProfile", it.toJson()) }
+        appLanguageTag?.takeIf { it.isNotBlank() }?.let { root.put("appLanguageTag", it) }
         return root.toString(2)
     }
 
     fun exportBackupFile(context: Context): BackupExportSummary {
         val jobs = JobHistoryStore.loadHistory(context)
         val presets = SubtitleStyleStore(context).listCustomPresets()
+        val studioCfg = StudioPreferencesStore.load(context)
+        val localProfile = com.ravnex.clip.account.LocalAccountStore.getOrCreateProfile(context)
+        val langTag = com.ravnex.clip.i18n.AppLocaleManager.getPersistedTag(context)
         val outDir = File(context.cacheDir, "exports").apply { mkdirs() }
-        val file = File(outDir, "ravnex_clip_backup_v4_${System.currentTimeMillis()}.json")
-        file.writeText(buildBackupJson(jobs, presets), Charsets.UTF_8)
+        val file = File(outDir, "ravnex_clip_backup_v45_${System.currentTimeMillis()}.json")
+        file.writeText(buildBackupJson(jobs, presets, studioCfg, localProfile, langTag), Charsets.UTF_8)
         return BackupExportSummary(file, jobs.size, presets.size)
     }
 
     fun parseBackupJson(rawJson: String): Pair<List<JobRecord>, List<SavedSubtitlePreset>> {
+        val full = parseBackupJsonV5(rawJson)
+        return full.jobs to full.customPresets
+    }
+
+    fun parseBackupJsonV5(rawJson: String): ParsedBackupV5 {
         val root = JSONObject(rawJson)
         val jobsArr = root.optJSONArray("jobs") ?: JSONArray()
         val jobs = (0 until jobsArr.length()).mapNotNull { i ->
@@ -100,7 +122,14 @@ object BackupRestoreManager {
             val styleObj = o.optJSONObject("style") ?: return@mapNotNull null
             if (name.isEmpty()) null else SavedSubtitlePreset(name, SubtitleStyleStore.fromJson(styleObj, name))
         }
-        return jobs to presets
+        val studioCfg = root.optJSONObject("studioPreferences")?.let {
+            runCatching { StudioPreferencesStore.fromJson(it) }.getOrNull()
+        }
+        val localProfile = root.optJSONObject("localProfile")?.let {
+            runCatching { com.ravnex.clip.account.RavnexLocalProfile.fromJson(it) }.getOrNull()
+        }
+        val langTag = root.optString("appLanguageTag", "").takeIf { it.isNotBlank() }
+        return ParsedBackupV5(jobs, presets, studioCfg, localProfile, langTag)
     }
 
     fun restoreFromUri(context: Context, uri: Uri): BackupRestoreSummary {
@@ -110,14 +139,24 @@ object BackupRestoreManager {
     }
 
     fun restoreFromJson(context: Context, rawJson: String): BackupRestoreSummary {
-        val (jobs, presets) = parseBackupJson(rawJson)
+        val parsed = parseBackupJsonV5(rawJson)
         val styleStore = SubtitleStyleStore(context)
-        presets.forEach { p -> styleStore.saveCustomPreset(p.name, p.style) }
-        jobs.reversed().forEach { j -> JobHistoryStore.saveJobRecord(context, j) }
+        parsed.customPresets.forEach { p -> styleStore.saveCustomPreset(p.name, p.style) }
+        parsed.jobs.reversed().forEach { j -> JobHistoryStore.saveJobRecord(context, j) }
+        parsed.studioConfig?.let { StudioPreferencesStore.save(context, it) }
+        parsed.localProfile?.let { com.ravnex.clip.account.LocalAccountStore.saveProfile(context, it) }
+        parsed.appLanguageTag?.let { tag ->
+            com.ravnex.clip.i18n.AppLocaleManager.setLanguage(
+                context,
+                com.ravnex.clip.i18n.AppLanguage.fromTag(tag),
+                allowSystemLocaleSync = false
+            )
+        }
+        val prefsNote = if (parsed.studioConfig != null) " + stüdyo tercihleri" else ""
         return BackupRestoreSummary(
-            restoredJobs = jobs.size,
-            restoredStyles = presets.size,
-            noteTr = "${jobs.size} iş geçmişi ve ${presets.size} özel altyazı stili geri yüklendi ✓ (API anahtarları standart yedekte bulunmaz; gerekirse Hesaplar'dan girin veya şifreli kasanızı açın)."
+            restoredJobs = parsed.jobs.size,
+            restoredStyles = parsed.customPresets.size,
+            noteTr = "${parsed.jobs.size} iş geçmişi, ${parsed.customPresets.size} özel altyazı stili$prefsNote geri yüklendi ✓ (API anahtarları standart yedekte bulunmaz; gerekirse Hesaplar'dan girin veya şifreli kasanızı açın)."
         )
     }
 

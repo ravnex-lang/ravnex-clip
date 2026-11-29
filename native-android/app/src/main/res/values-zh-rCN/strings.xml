@@ -1,0 +1,77 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">RAVNEX Clip</string>
+    <string name="notification_channel_name">片段处理</string>
+    <string name="notification_processing_title">RAVNEX Clip 正在处理</string>
+    <string name="notification_processing_text">正在准备视频片段…</string>
+    <string name="notification_complete_title">RAVNEX Clip 已就绪</string>
+    <string name="notification_complete_text">已成功生成 %1$d 个片段</string>
+    <string name="notification_timeout_paused">因系统时间限制已暂停。检查点已保存，重新打开应用即可继续。</string>
+    <string name="action_cancel">取消</string>
+    <string name="status_failed">处理失败</string>
+
+    <string name="nav_studio">工作室</string>
+    <string name="nav_clips_count">片段 (%1$d)</string>
+    <string name="nav_accounts">账户</string>
+    <string name="nav_settings">设置</string>
+
+    <string name="studio_tagline">V4.5 · AI 导演</string>
+    <string name="studio_guide_short">\? 指南</string>
+    <string name="studio_offline_badge">离线</string>
+    <string name="studio_free_mode_badge">免费模式 ✓</string>
+    <string name="studio_auto_pro">自动专业</string>
+    <string name="studio_advanced_settings">高级设置</string>
+    <string name="studio_sec_source">1. 源视频</string>
+    <string name="studio_pick_video">从相册选择源视频</string>
+    <string name="studio_change_video">更换源视频</string>
+    <string name="studio_sec_aspect">2. 视频比例与平台预设</string>
+    <string name="studio_sec_content">3. 内容类型、片段数量与时长</string>
+    <string name="studio_sec_quality">4. 分辨率、帧率、码率、编码与音频</string>
+    <string name="studio_sec_director">5. AI 导演与智能构图 V4.5（8 种模式）</string>
+    <string name="studio_sec_subtitles">6. 专业字幕 V4.5（26 种样式 · 12 种语言）与 SEO</string>
+
+    <string name="sub_categories_title">样式分类</string>
+    <string name="sub_categories_hint">筛选仅缩小显示列表，不会更改您当前选中的预设样式。</string>
+    <string name="sub_presets_title">预设字幕样式 (%1$d)</string>
+    <string name="sub_category_all">全部</string>
+    <string name="sub_sizing_title">字号模式</string>
+    <string name="sub_animation_title">动画效果</string>
+    <string name="sub_position_title">位置与居中对齐</string>
+    <string name="sub_max_lines_title">最大行数</string>
+    <string name="sub_translation_title">自动翻译目标语言（12 种语言）</string>
+    <string name="sub_polish_title">土耳其语拼写与标点润色（AI · 可选）</string>
+    <string name="sub_color_text">文字颜色</string>
+    <string name="sub_color_highlight">高亮颜色</string>
+
+    <string name="ai_profile_title">AI 质量配置（实时目录）</string>
+    <string name="ai_profile_fast">快速</string>
+    <string name="ai_profile_balanced">均衡（推荐）</string>
+    <string name="ai_profile_max">最高质量</string>
+    <string name="status_card_title">任务状态</string>
+    <string name="status_elapsed">已用时间：%1$s</string>
+    <string name="status_cancel_keep_cp">取消任务（保留检查点）</string>
+    <string name="btn_open_accounts">AI 密钥</string>
+    <string name="btn_open_guide">快速指南</string>
+
+    <string name="clips_title">已生成的片段</string>
+    <string name="clips_empty_title">暂无片段</string>
+    <string name="clips_go_studio">前往工作室</string>
+    <string name="clips_save_all">全部保存</string>
+    <string name="clips_zip_bundle">ZIP 打包</string>
+    <string name="clips_retry_now">重试片段</string>
+    <string name="clips_edit_retry">编辑并重试</string>
+
+    <string name="accounts_title">账户、AI 与费用保护</string>
+    <string name="settings_title">设置与诊断</string>
+    <string name="settings_language_title">应用语言（12 种语言 + 系统）</string>
+    <string name="settings_language_subtitle">切换立即生效且不会取消当前任务，重启后保持不变。</string>
+    <string name="settings_guest_title">RAVNEX 本地访客配置（V4.5 基础架构）</string>
+    <string name="settings_guest_subtitle">无需登录。本地访客 ID 与您的 AI 密钥独立保存；云同步预留至 V5。</string>
+    <string name="settings_guest_save_name">保存配置名称</string>
+    <string name="settings_diagnostics_title">安全诊断日志（已脱敏）</string>
+    <string name="settings_diagnostics_subtitle">保存前自动隐藏 API 密钥和隐私文件路径。</string>
+    <string name="settings_diagnostics_export">分享日志</string>
+    <string name="settings_diagnostics_clear">清除</string>
+    <string name="settings_backup_title">安全备份与恢复</string>
+    <string name="settings_about_title">关于 RAVNEX Clip V4.5</string>
+</resources>

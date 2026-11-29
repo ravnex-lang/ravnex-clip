@@ -107,7 +107,7 @@ fun AccountsScreen(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        Text("Hesaplar, AI & Maliyet Koruması", color = RavnexColors.TextPrimary, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+        Text(com.ravnex.clip.i18n.appStr(com.ravnex.clip.R.string.accounts_title), color = RavnexColors.TextPrimary, fontSize = 22.sp, fontWeight = FontWeight.Bold)
 
         // ZERO-COST / SPENDING PROTECTION MASTER CONTROL
         SectionCard(
@@ -143,6 +143,34 @@ fun AccountsScreen(
                     colors = SwitchDefaults.colors(checkedTrackColor = RavnexColors.Success)
                 )
             }
+        }
+
+        // V4.5 AI QUALITY PROFILE (LIVE /models CATALOG TASK ROUTING)
+        SectionCard(
+            title = com.ravnex.clip.i18n.appStr(com.ravnex.clip.R.string.ai_profile_title),
+            subtitle = "Klip analizi, çeviri ve imla için canlı /models kataloğundan görev bazlı model kalitesi seçilir (sabit flash-lite kilidi yok)."
+        ) {
+            val activeProfile = state.config.aiQualityProfile
+            val fastLbl = com.ravnex.clip.i18n.appStr(com.ravnex.clip.R.string.ai_profile_fast)
+            val balLbl = com.ravnex.clip.i18n.appStr(com.ravnex.clip.R.string.ai_profile_balanced)
+            val maxLbl = com.ravnex.clip.i18n.appStr(com.ravnex.clip.R.string.ai_profile_max)
+            ChoiceChipRow(
+                items = com.ravnex.clip.ai.AiQualityProfile.entries,
+                selected = activeProfile,
+                label = { p ->
+                    when (p) {
+                        com.ravnex.clip.ai.AiQualityProfile.FAST -> fastLbl
+                        com.ravnex.clip.ai.AiQualityProfile.BALANCED -> balLbl
+                        com.ravnex.clip.ai.AiQualityProfile.MAX_QUALITY -> maxLbl
+                    }
+                },
+                onSelect = { p ->
+                    keyStore.setAiQualityProfile(p)
+                    ClipPipelineController.updateConfig { it.copy(aiQualityProfile = p) }
+                }
+            )
+            Spacer(Modifier.height(6.dp))
+            Text(activeProfile.descTr, color = RavnexColors.TextSecondary, fontSize = 11.sp)
         }
 
         // SECTION 1: Direct Programmatic AI Providers

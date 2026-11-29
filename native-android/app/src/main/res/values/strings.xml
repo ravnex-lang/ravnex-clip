@@ -9,4 +9,75 @@
     <string name="notification_timeout_paused">Sistem süre sınırı nedeniyle duraklatıldı. Kontrol noktası kaydedildi; uygulamayı açıp devam edebilirsiniz.</string>
     <string name="action_cancel">İptal Et</string>
     <string name="status_failed">İşlem başarısız</string>
+
+    <!-- Bottom Navigation -->
+    <string name="nav_studio">Stüdyo</string>
+    <string name="nav_clips_count">Klipler (%1$d)</string>
+    <string name="nav_accounts">Hesaplar</string>
+    <string name="nav_settings">Ayarlar</string>
+
+    <!-- Studio Header & Core Sections -->
+    <string name="studio_tagline">V4.5 · AI Yönetmen</string>
+    <string name="studio_guide_short">\? Rehber</string>
+    <string name="studio_offline_badge">Çevrimdışı</string>
+    <string name="studio_free_mode_badge">Ücretsiz Mod ✓</string>
+    <string name="studio_auto_pro">Otomatik Pro</string>
+    <string name="studio_advanced_settings">Gelişmiş Ayarlar</string>
+    <string name="studio_sec_source">1. Kaynak Video</string>
+    <string name="studio_pick_video">Galeriden Kaynak Video Seç</string>
+    <string name="studio_change_video">Farklı Kaynak Video Seç</string>
+    <string name="studio_sec_aspect">2. Video Oranı &amp; Platform Hazır Ayarı</string>
+    <string name="studio_sec_content">3. İçerik Türü, Klip Adedi ve Süre</string>
+    <string name="studio_sec_quality">4. Çözünürlük, FPS, Bitrate, Codec &amp; Ses</string>
+    <string name="studio_sec_director">5. AI Yönetmen &amp; Akıllı Kadraj V4.5 (8 Mod)</string>
+    <string name="studio_sec_subtitles">6. Profesyonel Altyazı V4.5 (26 Stil · 12 Dil) &amp; SEO</string>
+
+    <!-- Subtitle Studio Visual Hierarchy (5219 fix) -->
+    <string name="sub_categories_title">Stil kategorileri</string>
+    <string name="sub_categories_hint">Filtreleme yalnızca listeyi daraltır; seçili hazır stilinizi değiştirmez.</string>
+    <string name="sub_presets_title">Hazır altyazı stilleri (%1$d)</string>
+    <string name="sub_category_all">Tümü</string>
+    <string name="sub_sizing_title">Yazı Boyutu Davranışı</string>
+    <string name="sub_animation_title">Animasyon</string>
+    <string name="sub_position_title">Konum ve Ortalama</string>
+    <string name="sub_max_lines_title">Maksimum Satır</string>
+    <string name="sub_translation_title">Otomatik Çeviri Hedef Dili (12 Dil)</string>
+    <string name="sub_polish_title">Türkçe İmla &amp; Noktalama Kontrolü (AI · Opsiyonel)</string>
+    <string name="sub_color_text">Metin Rengi</string>
+    <string name="sub_color_highlight">Vurgu Rengi</string>
+
+    <!-- AI Quality Profile & Live Job Telemetry -->
+    <string name="ai_profile_title">AI Kalite Profili (Canlı Katalog)</string>
+    <string name="ai_profile_fast">Hızlı</string>
+    <string name="ai_profile_balanced">Dengeli (Önerilen)</string>
+    <string name="ai_profile_max">Maksimum Kalite</string>
+    <string name="status_card_title">İşlem Durumu</string>
+    <string name="status_elapsed">Geçen süre: %1$s</string>
+    <string name="status_cancel_keep_cp">İşlemi İptal Et (Kontrol Noktasını Koru)</string>
+    <string name="btn_open_accounts">AI Anahtarları</string>
+    <string name="btn_open_guide">Başlangıç Rehberi</string>
+
+    <!-- Clips Screen -->
+    <string name="clips_title">Üretilen Klipler</string>
+    <string name="clips_empty_title">Henüz Klip Yok</string>
+    <string name="clips_go_studio">Stüdyoya Git</string>
+    <string name="clips_save_all">Hepsini Kaydet</string>
+    <string name="clips_zip_bundle">ZIP Paketi</string>
+    <string name="clips_retry_now">Tekrar Dene</string>
+    <string name="clips_edit_retry">Düzenle ve Tekrar Dene</string>
+
+    <!-- Accounts & Settings -->
+    <string name="accounts_title">Hesaplar, AI &amp; Maliyet Koruması</string>
+    <string name="settings_title">Ayarlar ve Tanılama</string>
+    <string name="settings_language_title">Uygulama Dili (12 Dil + Sistem)</string>
+    <string name="settings_language_subtitle">Değişiklik aktif işlemleri iptal etmeden anında uygulanır ve kalıcı olarak saklanır.</string>
+    <string name="settings_guest_title">RAVNEX Yerel Misafir Profili (V4.5 Altyapısı)</string>
+    <string name="settings_guest_subtitle">Giriş zorunlu değildir. Yerel misafir kimliği AI anahtarlarınızdan bağımsız saklanır; bulut eşitleme V5 kapsamındadır.</string>
+    <string name="settings_guest_save_name">Profil Adını Kaydet</string>
+    <string name="settings_diagnostics_title">Güvenli Tanılama Günlüğü (Maskeli)</string>
+    <string name="settings_diagnostics_subtitle">API anahtarları ve özel dosya yolları kaydedilmeden otomatik maskelenir.</string>
+    <string name="settings_diagnostics_export">Günlüğü Paylaş</string>
+    <string name="settings_diagnostics_clear">Temizle</string>
+    <string name="settings_backup_title">Güvenli Yedekleme &amp; Geri Yükleme</string>
+    <string name="settings_about_title">RAVNEX Clip V4.5 Hakkında</string>
 </resources>

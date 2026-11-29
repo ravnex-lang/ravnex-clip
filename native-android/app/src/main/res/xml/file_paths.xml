@@ -1,7 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths>
-    <cache-path name="cache" path="." />
-    <files-path name="files" path="." />
-    <external-files-path name="external_files" path="." />
-    <external-cache-path name="external_cache" path="." />
+    <!-- Narrowed shareable subdirectories only (NO root '.' exposure of private prefs/checkpoints/logs!) -->
+    <cache-path name="exports" path="exports/" />
+    <files-path name="ravnex_jobs" path="ravnex_jobs/" />
+    <files-path name="ravnex_clip" path="RAVNEX_CLIP/" />
+    <external-files-path name="movies" path="Movies/" />
 </paths>

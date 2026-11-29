@@ -15,15 +15,62 @@ import kotlinx.coroutines.tasks.await
  */
 object OnDeviceTranslator {
 
-    private fun toMlKitLang(code: String): String? = when (code.lowercase()) {
-        "tr" -> TranslateLanguage.TURKISH
-        "en" -> TranslateLanguage.ENGLISH
-        "de" -> TranslateLanguage.GERMAN
-        "fr" -> TranslateLanguage.FRENCH
-        "es" -> TranslateLanguage.SPANISH
-        "ar" -> TranslateLanguage.ARABIC
-        "ru" -> TranslateLanguage.RUSSIAN
-        else -> null
+    private val US_TO_UK_RULES: List<Pair<Regex, String>> = listOf(
+        Regex("\\bcolor(s|ed|ing)?\\b", RegexOption.IGNORE_CASE) to "colour",
+        Regex("\\bcenter(s|ed|ing)?\\b", RegexOption.IGNORE_CASE) to "centre",
+        Regex("\\boptimize(s|d)?\\b", RegexOption.IGNORE_CASE) to "optimise",
+        Regex("\\boptimizing\\b", RegexOption.IGNORE_CASE) to "optimising",
+        Regex("\\bfavorite(s)?\\b", RegexOption.IGNORE_CASE) to "favourite",
+        Regex("\\borganize(s|d)?\\b", RegexOption.IGNORE_CASE) to "organise",
+        Regex("\\banalyze(s|d)?\\b", RegexOption.IGNORE_CASE) to "analyse",
+        Regex("\\bbehavior(s)?\\b", RegexOption.IGNORE_CASE) to "behaviour",
+        Regex("\\bdialog(s)?\\b", RegexOption.IGNORE_CASE) to "dialogue",
+        Regex("\\bcanceled\\b", RegexOption.IGNORE_CASE) to "cancelled",
+        Regex("\\btraveling\\b", RegexOption.IGNORE_CASE) to "travelling",
+        Regex("\\bprogram(s)?\\b", RegexOption.IGNORE_CASE) to "programme"
+    )
+
+    private fun toMlKitLang(code: String): String? {
+        val base = code.lowercase().replace('_', '-').substringBefore('-')
+        return when (base) {
+            "tr" -> TranslateLanguage.TURKISH
+            "en" -> TranslateLanguage.ENGLISH
+            "zh" -> TranslateLanguage.CHINESE
+            "ja" -> TranslateLanguage.JAPANESE
+            "ko" -> TranslateLanguage.KOREAN
+            "ru" -> TranslateLanguage.RUSSIAN
+            "es" -> TranslateLanguage.SPANISH
+            "it" -> TranslateLanguage.ITALIAN
+            "ar" -> TranslateLanguage.ARABIC
+            "de" -> TranslateLanguage.GERMAN
+            "fr" -> TranslateLanguage.FRENCH
+            else -> null
+        }
+    }
+
+    /** Pure-Kotlin deterministic UK spelling normalization used when offline ML Kit translates to en-GB. */
+    fun applyBritishSpellingFallback(text: String): String {
+        if (text.isBlank()) return text
+        var out = text
+        for ((regex, ukBase) in US_TO_UK_RULES) {
+            out = regex.replace(out) { m ->
+                val matched = m.value
+                val suffix = if (m.groups.size > 1) m.groups[1]?.value.orEmpty() else ""
+                val replaced = if (ukBase.endsWith("e") && suffix.startsWith("e")) {
+                    ukBase.dropLast(1) + suffix
+                } else if (ukBase == "centre" && suffix == "ing") {
+                    "centring"
+                } else {
+                    ukBase + suffix
+                }
+                when {
+                    matched.all { !it.isLetter() || it.isUpperCase() } -> replaced.uppercase()
+                    matched.firstOrNull()?.isUpperCase() == true -> replaced.replaceFirstChar { it.uppercaseChar() }
+                    else -> replaced
+                }
+            }
+        }
+        return out
     }
 
     suspend fun detectLanguageCode(sampleText: String, fallback: String = "tr"): String {
@@ -46,14 +93,17 @@ object OnDeviceTranslator {
         onStatus: (String) -> Unit = {}
     ): List<SubtitleCue> {
         if (cues.isEmpty() || targetLanguage == LanguageOption.NONE) return cues
-        val targetCode = toMlKitLang(targetLanguage.code)
+        val targetCode = toMlKitLang(targetLanguage.baseIsoCode)
             ?: throw IllegalArgumentException("Çevrimdışı dil paketi bulunamadı: ${targetLanguage.labelTr}")
 
         val sample = cues.take(5).joinToString(" ") { it.text }
-        val detected = sourceLangHint?.takeIf { it.isNotBlank() } ?: detectLanguageCode(sample, "tr")
+        val detected = sourceLangHint?.takeIf { it.isNotBlank() && it != "auto" } ?: detectLanguageCode(sample, "tr")
         val sourceCode = toMlKitLang(detected) ?: TranslateLanguage.TURKISH
         if (sourceCode == targetCode) {
-            return cues.map { it.copy(translatedText = it.text) }
+            return cues.map { cue ->
+                val adapted = if (targetLanguage == LanguageOption.ENGLISH_GB) applyBritishSpellingFallback(cue.text) else cue.text
+                cue.copy(translatedText = adapted)
+            }
         }
 
         val options = TranslatorOptions.Builder()
@@ -62,12 +112,14 @@ object OnDeviceTranslator {
             .build()
         val translator = Translation.getClient(options)
         return try {
-            onStatus("Çevrimdışı dil paketi hazırlanıyor ($sourceCode → $targetCode)…")
+            val dialectNote = if (targetLanguage == LanguageOption.ENGLISH_GB) " + UK yazım uyarlaması" else ""
+            onStatus("Çevrimdışı dil paketi hazırlanıyor ($sourceCode → ${targetLanguage.code}$dialectNote)…")
             translator.downloadModelIfNeeded(DownloadConditions.Builder().build()).await()
-            onStatus("Altyazılar cihaz içinde çevriliyor…")
+            onStatus("Altyazılar cihaz içinde çevriliyor (${targetLanguage.nativeLabel})…")
             cues.map { cue ->
-                val tr = runCatching { translator.translate(cue.text).await() }.getOrElse { cue.text }
-                cue.copy(translatedText = tr)
+                val rawTr = runCatching { translator.translate(cue.text).await() }.getOrElse { cue.text }
+                val finalTr = if (targetLanguage == LanguageOption.ENGLISH_GB) applyBritishSpellingFallback(rawTr) else rawTr
+                cue.copy(translatedText = finalTr)
             }
         } finally {
             runCatching { translator.close() }

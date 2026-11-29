@@ -318,8 +318,8 @@ fun ClipEditorDialog(
                 }
             }
 
-            // Full V4 Subtitle Styler + Real-Frame WYSIWYG Preview + Custom Preset Save + Cue Editor
-            SectionCard(title = "Profesyonel Altyazı Motoru V4 (Önizleme = Gerçek MP4)") {
+            // Full V4.5 Subtitle Styler + Real-Frame WYSIWYG Preview + Custom Preset Save + Cue Editor
+            SectionCard(title = "Profesyonel Altyazı Motoru V4.5 (Önizleme = Gerçek MP4)") {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -362,7 +362,7 @@ fun ClipEditorDialog(
                     }
 
                     Spacer(Modifier.height(10.dp))
-                    Text("Yazı Boyutu Davranışı (Sabit önerilir)", color = RavnexColors.TextSecondary, fontSize = 12.sp)
+                    Text(com.ravnex.clip.i18n.appStr(com.ravnex.clip.R.string.sub_sizing_title), color = RavnexColors.TextSecondary, fontSize = 12.sp)
                     Spacer(Modifier.height(4.dp))
                     ChoiceChipRow(
                         items = SubtitleSizingMode.entries,
@@ -372,26 +372,12 @@ fun ClipEditorDialog(
                     )
                     Text(subStyle.sizingMode.descTr, color = RavnexColors.TextSecondary, fontSize = 11.sp)
 
-                    Spacer(Modifier.height(10.dp))
-                    Text("26 Profesyonel Altyazı Stili", color = RavnexColors.TextSecondary, fontSize = 12.sp)
-                    Spacer(Modifier.height(4.dp))
-                    val categories = remember { listOf("Tümü") + SubtitlePreset.entries.map { it.categoryTr }.distinct() }
-                    ChoiceChipRow(
-                        items = categories,
-                        selected = selectedCategory,
-                        label = { it },
-                        onSelect = { selectedCategory = it }
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    val filteredPresets = remember(selectedCategory) {
-                        if (selectedCategory == "Tümü") SubtitlePreset.entries
-                        else SubtitlePreset.entries.filter { it.categoryTr == selectedCategory }
-                    }
-                    ChoiceChipRow(
-                        items = filteredPresets,
-                        selected = subStyle.preset,
-                        label = { it.labelTr },
-                        onSelect = { subStyle = subStyle.withPreset(it) }
+                    Spacer(Modifier.height(12.dp))
+                    SubtitlePresetStudioSelector(
+                        selectedCategory = selectedCategory,
+                        onSelectCategory = { selectedCategory = it },
+                        selectedPreset = subStyle.preset,
+                        onSelectPreset = { subStyle = subStyle.withPreset(it) }
                     )
 
                     if (savedPresets.isNotEmpty()) {

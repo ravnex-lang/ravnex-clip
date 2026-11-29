@@ -1,0 +1,77 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">RAVNEX Clip</string>
+    <string name="notification_channel_name">Traitement des clips</string>
+    <string name="notification_processing_title">RAVNEX Clip en cours</string>
+    <string name="notification_processing_text">Préparation des clips…</string>
+    <string name="notification_complete_title">RAVNEX Clip prêt</string>
+    <string name="notification_complete_text">%1$d clips créés avec succès</string>
+    <string name="notification_timeout_paused">Mis en pause par la limite système. Point de reprise enregistré : rouvrez l\'application pour continuer.</string>
+    <string name="action_cancel">Annuler</string>
+    <string name="status_failed">Échec du traitement</string>
+
+    <string name="nav_studio">Studio</string>
+    <string name="nav_clips_count">Clips (%1$d)</string>
+    <string name="nav_accounts">Comptes</string>
+    <string name="nav_settings">Paramètres</string>
+
+    <string name="studio_tagline">V4.5 · Réalisateur IA</string>
+    <string name="studio_guide_short">\? Guide</string>
+    <string name="studio_offline_badge">Hors ligne</string>
+    <string name="studio_free_mode_badge">Mode gratuit ✓</string>
+    <string name="studio_auto_pro">Auto Pro</string>
+    <string name="studio_advanced_settings">Réglages avancés</string>
+    <string name="studio_sec_source">1. Vidéo source</string>
+    <string name="studio_pick_video">Choisir une vidéo dans la galerie</string>
+    <string name="studio_change_video">Changer de vidéo</string>
+    <string name="studio_sec_aspect">2. Format vidéo et préréglage plateforme</string>
+    <string name="studio_sec_content">3. Type de contenu, nombre et durée</string>
+    <string name="studio_sec_quality">4. Résolution, FPS, débit, codec et audio</string>
+    <string name="studio_sec_director">5. Réalisateur IA et cadrage intelligent V4.5 (8 modes)</string>
+    <string name="studio_sec_subtitles">6. Sous-titres Pro V4.5 (26 styles · 12 langues) et SEO</string>
+
+    <string name="sub_categories_title">Catégories de style</string>
+    <string name="sub_categories_hint">Le filtre réduit uniquement la liste et ne modifie jamais votre style sélectionné.</string>
+    <string name="sub_presets_title">Styles de sous-titres (%1$d)</string>
+    <string name="sub_category_all">Tous</string>
+    <string name="sub_sizing_title">Taille du texte</string>
+    <string name="sub_animation_title">Animation</string>
+    <string name="sub_position_title">Position et centrage</string>
+    <string name="sub_max_lines_title">Lignes maximum</string>
+    <string name="sub_translation_title">Langue de traduction automatique (12 langues)</string>
+    <string name="sub_polish_title">Correction orthographique turque (IA · optionnel)</string>
+    <string name="sub_color_text">Couleur du texte</string>
+    <string name="sub_color_highlight">Couleur d\'accent</string>
+
+    <string name="ai_profile_title">Profil qualité IA (catalogue en direct)</string>
+    <string name="ai_profile_fast">Rapide</string>
+    <string name="ai_profile_balanced">Équilibré (recommandé)</string>
+    <string name="ai_profile_max">Qualité maximale</string>
+    <string name="status_card_title">État de la tâche</string>
+    <string name="status_elapsed">Temps écoulé : %1$s</string>
+    <string name="status_cancel_keep_cp">Annuler la tâche (garder le point)</string>
+    <string name="btn_open_accounts">Clés IA</string>
+    <string name="btn_open_guide">Guide rapide</string>
+
+    <string name="clips_title">Clips générés</string>
+    <string name="clips_empty_title">Aucun clip pour le moment</string>
+    <string name="clips_go_studio">Aller au Studio</string>
+    <string name="clips_save_all">Tout enregistrer</string>
+    <string name="clips_zip_bundle">Archive ZIP</string>
+    <string name="clips_retry_now">Réessayer</string>
+    <string name="clips_edit_retry">Modifier et réessayer</string>
+
+    <string name="accounts_title">Comptes, IA et contrôle des coûts</string>
+    <string name="settings_title">Paramètres et diagnostic</string>
+    <string name="settings_language_title">Langue de l\'application (12 langues + système)</string>
+    <string name="settings_language_subtitle">Appliquée immédiatement sans annuler les tâches actives et conservée après redémarrage.</string>
+    <string name="settings_guest_title">Profil invité local RAVNEX (socle V4.5)</string>
+    <string name="settings_guest_subtitle">Aucune connexion requise. L\'ID invité local est isolé de vos clés IA ; la synchronisation cloud est prévue en V5.</string>
+    <string name="settings_guest_save_name">Enregistrer le nom du profil</string>
+    <string name="settings_diagnostics_title">Journal de diagnostic sécurisé (masqué)</string>
+    <string name="settings_diagnostics_subtitle">Les clés API et chemins privés sont automatiquement masqués avant enregistrement.</string>
+    <string name="settings_diagnostics_export">Partager le journal</string>
+    <string name="settings_diagnostics_clear">Effacer</string>
+    <string name="settings_backup_title">Sauvegarde et restauration sécurisées</string>
+    <string name="settings_about_title">À propos de RAVNEX Clip V4.5</string>
+</resources>

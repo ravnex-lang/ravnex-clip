@@ -75,7 +75,7 @@ fun HelpCenterDialog(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text("Yardım Merkezi & Başlangıç Rehberi", color = RavnexColors.TextPrimary, fontSize = 19.sp, fontWeight = FontWeight.Bold)
-                    Text("RAVNEX Clip V4 · Adım adım kullanım, ücretsiz API ve sorun giderme", color = RavnexColors.TextSecondary, fontSize = 11.sp)
+                    Text("RAVNEX Clip V4.5 · Adım adım kullanım, ücretsiz API, 12 dil ve sorun giderme", color = RavnexColors.TextSecondary, fontSize = 11.sp)
                 }
                 OutlinedButton(onClick = onDismiss) { Text("Kapat", color = RavnexColors.TextSecondary) }
             }

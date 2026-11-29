@@ -1,0 +1,77 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">RAVNEX Clip</string>
+    <string name="notification_channel_name">معالجة المقاطع</string>
+    <string name="notification_processing_title">جاري المعالجة في RAVNEX Clip</string>
+    <string name="notification_processing_text">جاري تجهيز المقاطع…</string>
+    <string name="notification_complete_title">مقاطع RAVNEX Clip جاهزة</string>
+    <string name="notification_complete_text">تم إنشاء %1$d مقاطع بنجاح</string>
+    <string name="notification_timeout_paused">تم الإيقاف المؤقت بسبب الحد الزمني للنظام. تم حفظ نقطة الاستئناف؛ افتح التطبيق للمتابعة.</string>
+    <string name="action_cancel">إلغاء</string>
+    <string name="status_failed">فشلت المعالجة</string>
+
+    <string name="nav_studio">الاستوديو</string>
+    <string name="nav_clips_count">المقاطع (%1$d)</string>
+    <string name="nav_accounts">الحسابات</string>
+    <string name="nav_settings">الإعدادات</string>
+
+    <string name="studio_tagline">V4.5 · المخرج الذكي</string>
+    <string name="studio_guide_short">\? الدليل</string>
+    <string name="studio_offline_badge">دون إنترنت</string>
+    <string name="studio_free_mode_badge">الوضع المجاني ✓</string>
+    <string name="studio_auto_pro">تلقائي احترافي</string>
+    <string name="studio_advanced_settings">إعدادات متقدمة</string>
+    <string name="studio_sec_source">1. الفيديو الأصلي</string>
+    <string name="studio_pick_video">اختر فيديو من المعرض</string>
+    <string name="studio_change_video">اختر فيديو آخر</string>
+    <string name="studio_sec_aspect">2. نسبة العرض وإعداد المنصة</string>
+    <string name="studio_sec_content">3. نوع المحتوى وعدد المقاطع والمدة</string>
+    <string name="studio_sec_quality">4. الدقة ومعدل الإطارات ومعدل البت والصوت</string>
+    <string name="studio_sec_director">5. المخرج الذكي والاقتصاص التلقائي V4.5 (8 أوضاع)</string>
+    <string name="studio_sec_subtitles">6. الترجمة الاحترافية V4.5 (26 نمطاً · 12 لغة) وSEO</string>
+
+    <string name="sub_categories_title">فئات الأنماط</string>
+    <string name="sub_categories_hint">التصفية تقلص القائمة فقط ولا تغير النمط المختار حالياً.</string>
+    <string name="sub_presets_title">أنماط الترجمة الجاهزة (%1$d)</string>
+    <string name="sub_category_all">الكل</string>
+    <string name="sub_sizing_title">سلوك حجم الخط</string>
+    <string name="sub_animation_title">الحركة</string>
+    <string name="sub_position_title">الموضع والتوسيط</string>
+    <string name="sub_max_lines_title">أقصى عدد للأسطر</string>
+    <string name="sub_translation_title">لغة الترجمة التلقائية (12 لغة)</string>
+    <string name="sub_polish_title">تدقيق الإملاء والترقيم للتركية (ذكاء اصطناعي · اختياري)</string>
+    <string name="sub_color_text">لون النص</string>
+    <string name="sub_color_highlight">لون التمييز</string>
+
+    <string name="ai_profile_title">ملف جودة الذكاء الاصطناعي (كتالوج مباشر)</string>
+    <string name="ai_profile_fast">سريع</string>
+    <string name="ai_profile_balanced">متوازن (موصى به)</string>
+    <string name="ai_profile_max">أعلى جودة</string>
+    <string name="status_card_title">حالة المهمة</string>
+    <string name="status_elapsed">الوقت المنقضي: %1$s</string>
+    <string name="status_cancel_keep_cp">إلغاء المهمة (حفظ نقطة الاستئناف)</string>
+    <string name="btn_open_accounts">مفاتيح AI</string>
+    <string name="btn_open_guide">دليل البدء</string>
+
+    <string name="clips_title">المقاطع المنشأة</string>
+    <string name="clips_empty_title">لا توجد مقاطع بعد</string>
+    <string name="clips_go_studio">الانتقال للاستوديو</string>
+    <string name="clips_save_all">حفظ الكل</string>
+    <string name="clips_zip_bundle">حزمة ZIP</string>
+    <string name="clips_retry_now">إعادة المحاولة</string>
+    <string name="clips_edit_retry">تعديل وإعادة المحاولة</string>
+
+    <string name="accounts_title">الحسابات والذكاء الاصطناعي وحماية التكلفة</string>
+    <string name="settings_title">الإعدادات والتشخيص</string>
+    <string name="settings_language_title">لغة التطبيق (12 لغة + النظام)</string>
+    <string name="settings_language_subtitle">تُطبق فوراً دون إلغاء المهام الجارية وتُحفظ بعد إعادة التشغيل.</string>
+    <string name="settings_guest_title">ملف الضيف المحلي في RAVNEX (بنية V4.5)</string>
+    <string name="settings_guest_subtitle">لا يتطلب تسجيل دخول. يُحفظ معرف الضيف المحلي بمعزل عن مفاتيح AI؛ المزامنة السحابية مخصصة للإصدار V5.</string>
+    <string name="settings_guest_save_name">حفظ اسم الملف</string>
+    <string name="settings_diagnostics_title">سجل التشخيص الآمن (مُخفى البيانات الحساسة)</string>
+    <string name="settings_diagnostics_subtitle">تُخفى مفاتيح API ومسارات الملفات الخاصة تلقائياً قبل الحفظ.</string>
+    <string name="settings_diagnostics_export">مشاركة السجل</string>
+    <string name="settings_diagnostics_clear">مسح</string>
+    <string name="settings_backup_title">النسخ الاحتياطي الآمن والاستعادة</string>
+    <string name="settings_about_title">حول RAVNEX Clip V4.5</string>
+</resources>

@@ -124,127 +124,132 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        com.ravnex.clip.i18n.AppLocaleManager.initIfNeeded(applicationContext)
+        com.ravnex.clip.account.LocalAccountStore.getOrCreateProfile(applicationContext)
         ClipPipelineController.initIfNeeded(applicationContext)
         handleIncomingIntent(intent)
 
         setContent {
-            RavnexTheme {
-                val state by ClipPipelineController.state.collectAsState()
-                var vaultUnlockPass by remember { mutableStateOf("") }
+            val selectedAppLanguage by com.ravnex.clip.i18n.AppLocaleManager.selectedLanguage.collectAsState()
+            com.ravnex.clip.i18n.ProvideRavnexLocale(language = selectedAppLanguage) {
+                RavnexTheme {
+                    val state by ClipPipelineController.state.collectAsState()
+                    var vaultUnlockPass by remember { mutableStateOf("") }
 
-                LaunchedEffect(state.toastMessage) {
-                    state.toastMessage?.let { msg ->
-                        Toast.makeText(this@MainActivity, msg, Toast.LENGTH_LONG).show()
-                        ClipPipelineController.consumeToast()
+                    LaunchedEffect(state.toastMessage) {
+                        state.toastMessage?.let { msg ->
+                            Toast.makeText(this@MainActivity, msg, Toast.LENGTH_LONG).show()
+                            ClipPipelineController.consumeToast()
+                        }
                     }
-                }
 
-                pendingVaultUri?.let { uri ->
-                    AlertDialog(
-                        onDismissRequest = {
-                            pendingVaultUri = null
-                            vaultUnlockPass = ""
-                        },
-                        containerColor = RavnexColors.Surface,
-                        title = { Text("Şifreli API Kasasını Aç", color = RavnexColors.TextPrimary, fontWeight = FontWeight.Bold) },
-                        text = {
-                            OutlinedTextField(
-                                value = vaultUnlockPass,
-                                onValueChange = { vaultUnlockPass = it },
-                                label = { Text("Kasa Parolası") },
-                                visualTransformation = PasswordVisualTransformation(),
-                                singleLine = true
-                            )
-                        },
-                        confirmButton = {
-                            Button(
-                                enabled = vaultUnlockPass.isNotBlank(),
-                                onClick = {
-                                    val pwd = vaultUnlockPass
-                                    pendingVaultUri = null
-                                    vaultUnlockPass = ""
-                                    lifecycleScope.launch {
-                                        val res = withContext(Dispatchers.IO) {
-                                            runCatching { BackupRestoreManager.restoreEncryptedApiKeyVaultFromUri(applicationContext, uri, pwd) }
-                                        }
-                                        res.onSuccess { count ->
-                                            oauthRefreshTick++
-                                            ClipPipelineController.postToast("$count API anahtarı şifreli kasadan geri yüklendi ✓")
-                                        }.onFailure { e ->
-                                            ClipPipelineController.postToast("Kasa açılamadı: ${e.message}")
-                                        }
-                                    }
-                                },
-                                colors = ButtonDefaults.buttonColors(containerColor = RavnexColors.Purple)
-                            ) { Text("Kasayı Aç") }
-                        },
-                        dismissButton = {
-                            OutlinedButton(onClick = {
+                    pendingVaultUri?.let { uri ->
+                        AlertDialog(
+                            onDismissRequest = {
                                 pendingVaultUri = null
                                 vaultUnlockPass = ""
-                            }) { Text("İptal") }
-                        }
-                    )
-                }
-
-                Scaffold(
-                    containerColor = RavnexColors.Background,
-                    bottomBar = {
-                        NavigationBar(containerColor = RavnexColors.Surface) {
-                            val totalClips = state.clips.size
-                            val tabs = listOf(
-                                Triple("Stüdyo", Icons.Rounded.PlayArrow, 0),
-                                Triple("Klipler ($totalClips)", Icons.AutoMirrored.Rounded.List, 1),
-                                Triple("Hesaplar", Icons.Rounded.AccountCircle, 2),
-                                Triple("Ayarlar", Icons.Rounded.Settings, 3)
-                            )
-                            tabs.forEach { (label, icon, idx) ->
-                                NavigationBarItem(
-                                    selected = activeTab == idx,
-                                    onClick = { activeTab = idx },
-                                    icon = { Icon(icon, contentDescription = label) },
-                                    label = { Text(label, fontSize = 11.sp) },
-                                    colors = NavigationBarItemDefaults.colors(
-                                        selectedIconColor = Color.White,
-                                        selectedTextColor = RavnexColors.Accent,
-                                        indicatorColor = RavnexColors.Accent,
-                                        unselectedIconColor = RavnexColors.TextSecondary,
-                                        unselectedTextColor = RavnexColors.TextSecondary
-                                    )
+                            },
+                            containerColor = RavnexColors.Surface,
+                            title = { Text("Şifreli API Kasasını Aç", color = RavnexColors.TextPrimary, fontWeight = FontWeight.Bold) },
+                            text = {
+                                OutlinedTextField(
+                                    value = vaultUnlockPass,
+                                    onValueChange = { vaultUnlockPass = it },
+                                    label = { Text("Kasa Parolası") },
+                                    visualTransformation = PasswordVisualTransformation(),
+                                    singleLine = true
                                 )
+                            },
+                            confirmButton = {
+                                Button(
+                                    enabled = vaultUnlockPass.isNotBlank(),
+                                    onClick = {
+                                        val pwd = vaultUnlockPass
+                                        pendingVaultUri = null
+                                        vaultUnlockPass = ""
+                                        lifecycleScope.launch {
+                                            val res = withContext(Dispatchers.IO) {
+                                                runCatching { BackupRestoreManager.restoreEncryptedApiKeyVaultFromUri(applicationContext, uri, pwd) }
+                                            }
+                                            res.onSuccess { count ->
+                                                oauthRefreshTick++
+                                                ClipPipelineController.postToast("$count API anahtarı şifreli kasadan geri yüklendi ✓")
+                                            }.onFailure { e ->
+                                                ClipPipelineController.postToast("Kasa açılamadı: ${e.message}")
+                                            }
+                                        }
+                                    },
+                                    colors = ButtonDefaults.buttonColors(containerColor = RavnexColors.Purple)
+                                ) { Text("Kasayı Aç") }
+                            },
+                            dismissButton = {
+                                OutlinedButton(onClick = {
+                                    pendingVaultUri = null
+                                    vaultUnlockPass = ""
+                                }) { Text(com.ravnex.clip.i18n.appStr(R.string.action_cancel)) }
+                            }
+                        )
+                    }
+
+                    Scaffold(
+                        containerColor = RavnexColors.Background,
+                        bottomBar = {
+                            NavigationBar(containerColor = RavnexColors.Surface) {
+                                val totalClips = state.clips.size
+                                val tabs = listOf(
+                                    Triple(com.ravnex.clip.i18n.appStr(R.string.nav_studio), Icons.Rounded.PlayArrow, 0),
+                                    Triple(com.ravnex.clip.i18n.appStr(R.string.nav_clips_count, totalClips), Icons.AutoMirrored.Rounded.List, 1),
+                                    Triple(com.ravnex.clip.i18n.appStr(R.string.nav_accounts), Icons.Rounded.AccountCircle, 2),
+                                    Triple(com.ravnex.clip.i18n.appStr(R.string.nav_settings), Icons.Rounded.Settings, 3)
+                                )
+                                tabs.forEach { (label, icon, idx) ->
+                                    NavigationBarItem(
+                                        selected = activeTab == idx,
+                                        onClick = { activeTab = idx },
+                                        icon = { Icon(icon, contentDescription = label) },
+                                        label = { Text(label, fontSize = 11.sp, maxLines = 1) },
+                                        colors = NavigationBarItemDefaults.colors(
+                                            selectedIconColor = Color.White,
+                                            selectedTextColor = RavnexColors.Accent,
+                                            indicatorColor = RavnexColors.Accent,
+                                            unselectedIconColor = RavnexColors.TextSecondary,
+                                            unselectedTextColor = RavnexColors.TextSecondary
+                                        )
+                                    )
+                                }
                             }
                         }
-                    }
-                ) { padding ->
-                    Box(modifier = Modifier.fillMaxSize().padding(padding)) {
-                        when (activeTab) {
-                            0 -> StudioScreen(
-                                state = state,
-                                onPickVideo = {
-                                    requestNotificationPermissionIfNeeded()
-                                    pickVideoLauncher.launch(arrayOf("video/*"))
-                                },
-                                onOpenAccounts = { activeTab = 2 },
-                                onNavigateToClips = { activeTab = 1 }
-                            )
-                            1 -> ClipsScreen(
-                                state = state,
-                                onGoToStudio = { activeTab = 0 }
-                            )
-                            2 -> AccountsScreen(
-                                state = state,
-                                oauthRefreshTick = oauthRefreshTick,
-                                onNavigateToClips = { activeTab = 1 }
-                            )
-                            3 -> SettingsScreen(
-                                onImportBackupJson = {
-                                    pickBackupLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
-                                },
-                                onImportEncryptedKeyVault = {
-                                    pickKeyVaultLauncher.launch(arrayOf("*/*"))
-                                },
-                                onOpenAccounts = { activeTab = 2 }
-                            )
+                    ) { padding ->
+                        Box(modifier = Modifier.fillMaxSize().padding(padding)) {
+                            when (activeTab) {
+                                0 -> StudioScreen(
+                                    state = state,
+                                    onPickVideo = {
+                                        requestNotificationPermissionIfNeeded()
+                                        pickVideoLauncher.launch(arrayOf("video/*"))
+                                    },
+                                    onOpenAccounts = { activeTab = 2 },
+                                    onNavigateToClips = { activeTab = 1 }
+                                )
+                                1 -> ClipsScreen(
+                                    state = state,
+                                    onGoToStudio = { activeTab = 0 }
+                                )
+                                2 -> AccountsScreen(
+                                    state = state,
+                                    oauthRefreshTick = oauthRefreshTick,
+                                    onNavigateToClips = { activeTab = 1 }
+                                )
+                                3 -> SettingsScreen(
+                                    onImportBackupJson = {
+                                        pickBackupLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                                    },
+                                    onImportEncryptedKeyVault = {
+                                        pickKeyVaultLauncher.launch(arrayOf("*/*"))
+                                    },
+                                    onOpenAccounts = { activeTab = 2 }
+                                )
+                            }
                         }
                     }
                 }
@@ -267,15 +272,14 @@ class MainActivity : ComponentActivity() {
     private fun handleIncomingIntent(intent: Intent?) {
         if (intent == null) return
 
-        // 1. OpenRouter OAuth 2.0 PKCE callback: ravnexclip://oauth/openrouter?code=...
+        // 1. OpenRouter OAuth 2.0 PKCE callback: ravnexclip://oauth/openrouter?code=...&state=... (strict path + CSRF state check!)
         val data: Uri? = intent.data
         if (intent.action == Intent.ACTION_VIEW && data?.scheme == "ravnexclip" && data.host == "oauth") {
-            val code = data.getQueryParameter("code")
-            if (!code.isNullOrBlank()) {
+            if (data.path == "/openrouter" && !data.getQueryParameter("code").isNullOrBlank()) {
                 activeTab = 2
                 lifecycleScope.launch {
                     val result = withContext(Dispatchers.IO) {
-                        runCatching { OAuthPkceManager(ApiKeyStore(applicationContext)).exchangeOpenRouterCode(code) }
+                        runCatching { OAuthPkceManager(ApiKeyStore(applicationContext)).exchangeOpenRouterCallback(data) }
                     }
                     result.onSuccess {
                         oauthRefreshTick++
@@ -284,6 +288,8 @@ class MainActivity : ComponentActivity() {
                         ClipPipelineController.postToast("OpenRouter girişi başarısız: ${e.message}")
                     }
                 }
+            } else {
+                ClipPipelineController.postToast("Geçersiz veya eksik OAuth geri dönüş bağlantısı reddedildi.")
             }
             return
         }
@@ -323,8 +329,8 @@ class MainActivity : ComponentActivity() {
         val phase = intent.getStringExtra("probe_phase") ?: "verify"
         val outFile = File(File(filesDir, "e2e").apply { mkdirs() }, "upgrade_probe_${phase}.json")
         lifecycleScope.launch(Dispatchers.IO) {
-            val sentinelJobId = "upgrade_sentinel_job_v40"
-            val sentinelPresetName = "UpgradeSentinelStyleV4"
+            val sentinelJobId = "upgrade_sentinel_job_v45"
+            val sentinelPresetName = "UpgradeSentinelStyleV45"
             val styleStore = SubtitleStyleStore(applicationContext)
             if (phase == "seed") {
                 val v4Style = SubtitleStyle()
@@ -335,24 +341,24 @@ class MainActivity : ComponentActivity() {
                     JobRecord(
                         jobId = sentinelJobId,
                         createdAtMs = 1795770000000L,
-                        sourceFingerprint = "fp_upgrade_sentinel_v4",
-                        sourceDisplayName = "upgrade_sentinel_v4.mp4",
+                        sourceFingerprint = "fp_upgrade_sentinel_v45",
+                        sourceDisplayName = "upgrade_sentinel_v45.mp4",
                         sourceDurationMs = 45_000L,
                         sourceResolution = "1920x1080",
                         sourceFps = 30f,
                         platform = TargetPlatform.YOUTUBE_LANDSCAPE,
                         clips = listOf(
                             ClipCandidate(
-                                id = "clip_upgrade_sentinel_v4_1",
+                                id = "clip_upgrade_sentinel_v45_1",
                                 jobId = sentinelJobId,
-                                sourceFingerprint = "fp_upgrade_sentinel_v4",
-                                sourceDisplayName = "upgrade_sentinel_v4.mp4",
+                                sourceFingerprint = "fp_upgrade_sentinel_v45",
+                                sourceDisplayName = "upgrade_sentinel_v45.mp4",
                                 index = 1,
-                                title = "Upgrade Persistence Sentinel V4",
+                                title = "Upgrade Persistence Sentinel V4.5",
                                 startMs = 0L,
                                 endMs = 15_000L,
                                 score = 90f,
-                                reason = "Upgrade persistence test v40->v41",
+                                reason = "Upgrade persistence test v45->v46",
                                 selectionSource = "Test Sentinel",
                                 aspectRatio = VideoAspectRatio.LANDSCAPE_16_9,
                                 outputWidth = 1920,
@@ -365,15 +371,38 @@ class MainActivity : ComponentActivity() {
                     )
                 )
                 styleStore.saveCustomPreset(sentinelPresetName, v4Style)
+                com.ravnex.clip.storage.StudioPreferencesStore.save(
+                    applicationContext,
+                    com.ravnex.clip.model.ExportConfig(
+                        clipCount = 5,
+                        translateTo = com.ravnex.clip.model.LanguageOption.ENGLISH_GB,
+                        aiQualityProfile = com.ravnex.clip.ai.AiQualityProfile.MAX_QUALITY
+                    )
+                )
+                com.ravnex.clip.account.LocalAccountStore.updateDisplayName(applicationContext, "UpgradeGuestV45")
+                com.ravnex.clip.i18n.AppLocaleManager.setLanguage(
+                    applicationContext,
+                    com.ravnex.clip.i18n.AppLanguage.ENGLISH_GB,
+                    allowSystemLocaleSync = false
+                )
                 ClipPipelineController.reloadHistory(applicationContext)
             }
             val history = JobHistoryStore.loadHistory(applicationContext)
             val customStyles = styleStore.listCustomPresets()
+            val savedPrefs = com.ravnex.clip.storage.StudioPreferencesStore.load(applicationContext)
+            val savedProfile = com.ravnex.clip.account.LocalAccountStore.getOrCreateProfile(applicationContext)
+            val savedLangTag = com.ravnex.clip.i18n.AppLocaleManager.getPersistedTag(applicationContext)
             val foundJob = history.firstOrNull { it.jobId == sentinelJobId }
             val foundStyle = customStyles.firstOrNull { it.name == sentinelPresetName }
             val preservedAspect = foundJob?.clips?.firstOrNull()?.aspectRatio == VideoAspectRatio.LANDSCAPE_16_9
             val preservedSizing = foundStyle?.style?.sizingMode == SubtitleSizingMode.FIXED &&
                 foundStyle.style.highlightBoxActiveWord
+            val preservedV45Prefs = savedPrefs.clipCount == 5 &&
+                savedPrefs.translateTo == com.ravnex.clip.model.LanguageOption.ENGLISH_GB &&
+                savedPrefs.aiQualityProfile == com.ravnex.clip.ai.AiQualityProfile.MAX_QUALITY
+            val preservedGuestAndLang = savedProfile.displayName == "UpgradeGuestV45" &&
+                savedProfile.guestId.startsWith("guest_") &&
+                savedLangTag == "en-GB"
             val report = JSONObject()
                 .put("phase", phase)
                 .put("versionCode", BuildConfig.VERSION_CODE)
@@ -382,6 +411,10 @@ class MainActivity : ComponentActivity() {
                 .put("foundSentinelStyle", foundStyle != null)
                 .put("preservedAspectRatio", preservedAspect)
                 .put("preservedV4SubtitleStyle", preservedSizing)
+                .put("preservedV45StudioPrefs", preservedV45Prefs)
+                .put("preservedGuestAndLocale", preservedGuestAndLang)
+                .put("guestId", savedProfile.guestId)
+                .put("savedLangTag", savedLangTag)
                 .put("historyCount", history.size)
                 .put("customStyleCount", customStyles.size)
             runCatching { outFile.writeText(report.toString(2), Charsets.UTF_8) }

@@ -176,10 +176,10 @@ fun ClipsScreen(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        Text("Üretilen Klipler", color = RavnexColors.TextPrimary, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+        Text(com.ravnex.clip.i18n.appStr(com.ravnex.clip.R.string.clips_title), color = RavnexColors.TextPrimary, fontSize = 22.sp, fontWeight = FontWeight.Bold)
 
         if (state.clips.isEmpty() && state.jobHistory.isEmpty()) {
-            SectionCard(title = "Henüz Klip Yok") {
+            SectionCard(title = com.ravnex.clip.i18n.appStr(com.ravnex.clip.R.string.clips_empty_title)) {
                 Text(
                     "Stüdyo sekmesinden galeriden bir video seçip 'Otomatik Pro Üretimi Başlat' butonuna dokunun.",
                     color = RavnexColors.TextSecondary,
@@ -189,7 +189,7 @@ fun ClipsScreen(
                 Button(
                     onClick = onGoToStudio,
                     colors = ButtonDefaults.buttonColors(containerColor = RavnexColors.Accent)
-                ) { Text("Stüdyoya Git") }
+                ) { Text(com.ravnex.clip.i18n.appStr(com.ravnex.clip.R.string.clips_go_studio)) }
             }
             return
         }
@@ -219,7 +219,7 @@ fun ClipsScreen(
                         colors = ButtonDefaults.buttonColors(containerColor = RavnexColors.Accent)
                     ) {
                         Text(
-                            if (batchBusy) "Kaydediliyor…" else "Hepsini Kaydet",
+                            if (batchBusy) "Kaydediliyor…" else com.ravnex.clip.i18n.appStr(com.ravnex.clip.R.string.clips_save_all),
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold,
                             maxLines = 1
@@ -246,7 +246,7 @@ fun ClipsScreen(
                         modifier = Modifier.weight(1f).heightIn(min = 46.dp)
                     ) {
                         Text(
-                            "ZIP Paketi",
+                            com.ravnex.clip.i18n.appStr(com.ravnex.clip.R.string.clips_zip_bundle),
                             fontSize = 12.sp,
                             color = RavnexColors.TextPrimary,
                             maxLines = 1
@@ -371,8 +371,20 @@ private fun ClipCardItem(
                     Text(it, color = RavnexColors.Error, fontSize = 12.sp)
                 }
                 Spacer(Modifier.height(8.dp))
-                OutlinedButton(onClick = { onEdit(clip) }) {
-                    Text("Ayarları Düzenle ve Tekrar Dene")
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    Button(
+                        onClick = { ClipPipelineController.retryFailedClip(context, clip) },
+                        colors = ButtonDefaults.buttonColors(containerColor = RavnexColors.Accent),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text(com.ravnex.clip.i18n.appStr(com.ravnex.clip.R.string.clips_retry_now), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    }
+                    OutlinedButton(
+                        onClick = { onEdit(clip) },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text(com.ravnex.clip.i18n.appStr(com.ravnex.clip.R.string.clips_edit_retry), fontSize = 12.sp)
+                    }
                 }
             }
             ClipStatus.READY -> {

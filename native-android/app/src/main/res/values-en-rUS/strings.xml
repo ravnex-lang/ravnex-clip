@@ -1,0 +1,83 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">RAVNEX Clip</string>
+    <string name="notification_channel_name">Clip Processing</string>
+    <string name="notification_processing_title">RAVNEX Clip Processing</string>
+    <string name="notification_processing_text">Preparing clips…</string>
+    <string name="notification_complete_title">RAVNEX Clip Ready</string>
+    <string name="notification_complete_text">%1$d clips created successfully</string>
+    <string name="notification_timeout_paused">Paused due to system time limit. Checkpoint saved; reopen the app to resume.</string>
+    <string name="action_cancel">Cancel</string>
+    <string name="status_failed">Processing failed</string>
+
+    <!-- Bottom Navigation -->
+    <string name="nav_studio">Studio</string>
+    <string name="nav_clips_count">Clips (%1$d)</string>
+    <string name="nav_accounts">Accounts</string>
+    <string name="nav_settings">Settings</string>
+
+    <!-- Studio Header & Core Sections -->
+    <string name="studio_tagline">V4.5 · AI Director</string>
+    <string name="studio_guide_short">\? Guide</string>
+    <string name="studio_offline_badge">Offline</string>
+    <string name="studio_free_mode_badge">Free Mode ✓</string>
+    <string name="studio_auto_pro">Auto Pro</string>
+    <string name="studio_advanced_settings">Advanced Settings</string>
+    <string name="studio_sec_source">1. Source Video</string>
+    <string name="studio_pick_video">Pick Source Video from Gallery</string>
+    <string name="studio_change_video">Choose Different Video</string>
+    <string name="studio_sec_aspect">2. Aspect Ratio &amp; Platform Preset</string>
+    <string name="studio_sec_content">3. Content Type, Clip Count &amp; Duration</string>
+    <string name="studio_sec_quality">4. Resolution, FPS, Bitrate, Codec &amp; Audio</string>
+    <string name="studio_sec_director">5. AI Director &amp; Smart Crop V4.5 (8 Modes)</string>
+    <string name="studio_sec_subtitles">6. Pro Subtitles V4.5 (26 Styles · 12 Languages) &amp; SEO</string>
+
+    <!-- Subtitle Studio Visual Hierarchy (US spelling: Center, Color, Optimize, Program) -->
+    <string name="sub_categories_title">Style categories</string>
+    <string name="sub_categories_hint">Filtering only narrows the list; it never changes your active preset.</string>
+    <string name="sub_presets_title">Subtitle presets (%1$d)</string>
+    <string name="sub_category_all">All</string>
+    <string name="sub_sizing_title">Font Size Behavior</string>
+    <string name="sub_animation_title">Animation</string>
+    <string name="sub_position_title">Position &amp; Center Alignment</string>
+    <string name="sub_max_lines_title">Max Lines</string>
+    <string name="sub_translation_title">Auto Translation Target Language (12 Languages)</string>
+    <string name="sub_polish_title">Turkish Spelling &amp; Punctuation Optimize (AI · Optional)</string>
+    <string name="sub_color_text">Text Color</string>
+    <string name="sub_color_highlight">Highlight Color</string>
+
+    <!-- AI Quality Profile & Live Job Telemetry -->
+    <string name="ai_profile_title">AI Quality Profile (Live Catalog)</string>
+    <string name="ai_profile_fast">Fast</string>
+    <string name="ai_profile_balanced">Balanced (Recommended)</string>
+    <string name="ai_profile_max">Max Quality</string>
+    <string name="status_card_title">Job Status</string>
+    <string name="status_elapsed">Elapsed: %1$s</string>
+    <string name="status_cancel_keep_cp">Cancel Job (Keep Checkpoint)</string>
+    <string name="btn_open_accounts">AI Keys</string>
+    <string name="btn_open_guide">Quick Guide</string>
+
+    <!-- Clips Screen -->
+    <string name="clips_title">Generated Clips</string>
+    <string name="clips_empty_title">No Clips Yet</string>
+    <string name="clips_go_studio">Go to Studio</string>
+    <string name="clips_save_all">Save All</string>
+    <string name="clips_zip_bundle">ZIP Bundle</string>
+    <string name="clips_retry_now">Retry Clip</string>
+    <string name="clips_edit_retry">Edit &amp; Retry</string>
+
+    <!-- Accounts & Settings -->
+    <string name="accounts_title">Accounts, AI &amp; Cost Guard</string>
+    <string name="settings_title">Settings &amp; Diagnostics</string>
+    <string name="settings_language_title">App Language (12 Languages + System)</string>
+    <string name="settings_language_subtitle">Applies immediately without canceling active jobs and persists across restarts.</string>
+    <string name="settings_guest_title">RAVNEX Local Guest Profile (V4.5 Foundation)</string>
+    <string name="settings_guest_subtitle">No sign-in required. Local guest ID is isolated from your AI keys; cloud sync is reserved for V5 program.</string>
+    <string name="settings_guest_save_name">Save Profile Name</string>
+    <string name="settings_diagnostics_title">Redacted Diagnostic Log</string>
+    <string name="settings_diagnostics_subtitle">API keys and private file paths are automatically masked before saving.</string>
+    <string name="settings_diagnostics_export">Share Log</string>
+    <string name="settings_diagnostics_clear">Clear</string>
+    <string name="settings_backup_title">Safe Backup &amp; Restore</string>
+    <string name="settings_about_title">About RAVNEX Clip V4.5</string>
+</resources>

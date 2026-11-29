@@ -1,0 +1,77 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">RAVNEX Clip</string>
+    <string name="notification_channel_name">クリップ処理</string>
+    <string name="notification_processing_title">RAVNEX Clip 処理中</string>
+    <string name="notification_processing_text">クリップを準備しています…</string>
+    <string name="notification_complete_title">RAVNEX Clip 完了</string>
+    <string name="notification_complete_text">%1$d 件のクリップを作成しました</string>
+    <string name="notification_timeout_paused">システムの時間制限により一時停止しました。チェックポイントは保存済みです。アプリを開いて再開できます。</string>
+    <string name="action_cancel">キャンセル</string>
+    <string name="status_failed">処理に失敗しました</string>
+
+    <string name="nav_studio">スタジオ</string>
+    <string name="nav_clips_count">クリップ (%1$d)</string>
+    <string name="nav_accounts">アカウント</string>
+    <string name="nav_settings">設定</string>
+
+    <string name="studio_tagline">V4.5 · AI ディレクター</string>
+    <string name="studio_guide_short">\? ガイド</string>
+    <string name="studio_offline_badge">オフライン</string>
+    <string name="studio_free_mode_badge">無料モード ✓</string>
+    <string name="studio_auto_pro">オートプロ</string>
+    <string name="studio_advanced_settings">詳細設定</string>
+    <string name="studio_sec_source">1. 元動画</string>
+    <string name="studio_pick_video">ギャラリーから動画を選択</string>
+    <string name="studio_change_video">別の動画を選択</string>
+    <string name="studio_sec_aspect">2. アスペクト比とプラットフォーム設定</string>
+    <string name="studio_sec_content">3. コンテンツ種類・クリップ数・長さ</string>
+    <string name="studio_sec_quality">4. 解像度・FPS・ビットレート・コーデック・音声</string>
+    <string name="studio_sec_director">5. AI ディレクター＆スマートクロップ V4.5（8 モード）</string>
+    <string name="studio_sec_subtitles">6. プロ字幕 V4.5（26 スタイル・12 言語）＆ SEO</string>
+
+    <string name="sub_categories_title">スタイルカテゴリ</string>
+    <string name="sub_categories_hint">絞り込みは表示のみを変更し、選択中の字幕プリセットは保持されます。</string>
+    <string name="sub_presets_title">字幕プリセット (%1$d)</string>
+    <string name="sub_category_all">すべて</string>
+    <string name="sub_sizing_title">文字サイズ動作</string>
+    <string name="sub_animation_title">アニメーション</string>
+    <string name="sub_position_title">位置と中央揃え</string>
+    <string name="sub_max_lines_title">最大行数</string>
+    <string name="sub_translation_title">自動翻訳ターゲット言語（12 言語）</string>
+    <string name="sub_polish_title">トルコ語スペル・句読点補正（AI・任意）</string>
+    <string name="sub_color_text">文字色</string>
+    <string name="sub_color_highlight">強調色</string>
+
+    <string name="ai_profile_title">AI 品質プロファイル（ライブカタログ）</string>
+    <string name="ai_profile_fast">高速</string>
+    <string name="ai_profile_balanced">バランス（推奨）</string>
+    <string name="ai_profile_max">最高品質</string>
+    <string name="status_card_title">処理ステータス</string>
+    <string name="status_elapsed">経過時間: %1$s</string>
+    <string name="status_cancel_keep_cp">処理を中止（チェックポイント保持）</string>
+    <string name="btn_open_accounts">AI キー</string>
+    <string name="btn_open_guide">クイックガイド</string>
+
+    <string name="clips_title">作成済みクリップ</string>
+    <string name="clips_empty_title">クリップはまだありません</string>
+    <string name="clips_go_studio">スタジオへ移動</string>
+    <string name="clips_save_all">すべて保存</string>
+    <string name="clips_zip_bundle">ZIP パッケージ</string>
+    <string name="clips_retry_now">再試行</string>
+    <string name="clips_edit_retry">編集して再試行</string>
+
+    <string name="accounts_title">アカウント・AI・課金保護</string>
+    <string name="settings_title">設定と診断</string>
+    <string name="settings_language_title">アプリ言語（12 言語＋システム）</string>
+    <string name="settings_language_subtitle">実行中の処理を中断せずに即時反映され、再起動後も維持されます。</string>
+    <string name="settings_guest_title">RAVNEX ローカルゲスト（V4.5 基盤）</string>
+    <string name="settings_guest_subtitle">ログイン不要。ローカルゲスト ID は AI キーとは分離して保存されます（クラウド同期は V5 予定）。</string>
+    <string name="settings_guest_save_name">プロフィール名を保存</string>
+    <string name="settings_diagnostics_title">安全な診断ログ（マスク済み）</string>
+    <string name="settings_diagnostics_subtitle">API キーと端末パスは保存前に自動でマスクされます。</string>
+    <string name="settings_diagnostics_export">ログを共有</string>
+    <string name="settings_diagnostics_clear">消去</string>
+    <string name="settings_backup_title">安全なバックアップと復元</string>
+    <string name="settings_about_title">RAVNEX Clip V4.5 について</string>
+</resources>

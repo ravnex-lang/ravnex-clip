@@ -1,0 +1,77 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">RAVNEX Clip</string>
+    <string name="notification_channel_name">Обработка клипов</string>
+    <string name="notification_processing_title">RAVNEX Clip обрабатывает</string>
+    <string name="notification_processing_text">Подготовка клипов…</string>
+    <string name="notification_complete_title">RAVNEX Clip готов</string>
+    <string name="notification_complete_text">Успешно создано клипов: %1$d</string>
+    <string name="notification_timeout_paused">Приостановлено из-за системного лимита времени. Контрольная точка сохранена; откройте приложение, чтобы продолжить.</string>
+    <string name="action_cancel">Отмена</string>
+    <string name="status_failed">Ошибка обработки</string>
+
+    <string name="nav_studio">Студия</string>
+    <string name="nav_clips_count">Клипы (%1$d)</string>
+    <string name="nav_accounts">Аккаунты</string>
+    <string name="nav_settings">Настройки</string>
+
+    <string name="studio_tagline">V4.5 · ИИ-режиссёр</string>
+    <string name="studio_guide_short">\? Гид</string>
+    <string name="studio_offline_badge">Офлайн</string>
+    <string name="studio_free_mode_badge">Бесплатный режим ✓</string>
+    <string name="studio_auto_pro">Авто Про</string>
+    <string name="studio_advanced_settings">Расширенные настройки</string>
+    <string name="studio_sec_source">1. Исходное видео</string>
+    <string name="studio_pick_video">Выбрать видео из галереи</string>
+    <string name="studio_change_video">Выбрать другое видео</string>
+    <string name="studio_sec_aspect">2. Формат видео и пресет платформы</string>
+    <string name="studio_sec_content">3. Тип контента, число клипов и длительность</string>
+    <string name="studio_sec_quality">4. Разрешение, FPS, битрейт, кодек и звук</string>
+    <string name="studio_sec_director">5. ИИ-режиссёр и умное кадрирование V4.5 (8 режимов)</string>
+    <string name="studio_sec_subtitles">6. Про-субтитры V4.5 (26 стилей · 12 языков) и SEO</string>
+
+    <string name="sub_categories_title">Категории стилей</string>
+    <string name="sub_categories_hint">Фильтр только сужает список и не меняет выбранный стиль субтитров.</string>
+    <string name="sub_presets_title">Готовые стили субтитров (%1$d)</string>
+    <string name="sub_category_all">Все</string>
+    <string name="sub_sizing_title">Режим размера шрифта</string>
+    <string name="sub_animation_title">Анимация</string>
+    <string name="sub_position_title">Позиция и выравнивание по центру</string>
+    <string name="sub_max_lines_title">Максимум строк</string>
+    <string name="sub_translation_title">Язык автоперевода (12 языков)</string>
+    <string name="sub_polish_title">Проверка орфографии и пунктуации турецкого (ИИ · опц.)</string>
+    <string name="sub_color_text">Цвет текста</string>
+    <string name="sub_color_highlight">Цвет акцента</string>
+
+    <string name="ai_profile_title">Профиль качества ИИ (живой каталог)</string>
+    <string name="ai_profile_fast">Быстрый</string>
+    <string name="ai_profile_balanced">Сбалансированный (рек.)</string>
+    <string name="ai_profile_max">Макс. качество</string>
+    <string name="status_card_title">Статус задачи</string>
+    <string name="status_elapsed">Прошло: %1$s</string>
+    <string name="status_cancel_keep_cp">Отменить задачу (сохранить точку)</string>
+    <string name="btn_open_accounts">Ключи ИИ</string>
+    <string name="btn_open_guide">Краткий гид</string>
+
+    <string name="clips_title">Готовые клипы</string>
+    <string name="clips_empty_title">Клипов пока нет</string>
+    <string name="clips_go_studio">Перейти в Студию</string>
+    <string name="clips_save_all">Сохранить все</string>
+    <string name="clips_zip_bundle">ZIP-архив</string>
+    <string name="clips_retry_now">Повторить</string>
+    <string name="clips_edit_retry">Изменить и повторить</string>
+
+    <string name="accounts_title">Аккаунты, ИИ и защита затрат</string>
+    <string name="settings_title">Настройки и диагностика</string>
+    <string name="settings_language_title">Язык приложения (12 языков + система)</string>
+    <string name="settings_language_subtitle">Применяется мгновенно без отмены текущих задач и сохраняется после перезапуска.</string>
+    <string name="settings_guest_title">Локальный гостевой профиль RAVNEX (база V4.5)</string>
+    <string name="settings_guest_subtitle">Вход не требуется. Локальный ID гостя хранится отдельно от API-ключей; облачная синхронизация зарезервирована для V5.</string>
+    <string name="settings_guest_save_name">Сохранить имя профиля</string>
+    <string name="settings_diagnostics_title">Безопасный журнал диагностики (с маской)</string>
+    <string name="settings_diagnostics_subtitle">API-ключи и приватные пути автоматически скрываются перед сохранением.</string>
+    <string name="settings_diagnostics_export">Поделиться журналом</string>
+    <string name="settings_diagnostics_clear">Очистить</string>
+    <string name="settings_backup_title">Безопасное резервное копирование</string>
+    <string name="settings_about_title">О RAVNEX Clip V4.5</string>
+</resources>

@@ -64,4 +64,17 @@ object DiagnosticLogStore {
     fun clear(context: Context) = synchronized(lock) {
         runCatching { File(context.applicationContext.filesDir, FILE_NAME).delete() }
     }
+
+    fun exportRedactedLogFile(context: Context): File {
+        val outDir = File(context.cacheDir, "exports").apply { mkdirs() }
+        val outFile = File(outDir, "ravnex_diagnostics_redacted_${System.currentTimeMillis()}.txt")
+        val content = readAll(context).ifBlank { "Henüz hata veya olay kaydı bulunmuyor." }
+        outFile.writeText(
+            "RAVNEX Clip V4.5 Redacted Diagnostics (Zero API Keys / Zero Private Paths)\n" +
+                "========================================================================\n" +
+                content + "\n",
+            Charsets.UTF_8
+        )
+        return outFile
+    }
 }
