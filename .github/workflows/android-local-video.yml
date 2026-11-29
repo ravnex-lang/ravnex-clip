@@ -2,7 +2,7 @@ name: RAVNEX CLIP Android E2E MP4 & Emulator Verification
 on:
   workflow_dispatch:
   push:
-    branches: [develop, main, feature/ravnex-clip-v2, feature/ravnex-clip-v3, feature/ravnex-clip-v4, feature/ravnex-clip-v4.1, feature/ravnex-clip-v4.2]
+    branches: [develop, main, feature/ravnex-clip-v2, feature/ravnex-clip-v3, feature/ravnex-clip-v4, feature/ravnex-clip-v4.1, feature/ravnex-clip-v4.2, feature/ravnex-clip-v4.5]
     paths:
       - 'native-android/**'
       - '.github/workflows/android-local-video.yml'
@@ -12,7 +12,7 @@ permissions:
   contents: read
 jobs:
   mp4:
-    name: "V4.2 E2E — ${{ matrix.label }}"
+    name: "V4.5 E2E — ${{ matrix.label }}"
     runs-on: ubuntu-latest
     timeout-minutes: 55
     strategy:
@@ -20,14 +20,14 @@ jobs:
       matrix:
         include:
           - suite: director
-            label: "AI Director (Shot P/R, ±3-Frame Cuts, V4.1 vs V4.2 A/B, VFR/SAR) & 26 Subtitles"
-            artifact: RAVNEX-CLIP-V4.2-Director-AB-Evidence
+            label: "AI Director (Shot P/R, ±3-Frame Cuts, A/B, VFR/SAR) & 26 + 12-Lang Subtitles"
+            artifact: RAVNEX-CLIP-V4.5-Director-AB-Evidence
           - suite: v41_multiscene
             label: "5x3 Multi-Scene 15 MP4s, Rotated 90-Deg, Custom Ratio & Legacy Sheets"
-            artifact: RAVNEX-CLIP-V4.2-MultiScene-15MP4-Evidence
+            artifact: RAVNEX-CLIP-V4.5-MultiScene-15MP4-Evidence
           - suite: formats_psnr
             label: "All 8 Ratios, 360p-1080p, 24/30/45/60 FPS, Gaming/Group/Tutorial & PSNR/SSIM"
-            artifact: RAVNEX-CLIP-V4.2-Formats-PSNR-Evidence
+            artifact: RAVNEX-CLIP-V4.5-Formats-PSNR-Evidence
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -342,12 +342,12 @@ jobs:
           SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -path '*/bin/sdkmanager' | sort -V | tail -n 1)"
           yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
           "$SDKMANAGER" "platforms;android-36" "build-tools;36.0.0"
-      - name: Build Debug v42 & AndroidTest APKs
+      - name: Build Debug v45 & AndroidTest APKs
         working-directory: native-android
         run: |
-          gradle :app:assembleDebug :app:assembleDebugAndroidTest -PravnexVersionCode=42 -PravnexVersionName=4.2.0 --no-daemon --stacktrace
+          gradle :app:assembleDebug :app:assembleDebugAndroidTest -PravnexVersionCode=45 -PravnexVersionName=4.5.0 --no-daemon --stacktrace
           df -h /
-      - name: "Run V4.2 Instrumented Suite (${{ matrix.suite }})"
+      - name: "Run V4.5 Instrumented Suite (${{ matrix.suite }})"
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 30
@@ -369,7 +369,7 @@ jobs:
           retention-days: 30
 
   app_flows_upgrade:
-    name: V4.2 Full App Multi-Clip, Multi-Format Batch, Podcast Split, 17s Guard & v42->v43 Upgrade
+    name: V4.5 Full App Multi-Clip, Multi-Format Batch, Podcast Split, 17s Guard & v45->v46 Upgrade
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -450,16 +450,16 @@ jobs:
           SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -path '*/bin/sdkmanager' | sort -V | tail -n 1)"
           yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
           "$SDKMANAGER" "platforms;android-36" "build-tools;36.0.0"
-      - name: Build Debug v42 & Debug v43 (for Real In-Place Upgrade Proof)
+      - name: Build Debug v45 & Debug v46 (for Real In-Place Upgrade Proof)
         working-directory: native-android
         run: |
-          gradle :app:assembleDebug -PravnexVersionCode=42 -PravnexVersionName=4.2.0 --no-daemon --stacktrace
-          cp app/build/outputs/apk/debug/app-debug.apk /tmp/app-debug-v42.apk
-          gradle :app:assembleDebug -PravnexVersionCode=43 -PravnexVersionName=4.2.1 --no-daemon --stacktrace
-          cp app/build/outputs/apk/debug/app-debug.apk /tmp/app-debug-v43.apk
-          cp /tmp/app-debug-v42.apk app/build/outputs/apk/debug/app-debug.apk
+          gradle :app:assembleDebug -PravnexVersionCode=45 -PravnexVersionName=4.5.0 --no-daemon --stacktrace
+          cp app/build/outputs/apk/debug/app-debug.apk /tmp/app-debug-v45.apk
+          gradle :app:assembleDebug -PravnexVersionCode=46 -PravnexVersionName=4.5.1 --no-daemon --stacktrace
+          cp app/build/outputs/apk/debug/app-debug.apk /tmp/app-debug-v46.apk
+          cp /tmp/app-debug-v45.apk app/build/outputs/apk/debug/app-debug.apk
           df -h /
-      - name: Run Full App Flows (Pass1+Pass2 Re-Gen, 3-Ratio Batch, Podcast Split, 17s Guards) & Real v42->v43 Upgrade
+      - name: Run Full App Flows (Pass1+Pass2 Re-Gen, 3-Ratio Batch, Podcast Split, 17s Guards) & Real v45->v46 Upgrade
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 30
@@ -470,18 +470,18 @@ jobs:
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
           script: bash .github/scripts/offline_mp4_test.sh app_flows
-      - name: Upload V4.2 App-Flow Multi-Clip, Batch, Podcast & v42->v43 Upgrade Evidence
+      - name: Upload V4.5 App-Flow Multi-Clip, Batch, Podcast & v45->v46 Upgrade Evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: RAVNEX-CLIP-V4.2-AppFlow-Upgrade-Evidence
+          name: RAVNEX-CLIP-V4.5-AppFlow-Upgrade-Evidence
           path: |
             /tmp/ravnex-evidence/
           if-no-files-found: warn
           retention-days: 30
 
   real_footage_ab:
-    name: V4.2 Real Live-Action Footage A/B (Cinema Cuts, Dialogue, Passerby, 6-Person Panel, Walking & Burned-Text Guard)
+    name: V4.5 Real Live-Action Footage A/B (Cinema Cuts, Dialogue, Passerby, 6-Person Panel, Walking & Burned-Text Guard)
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -509,7 +509,7 @@ jobs:
           sudo apt-get install -y -qq ffmpeg python3-pil fonts-dejavu-core
           sudo apt-get clean || true
 
-          UA="RavnexClipCI/4.2 (https://github.com/ravnex-lang/ravnex-clip)"
+          UA="RavnexClipCI/4.5 (https://github.com/ravnex-lang/ravnex-clip)"
           TOS_URL="https://download.blender.org/demo/movies/ToS/tears_of_steel_720p.mov"
           WIKI_PANEL_URL="https://upload.wikimedia.org/wikipedia/commons/4/42/20160912_Defying_the_Nazis_Panel_Discussion_HD.webm"
 
@@ -548,11 +548,11 @@ jobs:
           SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -path '*/bin/sdkmanager' | sort -V | tail -n 1)"
           yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
           "$SDKMANAGER" "platforms;android-36" "build-tools;36.0.0"
-      - name: Build Debug v42 & AndroidTest APKs
+      - name: Build Debug v45 & AndroidTest APKs
         working-directory: native-android
         run: |
-          gradle :app:assembleDebug :app:assembleDebugAndroidTest -PravnexVersionCode=42 -PravnexVersionName=4.2.0 --no-daemon --stacktrace
-      - name: Run Real Live-Action Footage A/B Instrumented Suite (V4.1 Legacy vs V4.2-Fixed)
+          gradle :app:assembleDebug :app:assembleDebugAndroidTest -PravnexVersionCode=45 -PravnexVersionName=4.5.0 --no-daemon --stacktrace
+      - name: Run Real Live-Action Footage A/B Instrumented Suite (V4.1 Legacy vs V4.5)
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 30
@@ -563,11 +563,11 @@ jobs:
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
           script: bash .github/scripts/offline_mp4_test.sh real_footage_ab
-      - name: Upload RAVNEX-CLIP-V4.2-RealFootage-AB-Evidence
+      - name: Upload RAVNEX-CLIP-V4.5-RealFootage-AB-Evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: RAVNEX-CLIP-V4.2-RealFootage-AB-Evidence
+          name: RAVNEX-CLIP-V4.5-RealFootage-AB-Evidence
           path: |
             /tmp/ravnex-evidence/
           if-no-files-found: warn

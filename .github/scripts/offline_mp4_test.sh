@@ -594,7 +594,44 @@ build_cut_strip(
 # Also grab single inspection frame from SAR!=1 anamorphic output
 extract_exact_frame(os.path.join(v42_dir, "v42_sar_anamorphic_9x16.mp4"), 30, os.path.join(v42_dir, "v42_sar_pre_frame.png"))
 extract_exact_frame(os.path.join(v42_dir, "v42_sar_anamorphic_9x16.mp4"), 90, os.path.join(v42_dir, "v42_sar_post_frame.png"))
-print("V4.2_DIRECTOR_TELEMETRY_CUTSTRIPS_AND_AB_MP4S_VERIFIED_OK")
+
+# V4.5 Multilingual Subtitle Proof Sheet (tr-TR, en-US, en-GB, zh-CN, ja-JP, ko-KR, ar RTL, ru-RU)
+lang_tags = [
+    ("tr_TR", "Turkish (tr-TR)"),
+    ("en_US", "English US (en-US)"),
+    ("en_GB", "English UK (en-GB)"),
+    ("zh_CN", "Chinese Simplified (zh-CN)"),
+    ("ja_JP", "Japanese (ja-JP)"),
+    ("ko_KR", "Korean (ko-KR)"),
+    ("ar_RTL", "Arabic RTL (ar)"),
+    ("ru_RU", "Russian (ru-RU)"),
+]
+sub_tiles = []
+for tag, label in lang_tags:
+    dst = os.path.join(v42_dir, f"v45_sub_{tag}.png")
+    with open(dst, "wb") as out_f:
+        subprocess.run(["adb", "exec-out", f"run-as com.ravnex.clip cat files/e2e_v42/v45_sub_{tag}.png"], stdout=out_f, check=True)
+    assert os.path.getsize(dst) > 4000, f"Missing/tiny multilingual proof frame: {dst}"
+    sub_tiles.append((label, dst))
+for ext in ("srt", "vtt"):
+    dst = os.path.join(v42_dir, f"v45_multilingual_subtitles.{ext}")
+    with open(dst, "wb") as out_f:
+        subprocess.run(["adb", "exec-out", f"run-as com.ravnex.clip cat files/e2e_v42/v45_multilingual_subtitles.{ext}"], stdout=out_f, check=True)
+    assert os.path.getsize(dst) > 200, f"Missing/tiny multilingual {ext}"
+
+tw, th, pad, hdr, lh = 460, 306, 12, 44, 24
+msheet = Image.new("RGB", (pad * 3 + tw * 2, hdr + 4 * (lh + th + pad) + pad), (15, 23, 42))
+mdraw = ImageDraw.Draw(msheet)
+mdraw.text((pad, 12), "RAVNEX Clip V4.5 - Real Android Canvas Multilingual Subtitle Burn-In Proof (CJK, Arabic RTL, Cyrillic, UK/US, TR)", fill=(248, 250, 252))
+for i, (lbl, path) in enumerate(sub_tiles):
+    col, row = i % 2, i // 2
+    x0 = pad + col * (tw + pad)
+    y0 = hdr + row * (lh + th + pad)
+    mdraw.text((x0, y0 + 3), lbl, fill=(134, 239, 172))
+    im = Image.open(path).convert("RGB").resize((tw, th), Image.Resampling.LANCZOS)
+    msheet.paste(im, (x0, y0 + lh))
+msheet.save(os.path.join(v42_dir, "v45_multilingual_subtitles_sheet.png"))
+print("V4.5_DIRECTOR_TELEMETRY_MULTILINGUAL_SUBTITLES_AND_AB_MP4S_VERIFIED_OK")
 PY
 fi
 
@@ -770,7 +807,7 @@ report_path, out_dir = sys.argv[1], sys.argv[2]
 with open(report_path, encoding="utf-8") as f:
     data = json.load(f)
 
-assert data["versionCode"] == 42, f"Expected versionCode=42, got {data.get('versionCode')}"
+assert data["versionCode"] == 45, f"Expected versionCode=45, got {data.get('versionCode')}"
 p1 = data["pass1"]
 p2 = data["pass2"]
 assert len(p1) == 3, f"Expected 3 clips in pass1, got {len(p1)}"
@@ -818,7 +855,7 @@ for idx, c in enumerate(p2, 1):
     pull_app_file(c["outputPath"], mp4_local)
     assert os.path.getsize(mp4_local) > 80_000
 
-print(f"V4_MULTIPASS_VERIFIED_OK (p1={len(p1)} clips, p2={len(p2)} clips, history={data['historyJobsCount']})")
+print(f"V45_MULTIPASS_VERIFIED_OK (p1={len(p1)} clips, p2={len(p2)} clips, history={data['historyJobsCount']})")
 PY
 
 echo "=== 6. Verifying Dynamic Studio Crop (Left Cool vs Right Warm) & Burned Turkish Subtitles ==="
@@ -852,7 +889,7 @@ for i, p in enumerate(sys.argv[1:], 1):
 print("DYNAMIC_STUDIO_CROP_AND_BURNED_SUBTITLES_VERIFIED_OK")
 PY
 
-echo "=== 6b. Running V4 Single-Job Multi-Format Batch E2E (9:16 + 16:9 + 1:1 Sharing ONE Analysis!) ==="
+echo "=== 6b. Running V4.5 Single-Job Multi-Format Batch E2E (9:16 + 16:9 + 1:1 Sharing ONE Analysis!) ==="
 adb shell am force-stop com.ravnex.clip || true
 adb shell am start -W -n com.ravnex.clip/.MainActivity \
   --ez ravnex_e2e_test true \
@@ -1014,32 +1051,33 @@ assert len(d["pass1"]) == 0, f"17s video with 30-60s strict guard MUST produce 0
 print("SHORT_17S_STRICT_30S_REJECTION_VERIFIED_OK")
 PY
 
-echo "=== 9. Real 2-Version In-Place Emulator Upgrade Proof (v42 -> v43 Preserving Multi-Format History & V4.2 Director/Subtitle Data) ==="
+echo "=== 9. Real 2-Version In-Place Emulator Upgrade Proof (v45 -> v46 Preserving History, StudioPrefs, Guest ID & Locale!) ==="
 adb shell am force-stop com.ravnex.clip || true
 adb shell am start -W -n com.ravnex.clip/.MainActivity \
   --ez ravnex_upgrade_probe true \
   --es probe_phase "seed"
 sleep 4
-adb exec-out "run-as com.ravnex.clip cat files/e2e/upgrade_probe_seed.json" > "$EVIDENCE_DIR/upgrade_probe_v42_seed.json"
-cat "$EVIDENCE_DIR/upgrade_probe_v42_seed.json"
+adb exec-out "run-as com.ravnex.clip cat files/e2e/upgrade_probe_seed.json" > "$EVIDENCE_DIR/upgrade_probe_v45_seed.json"
+cat "$EVIDENCE_DIR/upgrade_probe_v45_seed.json"
 
-# Install v43 IN-PLACE without uninstalling v42!
-adb install -r /tmp/app-debug-v43.apk
+# Install v46 IN-PLACE without uninstalling v45!
+adb install -r /tmp/app-debug-v46.apk
 adb shell am force-stop com.ravnex.clip || true
 adb shell am start -W -n com.ravnex.clip/.MainActivity \
   --ez ravnex_upgrade_probe true \
   --es probe_phase "verify"
 sleep 4
-adb exec-out "run-as com.ravnex.clip cat files/e2e/upgrade_probe_verify.json" > "$EVIDENCE_DIR/upgrade_probe_v43_verify.json"
-cat "$EVIDENCE_DIR/upgrade_probe_v43_verify.json"
+adb exec-out "run-as com.ravnex.clip cat files/e2e/upgrade_probe_verify.json" > "$EVIDENCE_DIR/upgrade_probe_v46_verify.json"
+cat "$EVIDENCE_DIR/upgrade_probe_v46_verify.json"
 
-python3 - "$EVIDENCE_DIR/upgrade_probe_v42_seed.json" "$EVIDENCE_DIR/upgrade_probe_v43_verify.json" <<'PY'
+python3 - "$EVIDENCE_DIR/upgrade_probe_v45_seed.json" "$EVIDENCE_DIR/upgrade_probe_v46_verify.json" <<'PY'
 import json, sys
-v42 = json.load(open(sys.argv[1], encoding="utf-8"))
-v43 = json.load(open(sys.argv[2], encoding="utf-8"))
-assert v42["versionCode"] == 42 and v42["foundSentinelJob"] and v42["foundSentinelStyle"], f"Seed failed: {v42}"
-assert v43["versionCode"] == 43 and v43["foundSentinelJob"] and v43["foundSentinelStyle"] and v43["preservedAspectRatio"] and v43["preservedV4SubtitleStyle"], f"In-place upgrade lost V4.2 data: {v43}"
-print("EMULATOR_IN_PLACE_UPGRADE_V42_TO_V43_DATA_PRESERVED_OK")
+v45 = json.load(open(sys.argv[1], encoding="utf-8"))
+v46 = json.load(open(sys.argv[2], encoding="utf-8"))
+assert v45["versionCode"] == 45 and v45["foundSentinelJob"] and v45["foundSentinelStyle"] and v45["preservedV45StudioPrefs"] and v45["preservedGuestAndLocale"], f"Seed failed: {v45}"
+assert v46["versionCode"] == 46 and v46["foundSentinelJob"] and v46["foundSentinelStyle"] and v46["preservedAspectRatio"] and v46["preservedV4SubtitleStyle"] and v46["preservedV45StudioPrefs"] and v46["preservedGuestAndLocale"], f"In-place upgrade lost V4.5 data: {v46}"
+assert v45["guestId"] == v46["guestId"], f"Guest ID changed across upgrade: {v45['guestId']} vs {v46['guestId']}"
+print("EMULATOR_IN_PLACE_UPGRADE_V45_TO_V46_DATA_PRESERVED_OK")
 PY
 
-echo "=== ALL V4.2 AI DIRECTOR, V4.1 VS V4.2 A/B, ±3-FRAME CUTS, VFR/SAR, PSNR/SSIM & v42->v43 UPGRADE TESTS PASSED! ==="
+echo "=== ALL V4.5 AI DIRECTOR, MULTILINGUAL SUBTITLES, VFR/SAR, PSNR/SSIM & v45->v46 UPGRADE TESTS PASSED! ==="

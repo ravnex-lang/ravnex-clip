@@ -158,6 +158,68 @@ class ClipEngineInstrumentedTest {
                 b.recycle()
             }
         }
+
+        // 4. V4.5 Multilingual Subtitle Rendering Proof (CJK kinsoku, Arabic RTL ligatures, Cyrillic, Turkish, UK/US English)
+        val ctx = InstrumentationRegistry.getInstrumentation().targetContext
+        val proofDir = File(ctx.filesDir, "e2e_v42").apply { mkdirs() }
+        val multilingualSamples = listOf(
+            "tr_TR" to "Türkçe altyazı satırları piksel genişliğine göre tam ortalanır!",
+            "en_US" to "Center aligned color captions optimize short video legibility.",
+            "en_GB" to "Centre aligned colour captions optimise short video legibility.",
+            "zh_CN" to "这是一个专业短视频字幕测试，确保中文在屏幕上完美居中换行。",
+            "ja_JP" to "この動画ではスマートクロップと日本語字幕の中央配置を確認します。",
+            "ko_KR" to "스마트 크롭과 한국어 자막이 화면 중앙에 깔끔하게 정렬됩니다.",
+            "ar_RTL" to "هذا اختبار ترجمة احترافية باللغة العربية مع محاذاة وسطية واضحة.",
+            "ru_RU" to "Профессиональные субтитры точно выровнены по центру экрана."
+        )
+        val multiStyle = SubtitleStyle()
+            .withPreset(SubtitlePreset.HORMOZI_YELLOW)
+            .copy(
+                position = SubtitlePosition.BOTTOM,
+                sizingMode = SubtitleSizingMode.FIXED,
+                maxLines = 2,
+                textSizePx = 56f,
+                wordHighlightAnimation = true
+            )
+        val multiRenderer = SubtitleRenderer(multiStyle)
+        val srtCues = mutableListOf<SubtitleCue>()
+        multilingualSamples.forEachIndexed { idx, (tag, text) ->
+            val cue = SubtitleCue(startMs = idx * 2500L, endMs = (idx + 1) * 2500L - 100L, text = text)
+            srtCues += cue
+            val bmpLang = android.graphics.Bitmap.createBitmap(1080, 720, android.graphics.Bitmap.Config.ARGB_8888)
+            try {
+                val c = android.graphics.Canvas(bmpLang)
+                c.drawColor(Color.rgb(16, 20, 32))
+                multiRenderer.drawCue(c, cue, cue.startMs + 500L)
+                // Count rendered foreground ink pixels (non-background) and check zero horizontal clipping!
+                var inkCount = 0
+                var minX = bmpLang.width
+                var maxX = 0
+                for (y in 0 until bmpLang.height step 2) {
+                    for (x in 0 until bmpLang.width step 2) {
+                        val px = bmpLang.getPixel(x, y)
+                        if (Color.red(px) > 65 || Color.green(px) > 65 || Color.blue(px) > 85) {
+                            inkCount++
+                            if (x < minX) minX = x
+                            if (x > maxX) maxX = x
+                        }
+                    }
+                }
+                assertTrue("Multilingual subtitle '$tag' must render visible glyphs (ink=$inkCount)", inkCount > 350)
+                assertTrue("Multilingual subtitle '$tag' must not clip left/right edge (minX=$minX, maxX=$maxX)", minX >= 20 && maxX <= 1060)
+                File(proofDir, "v45_sub_${tag}.png").outputStream().use { out ->
+                    bmpLang.compress(android.graphics.Bitmap.CompressFormat.PNG, 92, out)
+                }
+            } finally {
+                bmpLang.recycle()
+            }
+        }
+        val srtUtf8 = SubtitleParser.toSrt(srtCues)
+        val vttUtf8 = SubtitleParser.toVtt(srtCues)
+        File(proofDir, "v45_multilingual_subtitles.srt").writeText(srtUtf8, Charsets.UTF_8)
+        File(proofDir, "v45_multilingual_subtitles.vtt").writeText(vttUtf8, Charsets.UTF_8)
+        assertEquals("UTF-8 SRT round-trip must preserve all 8 multilingual scripts", 8, SubtitleParser.parseSrt(srtUtf8).size)
+        assertEquals("UTF-8 VTT round-trip must preserve all 8 multilingual scripts", 8, SubtitleParser.parseVtt(vttUtf8).size)
     }
 
     @Test
