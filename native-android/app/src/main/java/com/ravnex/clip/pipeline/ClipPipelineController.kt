@@ -87,7 +87,16 @@ data class PipelineState(
     val activeProviderInfo: String? = null,
     val warnings: List<String> = emptyList(),
     val errorMessage: String? = null,
-    val toastMessage: String? = null
+    val toastMessage: String? = null,
+    /** V4.5+ Gerçek analiz bilgisi paneli için veri (sahte confidence yüzdesi yok!). */
+    val detectedContentTypeLabel: String? = null,
+    val webcamDetected: Boolean = false,
+    val webcamConfidence: Float = 0f,
+    val contentConfidence: Float = 0f,
+    val analysisEngine: String? = null,
+    val asdBackendUsed: String? = null,
+    val analysisEvidenceSummary: String? = null,
+    val detectedSpeakerCount: Int = 0
 )
 
 /**
@@ -615,6 +624,43 @@ object ClipPipelineController {
                 }
                 if (visualClassification != null) {
                     runWarnings += visualClassification.evidenceSummaryTr
+                    // V4.5+ Gerçek analiz bilgisi paneli için veriyi PipelineState'e kaydet (sahte confidence yok!).
+                    val camConf = visualClassification.webcamRoi?.confidence ?: 0f
+                    val hasCam = visualClassification.webcamRoi != null && camConf >= 0.5f
+                    updateIfCurrent(jobSeq) { st ->
+                        st.copy(
+                            detectedContentTypeLabel = visualClassification.category.labelTr,
+                            webcamDetected = hasCam,
+                            webcamConfidence = camConf,
+                            contentConfidence = visualClassification.confidence,
+                            analysisEngine = "Visual+OCR+Audio Pre-Analysis (yerel)",
+                            asdBackendUsed = com.ravnex.clip.ml.LrAsdOnnxEngine.statusSummary(),
+                            analysisEvidenceSummary = visualClassification.evidenceSummaryTr,
+                            detectedSpeakerCount = visualClassification.detectedSpeakerCount
+                        )
+                    }
+                } else if (cfg.contentType != VideoContentType.AUTO) {
+                    // Manuel içerik türü seçimi: görsel pre-analiz çalıştırılmadığı için mevcut seçimi özetle olarak raporla.
+                    val label = when (cfg.contentType) {
+                        VideoContentType.GAMING -> "Oyun / Oynanış (manuel)"
+                        VideoContentType.PODCAST_INTERVIEW -> "Podcast / Röportaj (manuel)"
+                        VideoContentType.ENTERTAINMENT_MULTI -> "Eğlence / Çok Kişili (manuel)"
+                        VideoContentType.EDUCATION -> "Eğitim / Ekran Kaydı (manuel)"
+                        VideoContentType.VLOG -> "Vlog / Tek Konuşmacı (manuel)"
+                        else -> "Otomatik / Karma (belirsiz)"
+                    }
+                    updateIfCurrent(jobSeq) { st ->
+                        st.copy(
+                            detectedContentTypeLabel = label,
+                            webcamDetected = false,
+                            webcamConfidence = 0f,
+                            contentConfidence = 0f,
+                            analysisEngine = "Manuel içerik türü seçimi (görsel analiz atlandı)",
+                            asdBackendUsed = com.ravnex.clip.ml.LrAsdOnnxEngine.statusSummary(),
+                            analysisEvidenceSummary = "Kullanıcı tarafından manuel içerik türü seçildi; webcam ve içerik analizi görselle doğrulanmadı.",
+                            detectedSpeakerCount = 0
+                        )
+                    }
                 }
                 val excludedRanges = if (cfg.excludePreviousClips && customProposals.isNullOrEmpty()) {
                     JobHistoryStore.excludedRangesForSource(appCtx, src.fingerprint)

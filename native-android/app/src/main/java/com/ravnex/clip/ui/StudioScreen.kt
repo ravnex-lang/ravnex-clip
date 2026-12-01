@@ -1127,6 +1127,21 @@ fun StudioScreen(
                         Text("Mevcut ${state.clips.size} Çıktıyı Önizle, Düzenle & Paylaş", color = Color.Black, fontWeight = FontWeight.Bold)
                     }
                 }
+                // V4.5+ Gerçek Analiz Bilgisi Paneli: üretim tamamlandığında gerçek analiz verilerini gösterir.
+                if (!state.isBusy && state.detectedContentTypeLabel != null) {
+                    Spacer(Modifier.height(14.dp))
+                    AnalysisInfoPanel(
+                        detectedContentTypeLabel = state.detectedContentTypeLabel,
+                        webcamDetected = state.webcamDetected,
+                        webcamConfidence = state.webcamConfidence,
+                        contentConfidence = state.contentConfidence,
+                        analysisEngine = state.analysisEngine,
+                        asdBackendUsed = state.asdBackendUsed,
+                        analysisEvidenceSummary = state.analysisEvidenceSummary,
+                        detectedSpeakerCount = state.detectedSpeakerCount,
+                        hasAnalysis = true
+                    )
+                }
             }
         }
 
