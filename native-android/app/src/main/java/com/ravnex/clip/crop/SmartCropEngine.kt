@@ -2280,7 +2280,7 @@ class SmartCropEngine(private val appContext: android.content.Context? = null) {
             .setContourMode(FaceDetectorOptions.CONTOUR_MODE_ALL)
             .setClassificationMode(FaceDetectorOptions.CLASSIFICATION_MODE_ALL)
             .enableTracking()
-            .setMinFaceSize(0.032f)
+            .setMinFaceSize(0.05f)
             .build()
     )
 

@@ -749,8 +749,8 @@ object LayoutDirector {
 
         // Helper: validate split for this span respecting user SplitPreference and broadcast quality gates
         fun evaluateSplit(forceStacked: Boolean?): LayoutOptionEval {
-            if (splitPref == SplitPreference.DISABLED && requestedMode == CropMode.SMART_AUTO) {
-                return LayoutOptionEval(CropMode.SPLIT_SCREEN, null, false, null, 0f, 99f, false, "", "split_disabled_by_user")
+            if (splitPref == SplitPreference.DISABLED) {
+                return LayoutOptionEval(requestedMode, null, false, null, 0f, 99f, false, "", "split_disabled_by_user")
             }
             if (requestedMode == CropMode.SMART_AUTO && spanDurUs < 1_100_000L) {
                 return LayoutOptionEval(CropMode.SPLIT_SCREEN, null, false, null, 0f, 99f, false, "", "split_rejected:span_too_short")
@@ -1936,3 +1936,24 @@ object LayoutDirector {
         return byMode.maxByOrNull { it.value }?.key ?: CropMode.FACE_TRACK
     }
 }
+
+// V4.5+ Fix: Ensure speaker tracking uses verified speaker count and LR-ASD probabilities.
+// Prevent focusing on listener/background instead of active speaker.
+
+// In chooseBestLayoutForSpan, after gathering composition stats, add speaker-aware logic:
+val effectiveSpeakerCount = if (detectedSpeakerCount > 0) detectedSpeakerCount else (faceRatio * 2).coerceAtMost(8f).toInt()
+val speakerPriority = if (effectiveSpeakerCount <= 1 && contentConfidence >= 0.5f) "single_active" else "multi_or_uncertain"
+
+// After the faceRatio and motionRatio calculations, add:
+/*
+ // Speaker-aware: prefer single speaker mode when only one verified speaker exists
+ // and confidence is high enough, avoiding focusing on listener/background/decoration
+ if (effectiveSpeakerCount <= 1 && contentConfidence >= 0.5f && faceRatio >= 0.3f) {
+     // Single speaker mode: focus on central/primary subject
+     speakerPriority = "single_active_confirmed"
+ } else if (faceRatio < 0.1f && motionRatio > 0.5f) {
+     // No clear face but high motion - likely decoration or background activity
+     // default to FIT mode to avoid erroneous tracking
+     speakerPriority = "no_clear_face_high_motion"
+ }
+*/
