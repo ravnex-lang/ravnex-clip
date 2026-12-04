@@ -9,7 +9,9 @@ import com.ravnex.clip.model.DirectorEditMode
 import com.ravnex.clip.model.EnhancementConfig
 import com.ravnex.clip.model.ExportConfig
 import com.ravnex.clip.model.FpsOption
+import com.ravnex.clip.model.GamingWebcamPreference
 import com.ravnex.clip.model.LanguageOption
+import com.ravnex.clip.model.NormalizedCropRect
 import com.ravnex.clip.model.QualityProfile
 import com.ravnex.clip.model.RenderEngineMode
 import com.ravnex.clip.model.ResolutionPreset
@@ -19,20 +21,24 @@ import com.ravnex.clip.model.TargetPlatform
 import com.ravnex.clip.model.VideoAspectRatio
 import com.ravnex.clip.model.VideoCodecPreference
 import com.ravnex.clip.model.VideoContentType
+import com.ravnex.clip.director.GamingPanelStyle
+import com.ravnex.clip.director.LayoutPolicy
 import com.ravnex.clip.subtitle.SubtitleStyleStore
 import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * V4.5 Persistent Studio Preferences Store (Section 9):
+ * V4.5 / V4.5.2 Persistent Studio Preferences Store (Section 9, §3.E):
  * Persists user's active Studio configuration (format ratios, resolution/FPS, AI Director mode,
- * subtitle style/preset/sizing/position, translation language, Turkish polish, AI quality profile)
- * cleanly across restarts and upgrades without ever storing API keys!
+ * layout policy incl. splitPreference, gamingWebcamPreference, gamingPanelStyle, blurPolicy,
+ * manual ROI, subtitle style/preset/sizing/position, translation language, Turkish polish,
+ * AI quality profile, glossary) cleanly across restarts and upgrades without ever storing API keys!
  */
 object StudioPreferencesStore {
 
     private const val PREFS_NAME = "ravnex_studio_prefs_v45"
     private const val KEY_CONFIG_JSON = "export_config_json"
+    const val CURRENT_SCHEMA_VERSION = 6
 
     fun save(context: Context, config: ExportConfig) {
         runCatching {
@@ -49,8 +55,26 @@ object StudioPreferencesStore {
         }.getOrDefault(ExportConfig())
     }
 
+    private fun rectToJson(r: NormalizedCropRect): JSONObject = JSONObject()
+        .put("left", r.left.toDouble())
+        .put("top", r.top.toDouble())
+        .put("width", r.width.toDouble())
+        .put("height", r.height.toDouble())
+
+    private fun rectFromJson(o: JSONObject?): NormalizedCropRect? {
+        if (o == null) return null
+        val l = o.optDouble("left", -1.0).toFloat()
+        val t = o.optDouble("top", -1.0).toFloat()
+        val w = o.optDouble("width", -1.0).toFloat()
+        val h = o.optDouble("height", -1.0).toFloat()
+        if (!l.isFinite() || !t.isFinite() || !w.isFinite() || !h.isFinite() || w <= 0.02f || h <= 0.02f) return null
+        return NormalizedCropRect(l.coerceIn(0f, 0.98f), t.coerceIn(0f, 0.98f), w.coerceIn(0.02f, 1f), h.coerceIn(0.02f, 1f))
+    }
+
     fun toJson(c: ExportConfig): JSONObject = JSONObject().apply {
-        put("schemaVersion", 5)
+        put("schemaVersion", CURRENT_SCHEMA_VERSION)
+        put("layoutPolicySchemaVersion", LayoutPolicy.LAYOUT_POLICY_SCHEMA_VERSION)
+        put("layoutPolicyFingerprint", LayoutPolicy.resolve(c.cropSettings).policyFingerprint)
         put("autoProMode", c.autoProMode)
         put("contentType", c.contentType.id)
         put("targetPlatform", c.targetPlatform.id)
@@ -70,15 +94,23 @@ object StudioPreferencesStore {
         put("clipCount", c.clipCount)
         put("excludePreviousClips", c.excludePreviousClips)
         put("cropMode", c.cropMode.name)
-        put("cropSettings", JSONObject()
-            .put("trackingSpeed", c.cropSettings.trackingSpeed.toDouble())
-            .put("maxAutoZoom", c.cropSettings.maxAutoZoom.toDouble())
-            .put("faceSafeMargin", c.cropSettings.faceSafeMargin.toDouble())
-            .put("lockManualFraming", c.cropSettings.lockManualFraming)
-            .put("editMode", c.cropSettings.editMode.id)
-            .put("splitPreference", c.cropSettings.splitPreference.id)
-            .put("blurPolicy", c.cropSettings.blurPolicy.id)
-            .put("showDiagnosticsPanel", c.cropSettings.showDiagnosticsPanel))
+        put("cropSettings", JSONObject().apply {
+            put("trackingSpeed", c.cropSettings.trackingSpeed.toDouble())
+            put("maxAutoZoom", c.cropSettings.maxAutoZoom.toDouble())
+            put("faceSafeMargin", c.cropSettings.faceSafeMargin.toDouble())
+            put("lockManualFraming", c.cropSettings.lockManualFraming)
+            put("editMode", c.cropSettings.editMode.id)
+            put("splitPreference", c.cropSettings.splitPreference.id)
+            put("blurPolicy", c.cropSettings.blurPolicy.id)
+            put("showDiagnosticsPanel", c.cropSettings.showDiagnosticsPanel)
+            put("gamingWebcamPreference", c.cropSettings.gamingWebcamPreference.id)
+            put("gamingPanelStyle", c.cropSettings.gamingPanelStyle.id)
+            c.cropSettings.manualWebcamRoi?.let { put("manualWebcamRoi", rectToJson(it)) }
+            c.cropSettings.manualGameRoi?.let { put("manualGameRoi", rectToJson(it)) }
+            if (c.cropSettings.manualRoiSourceFingerprint.isNotBlank()) {
+                put("manualRoiSourceFingerprint", c.cropSettings.manualRoiSourceFingerprint)
+            }
+        })
         put("manualFocusX", c.manualFocusX.toDouble())
         put("manualFocusY", c.manualFocusY.toDouble())
         put("manualZoom", c.manualZoom.toDouble())
@@ -94,6 +126,8 @@ object StudioPreferencesStore {
             .put("saturation", c.enhancement.saturation.toDouble())
             .put("audioNormalize", c.enhancement.audioNormalize))
         put("generateSeoAndCover", c.generateSeoAndCover)
+        put("allowCloudVideoUpload", c.allowCloudVideoUpload)
+        if (c.customGlossaryText.isNotBlank()) put("customGlossaryText", c.customGlossaryText)
     }
 
     fun fromJson(o: JSONObject): ExportConfig {
@@ -112,7 +146,14 @@ object StudioPreferencesStore {
                 editMode = DirectorEditMode.entries.firstOrNull { it.id == csObj.optString("editMode") } ?: DirectorEditMode.PRO_DIRECTOR,
                 splitPreference = SplitPreference.entries.firstOrNull { it.id == csObj.optString("splitPreference") } ?: SplitPreference.AUTO,
                 blurPolicy = BlurPolicy.entries.firstOrNull { it.id == csObj.optString("blurPolicy") } ?: BlurPolicy.AUTO,
-                showDiagnosticsPanel = csObj.optBoolean("showDiagnosticsPanel", false)
+                showDiagnosticsPanel = csObj.optBoolean("showDiagnosticsPanel", false),
+                gamingWebcamPreference = GamingWebcamPreference.entries.firstOrNull { it.id == csObj.optString("gamingWebcamPreference") }
+                    ?: GamingWebcamPreference.AUTO,
+                gamingPanelStyle = GamingPanelStyle.entries.firstOrNull { it.id == csObj.optString("gamingPanelStyle") }
+                    ?: GamingPanelStyle.AUTO_TOP_CAM,
+                manualWebcamRoi = rectFromJson(csObj.optJSONObject("manualWebcamRoi")),
+                manualGameRoi = rectFromJson(csObj.optJSONObject("manualGameRoi")),
+                manualRoiSourceFingerprint = csObj.optString("manualRoiSourceFingerprint", "")
             )
         } else SmartCropSettings()
 
@@ -165,7 +206,9 @@ object StudioPreferencesStore {
             polishTurkishSubtitlesWithAi = o.optBoolean("polishTurkishSubtitlesWithAi", false),
             aiQualityProfile = AiQualityProfile.fromIdOrName(o.optString("aiQualityProfile", AiQualityProfile.BALANCED.id)),
             enhancement = enhancement,
-            generateSeoAndCover = o.optBoolean("generateSeoAndCover", true)
+            generateSeoAndCover = o.optBoolean("generateSeoAndCover", true),
+            allowCloudVideoUpload = o.optBoolean("allowCloudVideoUpload", false),
+            customGlossaryText = o.optString("customGlossaryText", "")
         )
     }
 }

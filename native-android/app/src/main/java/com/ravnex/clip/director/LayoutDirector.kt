@@ -78,9 +78,11 @@ object LayoutDirector {
         val normalizedShots = if (shots.isNotEmpty()) shots else listOf(
             Shot(0, 0L, clipDurUs, TransitionType.START, 1f, 0f, "single_shot")
         )
+        val layoutPolicy = LayoutPolicy.resolve(cropSettings)
+        val (effectiveRequestedMode, policyOverrideNotice) = LayoutPolicy.sanitizeRequestedMode(requestedMode, cropSettings)
 
         // Manual lock or explicit FIT/MANUAL bypasses auto-director cleanly
-        if (cropSettings.lockManualFraming || requestedMode == CropMode.MANUAL) {
+        if (cropSettings.lockManualFraming || effectiveRequestedMode == CropMode.MANUAL) {
             val z = manualZoom.coerceIn(1.0f, cropSettings.maxAutoZoom.coerceIn(1.0f, 2.5f))
             val pose = CropPose(
                 ptsUs = 0L, shotId = 0, layoutId = 0, activeMode = CropMode.MANUAL,
@@ -99,19 +101,20 @@ object LayoutDirector {
                 targetAspect = targetAspect, sceneCount = normalizedShots.size, modeSwitchCount = 0
             ).copy(detectedShotCount = normalizedShots.size, directorSummaryTr = "Manuel kadraj kilidi")
             return DirectorPlanOutcome(
-                CropPlanResult(CropMode.MANUAL, track, "Manuel kadraj kilidi", metrics),
+                CropPlanResult(CropMode.MANUAL, track, "Manuel kadraj kilidi", metrics, timeline = tl),
                 tl
             )
         }
 
-        if (requestedMode == CropMode.FIT) {
+        if (effectiveRequestedMode == CropMode.FIT) {
             val sharp = computeSharpAreaRatio(obsSet.srcDisplayW, obsSet.srcDisplayH, NormalizedCropRect(0f, 0f, 1f, 1f), targetAspect)
             val pose = CropPose(
                 ptsUs = 0L, shotId = 0, layoutId = 0, activeMode = CropMode.FIT,
                 centerX = 0.5f, centerY = 0.5f, zoom = 1f, interpolation = InterpolationMode.STEP_HOLD,
-                confidence = 1f, decisionReason = "explicit_fit", sharpAreaRatio = sharp
+                confidence = 1f, decisionReason = if (policyOverrideNotice != null) "policy_blur_disabled_fit" else "explicit_fit",
+                sharpAreaRatio = sharp
             )
-            val seg = LayoutSegment(0, 0, 0L, clipDurUs, CropMode.FIT, sharpAreaRatio = sharp, reason = "Tam görüntü (kırpmasız)")
+            val seg = LayoutSegment(0, 0, 0L, clipDurUs, CropMode.FIT, sharpAreaRatio = sharp, reason = policyOverrideNotice ?: "Tam görüntü (kırpmasız)")
             val tl = CropTimeline(0L, clipDurUs, targetAspect, normalizedShots, listOf(seg), listOf(pose), "Tam görüntü")
             val track = tl.toCropKeyframes()
             val metrics = CropTrackMath.evaluateCropQuality(
@@ -119,9 +122,20 @@ object LayoutDirector {
                 frameFaces = sortedObs.map { it.relMs to it.faces },
                 srcDisplayW = obsSet.srcDisplayW, srcDisplayH = obsSet.srcDisplayH,
                 speakerSwitches = 0, lowConfidenceFallbacks = 0, analysisTimeMs = obsSet.analysisTimeMs,
-                targetAspect = targetAspect, sceneCount = normalizedShots.size, modeSwitchCount = 0
+                targetAspect = targetAspect, sceneCount = normalizedShots.size, modeSwitchCount = 0,
+                fallbackWarningTr = policyOverrideNotice
             ).copy(detectedShotCount = normalizedShots.size, avgSharpAreaRatio = sharp, directorSummaryTr = "Tam görüntü (FIT)")
-            return DirectorPlanOutcome(CropPlanResult(CropMode.FIT, track, "Tam görüntü (FIT)", metrics), tl)
+            return DirectorPlanOutcome(
+                CropPlanResult(
+                    resolvedMode = CropMode.FIT,
+                    track = track,
+                    sceneSummaryTr = "Tam görüntü (FIT)",
+                    metrics = metrics,
+                    fallbackWarningTr = policyOverrideNotice,
+                    timeline = tl
+                ),
+                tl
+            )
         }
 
         val allPoses = mutableListOf<CropPose>()
@@ -134,6 +148,7 @@ object LayoutDirector {
         var anyNeuralAsdUsed = false
         var anyWebcamUsed = false
         val warnings = mutableListOf<String>()
+        policyOverrideNotice?.let { warnings += it }
 
         val hardCutCount = normalizedShots.drop(1).count { it.transitionType == TransitionType.HARD_CUT }
         val dissolveCount = normalizedShots.drop(1).count {
@@ -148,7 +163,7 @@ object LayoutDirector {
                 // Shot had no face sample points inside its range (e.g., ultra-short 0.2s cut!):
                 // NEVER inherit previous shot ROI -> emit clean centered STEP_HOLD pose at shot.startPtsUs!
                 val layoutId = nextLayoutId++
-                val fallbackMode = if (requestedMode == CropMode.BLUR_BG && cropSettings.blurPolicy != BlurPolicy.DISABLED) {
+                val fallbackMode = if (effectiveRequestedMode == CropMode.BLUR_BG && layoutPolicy.allowBlurBackground) {
                     CropMode.BLUR_BG
                 } else CropMode.OBJECT_TRACK
                 val sharp = if (fallbackMode == CropMode.BLUR_BG) {
@@ -209,12 +224,13 @@ object LayoutDirector {
                     spanObs = spanObs,
                     spanDurUs = spanDurUs,
                     obsSet = obsSet,
-                    requestedMode = requestedMode,
+                    requestedMode = effectiveRequestedMode,
                     targetAspect = targetAspect,
                     contentType = contentType,
                     cropSettings = cropSettings,
                     warnings = warnings,
-                    rgbByPtsUs = rgbByPtsUs
+                    rgbByPtsUs = rgbByPtsUs,
+                    layoutPolicy = layoutPolicy
                 )
                 if (chosenEval.mode == CropMode.GAMING_FACECAM && chosenEval.webcamRoi != null) {
                     anyWebcamUsed = true
@@ -267,8 +283,9 @@ object LayoutDirector {
             }
         }
 
-        // 4. Pre-render Director Plan Validator + V4.5+ EditorialQualityGate:
-        //    suppresses isolated flicker islands, enforces strict STEP_HOLD on cuts, validates panel contracts!
+        // 4. Pre-render Director Plan Validator + V4.5+ EditorialQualityGate + V4.5.2 LayoutPolicy Enforcement:
+        //    suppresses isolated flicker islands, enforces strict STEP_HOLD on cuts, validates panel contracts,
+        //    and guarantees ZERO forbidden multi-panel or blur layouts!
         val (validatedSegments, validatedPoses) = validateAndSanitizePlan(
             shots = normalizedShots,
             segments = allSegments,
@@ -287,18 +304,20 @@ object LayoutDirector {
         )
         val qgReport = EditorialQualityGate.auditAndRepair(
             timeline = rawTimeline,
-            hudProtectedRects = obsSet.hudProtectedRects
+            hudProtectedRects = obsSet.hudProtectedRects,
+            layoutPolicy = layoutPolicy
         )
         warnings += qgReport.warnings
+        val finalSegments = qgReport.timeline.layoutSegments
         val finalPoses = ensureMonotonicPoses(qgReport.timeline.poses)
         val track = finalPoses.map { it.toCropKeyframe() }
-        val dominantMode = resolveDominantMode(validatedSegments, requestedMode)
-        val modeSwitches = validatedSegments.zipWithNext().count { (a, b) ->
+        val dominantMode = resolveDominantMode(finalSegments, effectiveRequestedMode)
+        val modeSwitches = finalSegments.zipWithNext().count { (a, b) ->
             a.layout != b.layout || a.splitStackedVertical != b.splitStackedVertical
         }
-        val avgSharpArea = if (validatedSegments.isNotEmpty()) {
-            val totalDur = validatedSegments.sumOf { (it.endPtsUs - it.startPtsUs).coerceAtLeast(1L) }.toDouble()
-            validatedSegments.sumOf { it.sharpAreaRatio.toDouble() * (it.endPtsUs - it.startPtsUs).coerceAtLeast(1L) }.toFloat() / totalDur.toFloat()
+        val avgSharpArea = if (finalSegments.isNotEmpty()) {
+            val totalDur = finalSegments.sumOf { (it.endPtsUs - it.startPtsUs).coerceAtLeast(1L) }.toDouble()
+            finalSegments.sumOf { it.sharpAreaRatio.toDouble() * (it.endPtsUs - it.startPtsUs).coerceAtLeast(1L) }.toFloat() / totalDur.toFloat()
         } else 1f
 
         val jitterRms = computeStationaryJitterRms(finalPoses, sortedObs)
@@ -340,15 +359,16 @@ object LayoutDirector {
             directorSummaryTr = summaryTr,
             asdBackendTag = asdBackendTag,
             detectedContentSummary = obsSet.contentClassification?.evidenceSummaryTr.orEmpty(),
-            webcamDetected = anyWebcamUsed || obsSet.detectedWebcamRoi != null,
+            webcamDetected = layoutPolicy.allowGamingWebcamPanel && (anyWebcamUsed || obsSet.detectedWebcamRoi != null),
             qualityGateRepairs = qgReport.repairsApplied.size
         )
 
         val timeline = qgReport.timeline.copy(
+            poses = finalPoses,
             directorSummaryTr = summaryTr,
             asdBackendTag = asdBackendTag
         )
-        val cropPlan = CropPlanResult(
+        val rawCropPlan = CropPlanResult(
             resolvedMode = dominantMode,
             track = track,
             sceneSummaryTr = summaryTr,
@@ -357,7 +377,8 @@ object LayoutDirector {
             fallbackWarningTr = metrics.fallbackWarningTr,
             timeline = timeline
         )
-        return DirectorPlanOutcome(cropPlan, timeline)
+        val (enforcedPlan, _) = LayoutPolicy.enforceOnPlan(rawCropPlan, layoutPolicy)
+        return DirectorPlanOutcome(enforcedPlan, enforcedPlan.timeline ?: timeline)
     }
 
     /**
@@ -671,7 +692,8 @@ object LayoutDirector {
         contentType: VideoContentType,
         cropSettings: SmartCropSettings,
         warnings: MutableList<String>,
-        rgbByPtsUs: Map<Long, DecodedRgbFrame> = emptyMap()
+        rgbByPtsUs: Map<Long, DecodedRgbFrame> = emptyMap(),
+        layoutPolicy: ResolvedLayoutPolicy = LayoutPolicy.resolve(cropSettings)
     ): LayoutOptionEval {
         val effectiveContentType = if (contentType == VideoContentType.AUTO &&
             obsSet.contentClassification != null &&
@@ -683,11 +705,11 @@ object LayoutDirector {
         }
         val srcAspect = obsSet.srcDisplayW.toFloat() / obsSet.srcDisplayH.toFloat().coerceAtLeast(1f)
         val aspectDelta = abs(srcAspect - targetAspect) / max(srcAspect, targetAspect).coerceAtLeast(0.1f)
-        val blurAllowed = cropSettings.blurPolicy != BlurPolicy.DISABLED
-        val splitPref = cropSettings.splitPreference
+        val blurAllowed = layoutPolicy.allowBlurBackground
+        val splitPref = layoutPolicy.splitPreference
         val rejectedNotes = mutableListOf<String>()
 
-        // Explicit user mode overrides (honored with safety validation!)
+        // Explicit user mode overrides (honored strictly within LayoutPolicy!)
         if (requestedMode == CropMode.BLUR_BG) {
             if (!blurAllowed) {
                 val sharp = computeSharpAreaRatio(obsSet.srcDisplayW, obsSet.srcDisplayH, NormalizedCropRect(0f, 0f, 1f, 1f), targetAspect)
@@ -747,10 +769,10 @@ object LayoutDirector {
         val hasVerifiedOcrSlide = (ocrRichFrames / total) >= 0.30f ||
             (obsSet.contentClassification?.ocrSummary?.slideOrScreenScore ?: 0f) >= 0.45f
 
-        // Helper: validate split for this span respecting user SplitPreference and broadcast quality gates
+        // Helper: validate split for this span respecting user LayoutPolicy and broadcast quality gates
         fun evaluateSplit(forceStacked: Boolean?): LayoutOptionEval {
-            if (splitPref == SplitPreference.DISABLED && requestedMode == CropMode.SMART_AUTO) {
-                return LayoutOptionEval(CropMode.SPLIT_SCREEN, null, false, null, 0f, 99f, false, "", "split_disabled_by_user")
+            if (!layoutPolicy.allowSplitScreen) {
+                return LayoutOptionEval(CropMode.SPLIT_SCREEN, null, false, null, 0f, 99f, false, "", "split_disabled_by_layout_policy")
             }
             if (requestedMode == CropMode.SMART_AUTO && spanDurUs < 1_100_000L) {
                 return LayoutOptionEval(CropMode.SPLIT_SCREEN, null, false, null, 0f, 99f, false, "", "split_rejected:span_too_short")
@@ -825,11 +847,15 @@ object LayoutDirector {
             }
         }
 
-        // Explicit SPLIT_SCREEN request: try user orientation, fallback honestly if unsafe!
+        // Explicit SPLIT_SCREEN request: strictly honors LayoutPolicy, then tries user orientation with honest fallback!
         if (requestedMode == CropMode.SPLIT_SCREEN) {
             val sp = evaluateSplit(null)
             if (sp.valid) return sp
-            val warn = "Bölünmüş ekran güvenlik kontrolünden geçemedi (${sp.rejectNote.removePrefix("split_rejected:")}); yüz kesmeden güvenli tek kadraja geçildi."
+            val warn = if (!layoutPolicy.allowSplitScreen) {
+                "Bölünmüş ekran politikası 'Kapalı' olduğu için güvenli tek kadraja geçildi."
+            } else {
+                "Bölünmüş ekran güvenlik kontrolünden geçemedi (${sp.rejectNote.removePrefix("split_rejected:")}); yüz kesmeden güvenli tek kadraja geçildi."
+            }
             warnings += warn
             val (fitsGroup, _) = CropTrackMath.canFitGroupInSingleCrop(spanObs, obsSet.srcDisplayW, obsSet.srcDisplayH, targetAspect, cropSettings.faceSafeMargin)
             return if (fitsGroup || faceRatio >= 0.25f) {
@@ -839,8 +865,23 @@ object LayoutDirector {
             }
         }
 
-        // Explicit GAMING_FACECAM request: NEVER fabricate fake 0.84/0.80 webcam panel when no real webcam exists!
+        // Explicit GAMING_FACECAM request: strictly honors LayoutPolicy AND NEVER fabricates fake corner webcam!
         if (requestedMode == CropMode.GAMING_FACECAM) {
+            if (!layoutPolicy.allowGamingWebcamPanel) {
+                val warn = if (!layoutPolicy.allowMultiPanel) {
+                    "Genel Bölünmüş Ekran 'Kapalı' olduğu için Oyun + Yüz Kamerası paneli kapatıldı; tek kare kadraj kullanılıyor."
+                } else {
+                    "Oyun Yüz Kamerası Paneli 'Kapalı' olduğu için tek kare oyun/konu kadrajı kullanılıyor."
+                }
+                warnings += warn
+                return if (targetAspect >= 1.25f) {
+                    LayoutOptionEval(CropMode.FIT, null, false, null, 1f, 0.15f, true, warn, "policy_gaming_panel_disabled")
+                } else if (soloRatio >= 0.55f && groupRatio < 0.25f) {
+                    LayoutOptionEval(CropMode.FACE_TRACK, null, false, null, 1f, 0.22f, true, warn, "policy_gaming_panel_disabled")
+                } else {
+                    LayoutOptionEval(CropMode.OBJECT_TRACK, null, false, null, 1f, 0.22f, true, warn, "policy_gaming_panel_disabled")
+                }
+            }
             if (targetAspect >= 1.25f && cropSettings.gamingPanelStyle != GamingPanelStyle.PIP_OVERLAY) {
                 return LayoutOptionEval(CropMode.FIT, null, false, null, 1f, 0.15f, true, "Geniş oranda oyun + HUD tam görünürlük")
             }
@@ -870,17 +911,20 @@ object LayoutDirector {
         // SMART_AUTO Cost-Function Evaluation:
         val candidates = mutableListOf<LayoutOptionEval>()
 
-        // 1. V4.5+ Region-Based Webcam Overlay Detection (works in AUTO + SMART_AUTO regardless of filename!)
-        val verifiedWebcamRoi = resolveSpanWebcamRoi(
-            spanObs = spanObs,
-            obsSet = obsSet,
-            cropSettings = cropSettings,
-            contentType = effectiveContentType,
-            motionRatio = motionRatio,
-            explicitHint = false,
-            rgbByPtsUs = rgbByPtsUs
-        )
-        val isGamingCorner = verifiedWebcamRoi != null
+        // 1. V4.5.2 Region-Based Webcam Overlay Detection:
+        //    STRICTLY gated by `layoutPolicy.allowGamingWebcamPanel` (NEVER emits GAMING_FACECAM when Split OFF or Gaming Panel OFF!)
+        val verifiedWebcamRoi = if (layoutPolicy.allowGamingWebcamPanel) {
+            resolveSpanWebcamRoi(
+                spanObs = spanObs,
+                obsSet = obsSet,
+                cropSettings = cropSettings,
+                contentType = effectiveContentType,
+                motionRatio = motionRatio,
+                explicitHint = false,
+                rgbByPtsUs = rgbByPtsUs
+            )
+        } else null
+        val isGamingCorner = verifiedWebcamRoi != null && layoutPolicy.allowGamingWebcamPanel
         if (isGamingCorner) {
             if (targetAspect >= 1.25f && cropSettings.gamingPanelStyle != GamingPanelStyle.PIP_OVERLAY) {
                 candidates += LayoutOptionEval(
@@ -888,12 +932,15 @@ object LayoutDirector {
                     "Oyun + HUD geniş oranda tam kare", webcamRoi = verifiedWebcamRoi
                 )
             } else {
+                val gamingCost = if (layoutPolicy.gamingWebcamPreference == com.ravnex.clip.model.GamingWebcamPreference.ON) 0.06f else 0.08f
                 candidates += LayoutOptionEval(
-                    CropMode.GAMING_FACECAM, null, false, null, 1f, 0.08f, true,
+                    CropMode.GAMING_FACECAM, null, false, null, 1f, gamingCost, true,
                     "Doğrulanmış yüz kamerası (${verifiedWebcamRoi!!.anchor.id}) + oyun akışı -> Oyun + Kamera",
                     webcamRoi = verifiedWebcamRoi
                 )
             }
+        } else if (!layoutPolicy.allowGamingWebcamPanel) {
+            rejectedNotes += "gaming_webcam_panel_disabled_by_policy"
         }
 
         // 2. Solo close-up / single speaker -> ALWAYS full-bleed FACE_TRACK (ZERO blur, ZERO split!)
@@ -923,20 +970,22 @@ object LayoutDirector {
                 rejectedNotes += "single_frame_cannot_fit_all_subjects_uncut"
             }
 
-            // Evaluate 5-gate split screen ONLY for sustained 2-speaker scenes on portrait/square (< 1.20 aspect)
-            if (duoRatio >= 0.55f && groupRatio < 0.25f && targetAspect < 1.20f) {
+            // Evaluate 5-gate split screen ONLY when LayoutPolicy allows it and for sustained 2-speaker scenes (< 1.20 aspect)
+            if (layoutPolicy.allowSplitScreen && duoRatio >= 0.55f && groupRatio < 0.25f && targetAspect < 1.20f) {
                 val sp = evaluateSplit(null)
                 if (sp.valid) {
                     candidates += sp
                 } else {
                     rejectedNotes += sp.rejectNote
                 }
+            } else if (!layoutPolicy.allowSplitScreen) {
+                rejectedNotes += "split_disabled_by_layout_policy"
             }
 
             // Evaluate crisp full-bleed active speaker (preferred in general AUTO cinema/dialogue over unnecessary split!)
             if (groupRatio < 0.46f) {
                 val activeCost = when {
-                    splitPref == SplitPreference.DISABLED -> 0.22f
+                    !layoutPolicy.allowSplitScreen -> 0.22f
                     effectiveContentType == VideoContentType.PODCAST_INTERVIEW -> 0.42f
                     else -> 0.24f
                 }

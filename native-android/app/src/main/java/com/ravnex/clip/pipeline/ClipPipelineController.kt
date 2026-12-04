@@ -166,27 +166,41 @@ object ClipPipelineController {
 
     fun updateConfig(transform: (ExportConfig) -> ExportConfig) {
         var persistedNext: ExportConfig? = null
+        var activeJobChangedNotice: String? = null
         _state.update { s ->
             val rawNext = transform(s.config)
             val next = if (rawNext.outputAspectRatios.isEmpty()) {
                 rawNext.copy(outputAspectRatios = listOf(VideoAspectRatio.VERTICAL_9_16))
             } else rawNext
             persistedNext = next
-            val warns = s.source?.let { src ->
-                DeviceCapabilities.qualityWarningsForFormat(
-                    sourceWidth = src.displayWidth,
-                    sourceHeight = src.displayHeight,
-                    sourceFps = src.fps,
-                    aspectRatios = next.outputAspectRatios,
-                    targetRes = next.resolution,
-                    targetFps = next.fps,
-                    codec = next.videoCodec,
-                    customW = next.customWidth,
-                    customH = next.customHeight
-                )
-            }.orEmpty()
+            if (s.isBusy && (next.cropMode != s.config.cropMode || next.cropSettings != s.config.cropSettings)) {
+                activeJobChangedNotice = "Kadraj/panel ayarı kaydedildi. Devam eden iş başlangıçtaki ayarıyla sürer; yeni politika sonraki işte uygulanır."
+            }
+            val warns = buildList {
+                s.source?.let { src ->
+                    addAll(
+                        DeviceCapabilities.qualityWarningsForFormat(
+                            sourceWidth = src.displayWidth,
+                            sourceHeight = src.displayHeight,
+                            sourceFps = src.fps,
+                            aspectRatios = next.outputAspectRatios,
+                            targetRes = next.resolution,
+                            targetFps = next.fps,
+                            codec = next.videoCodec,
+                            customW = next.customWidth,
+                            customH = next.customHeight
+                        )
+                    )
+                }
+                com.ravnex.clip.director.LayoutPolicy.describeConflictWarningTr(next.cropMode, next.cropSettings)?.let { add(it) }
+            }.distinct()
             val shortWarn = buildShortSourceWarning(s.source, next)
-            s.copy(config = next, warnings = warns, shortSourceWarning = shortWarn)
+            s.copy(
+                config = next,
+                warnings = warns,
+                shortSourceWarning = shortWarn,
+                toastMessage = activeJobChangedNotice ?: s.toastMessage
+            )
         }
         val ctx = appContextRef
         val cfgToSave = persistedNext
@@ -329,7 +343,7 @@ object ClipPipelineController {
                 _state.update { s ->
                     s.copy(
                         source = meta,
-                        // Strictly purge subtitles when source changes so old transcript NEVER leaks!
+                        // Strictly purge subtitles & analysis panel state when source changes so old video data NEVER leaks!
                         globalSubtitles = if (sameSource) s.globalSubtitles else emptyList(),
                         globalSubtitlesFingerprint = if (sameSource) s.globalSubtitlesFingerprint else "",
                         hasRealWordTimestamps = if (sameSource) s.hasRealWordTimestamps else false,
@@ -338,6 +352,14 @@ object ClipPipelineController {
                         pendingAsrFailureReason = null,
                         burnedSubtitleRiskWarning = burnedSubWarn,
                         detectedBurnedTextZone = burnedZone,
+                        detectedContentTypeLabel = if (sameSource) s.detectedContentTypeLabel else null,
+                        webcamDetected = if (sameSource) s.webcamDetected else false,
+                        webcamConfidence = if (sameSource) s.webcamConfidence else 0f,
+                        contentConfidence = if (sameSource) s.contentConfidence else 0f,
+                        analysisEngine = if (sameSource) s.analysisEngine else null,
+                        asdBackendUsed = if (sameSource) s.asdBackendUsed else null,
+                        analysisEvidenceSummary = if (sameSource) s.analysisEvidenceSummary else null,
+                        detectedSpeakerCount = if (sameSource) s.detectedSpeakerCount else 0,
                         isBusy = false,
                         overallProgress = 0f,
                         warnings = warns,
@@ -495,6 +517,8 @@ object ClipPipelineController {
                 }
             }
 
+            com.ravnex.clip.director.LayoutPolicy.describeConflictWarningTr(cfg.cropMode, cfg.cropSettings)?.let { runWarnings += it }
+
             ClipProcessingService.start(appCtx, "İş başlatıldı ($jobId)…", "AI Profili: ${cfg.aiQualityProfile.labelTr}")
             updateIfCurrent(jobSeq) {
                 it.copy(
@@ -509,7 +533,15 @@ object ClipPipelineController {
                     errorMessage = null,
                     asrErrorDetail = null,
                     pendingAsrFailureReason = null,
-                    warnings = runWarnings,
+                    detectedContentTypeLabel = null,
+                    webcamDetected = false,
+                    webcamConfidence = 0f,
+                    contentConfidence = 0f,
+                    analysisEngine = null,
+                    asdBackendUsed = null,
+                    analysisEvidenceSummary = null,
+                    detectedSpeakerCount = 0,
+                    warnings = runWarnings.distinct(),
                     phaseMessage = "Başlatılıyor ($jobId)…"
                 )
             }
@@ -1011,7 +1043,21 @@ object ClipPipelineController {
                 val restoredCfg = cp.configSnapshotJson?.let { raw ->
                     runCatching { StudioPreferencesStore.fromJson(JSONObject(raw)) }.getOrNull()
                 }
-                val cfg = restoredCfg ?: _state.value.config.copy(targetPlatform = cp.platform)
+                val baseCfg = restoredCfg ?: _state.value.config.copy(targetPlatform = cp.platform)
+                val (cfg, resumePolicyNotice) = com.ravnex.clip.director.LayoutPolicy.mergePolicyForResume(
+                    checkpointCfg = baseCfg,
+                    currentCfg = _state.value.config
+                )
+                val resumePolicy = com.ravnex.clip.director.LayoutPolicy.resolve(cfg.cropSettings)
+                // Preserve already-rendered READY clips untouched; clear stale cropTrack & sanitize mode on pending/failed clips!
+                val resumeClips = cp.clips.map { clip ->
+                    if (clip.status == ClipStatus.READY && clip.outputFile?.exists() == true) {
+                        clip
+                    } else if (resumePolicyNotice != null || com.ravnex.clip.director.LayoutPolicy.isModeForbidden(clip.cropMode, resumePolicy)) {
+                        val (safeClipMode, _) = com.ravnex.clip.director.LayoutPolicy.sanitizeRequestedMode(clip.cropMode, cfg.cropSettings)
+                        clip.copy(cropMode = safeClipMode, cropTrack = emptyList())
+                    } else clip
+                }
                 val jobDir = JobHistoryStore.jobDir(appCtx, cp.jobId)
                 val clipsDir = File(jobDir, "clips").apply { mkdirs() }
                 val coversDir = File(jobDir, "covers").apply { mkdirs() }
@@ -1029,12 +1075,21 @@ object ClipPipelineController {
                     it.copy(
                         source = meta,
                         activeJobId = cp.jobId,
-                        clips = cp.clips,
+                        clips = resumeClips,
                         isBusy = true,
                         jobStartedAtMs = System.currentTimeMillis(),
                         stageDetail = "v${cp.schemaVersion} kontrol noktasından sürdürülüyor",
                         retryWaitReason = null,
                         errorMessage = null,
+                        warnings = listOfNotNull(resumePolicyNotice),
+                        detectedContentTypeLabel = null,
+                        webcamDetected = false,
+                        webcamConfidence = 0f,
+                        contentConfidence = 0f,
+                        analysisEngine = null,
+                        asdBackendUsed = null,
+                        analysisEvidenceSummary = null,
+                        detectedSpeakerCount = 0,
                         phaseMessage = "Kontrol noktasından sürdürülüyor…"
                     )
                 }
@@ -1045,7 +1100,7 @@ object ClipPipelineController {
                     jobId = cp.jobId,
                     src = meta,
                     cfg = cfg,
-                    initialClips = cp.clips,
+                    initialClips = resumeClips,
                     clipsDir = clipsDir,
                     coversDir = coversDir,
                     cropEngine = cropEngine,
@@ -1122,6 +1177,7 @@ object ClipPipelineController {
     ): List<ClipCandidate> {
         val totalClips = initialClips.size.coerceAtLeast(1)
         val updatedClips = initialClips.toMutableList()
+        val layoutPolicy = com.ravnex.clip.director.LayoutPolicy.resolve(cfg.cropSettings)
         val configSnapshot = runCatching { StudioPreferencesStore.toJson(cfg).toString() }.getOrNull()
 
         fun persistCp(completed: Boolean, stage: String = "render") {
@@ -1140,7 +1196,7 @@ object ClipPipelineController {
                     platform = cfg.targetPlatform,
                     clips = updatedClips.toList(),
                     completed = completed,
-                    schemaVersion = 5,
+                    schemaVersion = StudioPreferencesStore.CURRENT_SCHEMA_VERSION,
                     stageLabel = stage,
                     configSnapshotJson = configSnapshot
                 )
@@ -1152,7 +1208,7 @@ object ClipPipelineController {
         persistCp(false, "render_start")
 
         // Read-only source observations scoped strictly to this render loop (shared across 9:16/4:5/1:1 for identical clip range,
-        // ZERO cross-format mutable state leakage, ZERO redundant frame decoding across ratios!)
+        // independent of layout policy so layout preference changes invalidate plans WITHOUT re-running ASR or face scan!)
         val sharedObservationsByRange = HashMap<String, com.ravnex.clip.crop.ClipObservationSet>()
 
         for (i in updatedClips.indices) {
@@ -1175,18 +1231,19 @@ object ClipPipelineController {
                     baseProgress
                 )
 
-                val needsVisualScan = clip.cropMode != com.ravnex.clip.model.CropMode.FIT &&
-                    clip.cropMode != com.ravnex.clip.model.CropMode.BLUR_BG &&
-                    clip.cropMode != com.ravnex.clip.model.CropMode.MANUAL &&
+                val (effectiveClipMode, _) = com.ravnex.clip.director.LayoutPolicy.sanitizeRequestedMode(clip.cropMode, cfg.cropSettings)
+                val needsVisualScan = effectiveClipMode != com.ravnex.clip.model.CropMode.FIT &&
+                    effectiveClipMode != com.ravnex.clip.model.CropMode.BLUR_BG &&
+                    effectiveClipMode != com.ravnex.clip.model.CropMode.MANUAL &&
                     !cfg.cropSettings.lockManualFraming
-                val rangeKey = "${clip.startMs}_${clip.endMs}_${clip.cropMode != com.ravnex.clip.model.CropMode.OBJECT_TRACK}"
+                val rangeKey = "${clip.startMs}_${clip.endMs}_${effectiveClipMode != com.ravnex.clip.model.CropMode.OBJECT_TRACK}"
                 val reusableShots = cachedShotIndex?.takeIf { it.sourceFingerprint == src.fingerprint }
                 val cachedObs = if (needsVisualScan) {
                     sharedObservationsByRange[rangeKey] ?: cropEngine.extractClipObservations(
                         sourcePath = src.localFilePath,
                         startMs = clip.startMs,
                         endMs = clip.endMs,
-                        enableFaceDetection = clip.cropMode != com.ravnex.clip.model.CropMode.OBJECT_TRACK,
+                        enableFaceDetection = effectiveClipMode != com.ravnex.clip.model.CropMode.OBJECT_TRACK,
                         audioRmsEnvelope = sharedAudio?.rmsEnvelope,
                         audioWindowMs = sharedAudio?.windowMs ?: 250,
                         precomputedSourceShotIndex = reusableShots
@@ -1265,7 +1322,10 @@ object ClipPipelineController {
                         cropTimeline = plan.timeline,
                         subtitles = SubtitleParser.enforceNonOverlapping(clip.subtitles),
                         subtitleStyle = clip.subtitleStyle,
-                        enhancement = cfg.enhancement
+                        enhancement = cfg.enhancement,
+                        allowMultiPanel = layoutPolicy.allowMultiPanel,
+                        allowGamingWebcamPanel = layoutPolicy.allowGamingWebcamPanel,
+                        allowBlurBackground = layoutPolicy.allowBlurBackground
                     )
                 ) { p ->
                     val cp = 0.25f + p * 0.75f
@@ -1297,7 +1357,8 @@ object ClipPipelineController {
                         val noteParts = listOfNotNull(
                             inf.healthNote,
                             durCheck?.takeIf { !it.passed }?.noteTr,
-                            if (res.gpuSafetyFallbackCount > 0) "GPU split güvenlik koruması: ${res.gpuSafetyFallbackCount} kare" else null
+                            if (res.gpuSafetyFallbackCount > 0) "GPU split güvenlik koruması: ${res.gpuSafetyFallbackCount} kare" else null,
+                            if (res.policyGuardFallbackCount > 0) "Kadraj politikası son güvenlik koruması: ${res.policyGuardFallbackCount} kare" else null
                         )
                         inf.copy(healthNote = noteParts.joinToString(" | ").ifBlank { null })
                     }
@@ -1389,6 +1450,7 @@ object ClipPipelineController {
                 )
             }
             try {
+                val layoutPolicy = com.ravnex.clip.director.LayoutPolicy.resolve(cfg.cropSettings)
                 val editTargetAspect = safeEdited.outputWidth.toFloat() / safeEdited.outputHeight.toFloat().coerceAtLeast(1f)
                 val reusableShots = cachedShotIndex?.takeIf { it.sourceFingerprint == src.fingerprint }
                 val plan = cropEngine.analyzeCropPlan(
@@ -1404,6 +1466,11 @@ object ClipPipelineController {
                     cropSettings = cfg.cropSettings,
                     precomputedSourceShotIndex = reusableShots
                 )
+                plan.metrics.fallbackWarningTr?.let { warn ->
+                    updateIfCurrent(jobSeq) { s ->
+                        s.copy(warnings = (s.warnings + "Klip ${safeEdited.index}: $warn").distinct())
+                    }
+                }
                 val jobId = safeEdited.jobId.ifBlank { "edit_${System.currentTimeMillis()}" }
                 val outDir = File(JobHistoryStore.jobDir(appCtx, jobId), "clips").apply { mkdirs() }
                 val outFile = File(outDir, "ravnex_edit_${System.currentTimeMillis()}_clip${safeEdited.index}_${safeEdited.aspectRatio.fileTag}.mp4")
@@ -1432,7 +1499,10 @@ object ClipPipelineController {
                         cropTimeline = plan.timeline,
                         subtitles = SubtitleParser.enforceNonOverlapping(safeEdited.subtitles),
                         subtitleStyle = safeEdited.subtitleStyle,
-                        enhancement = cfg.enhancement
+                        enhancement = cfg.enhancement,
+                        allowMultiPanel = layoutPolicy.allowMultiPanel,
+                        allowGamingWebcamPanel = layoutPolicy.allowGamingWebcamPanel,
+                        allowBlurBackground = layoutPolicy.allowBlurBackground
                     )
                 ) { p ->
                     updateIfCurrent(jobSeq) { s ->

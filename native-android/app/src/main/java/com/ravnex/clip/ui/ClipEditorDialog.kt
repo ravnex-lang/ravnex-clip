@@ -271,6 +271,19 @@ fun ClipEditorDialog(
                 )
                 Spacer(Modifier.height(4.dp))
                 Text(cropMode.descriptionTr, color = RavnexColors.TextSecondary, fontSize = 11.sp)
+                val editorPolicyConflict = com.ravnex.clip.director.LayoutPolicy.describeConflictWarningTr(
+                    cropMode,
+                    ClipPipelineController.state.value.config.cropSettings
+                )
+                if (editorPolicyConflict != null) {
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = "⚠ $editorPolicyConflict",
+                        color = RavnexColors.Warning,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
 
                 if (cropMode == CropMode.MANUAL) {
                     Spacer(Modifier.height(10.dp))

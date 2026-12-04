@@ -1089,17 +1089,20 @@ object CropTrackMath {
         val srcH = obsSet.srcDisplayH.coerceAtLeast(1)
         val srcAspect = srcW.toFloat() / srcH.toFloat()
         val aspectDelta = abs(srcAspect - targetAspect) / max(srcAspect, targetAspect).coerceAtLeast(0.1f)
+        val layoutPolicy = com.ravnex.clip.director.LayoutPolicy.resolve(cropSettings)
+        val (effectiveRequestedMode, policyNotice) = com.ravnex.clip.director.LayoutPolicy.sanitizeRequestedMode(requestedMode, cropSettings)
 
-        // 0. Manual overrides ALWAYS respected faithfully
-        if (requestedMode == CropMode.FIT) {
+        // 0. Manual overrides respected strictly within LayoutPolicy
+        if (effectiveRequestedMode == CropMode.FIT) {
             return CropPlanResult(
                 resolvedMode = CropMode.FIT,
-                track = listOf(CropKeyframe(0L, 0.5f, 0.5f, 1.0f, activeMode = CropMode.FIT, decisionReason = "manual_fit")),
+                track = listOf(CropKeyframe(0L, 0.5f, 0.5f, 1.0f, activeMode = CropMode.FIT, decisionReason = if (policyNotice != null) "policy_fit" else "manual_fit")),
                 sceneSummaryTr = CropMode.FIT.labelTr,
-                metrics = CropQualityMetrics(analysisTimeMs = obsSet.analysisTimeMs, sceneCount = 1)
+                metrics = CropQualityMetrics(analysisTimeMs = obsSet.analysisTimeMs, sceneCount = 1, fallbackWarningTr = policyNotice),
+                fallbackWarningTr = policyNotice
             )
         }
-        if (requestedMode == CropMode.BLUR_BG) {
+        if (effectiveRequestedMode == CropMode.BLUR_BG) {
             return CropPlanResult(
                 resolvedMode = CropMode.BLUR_BG,
                 track = listOf(CropKeyframe(0L, 0.5f, 0.5f, 1.0f, activeMode = CropMode.BLUR_BG, decisionReason = "manual_blur_bg")),
@@ -1107,7 +1110,7 @@ object CropTrackMath {
                 metrics = CropQualityMetrics(analysisTimeMs = obsSet.analysisTimeMs, sceneCount = 1, blurFrameRatio = 1f)
             )
         }
-        if (requestedMode == CropMode.MANUAL || cropSettings.lockManualFraming) {
+        if (effectiveRequestedMode == CropMode.MANUAL || cropSettings.lockManualFraming) {
             return CropPlanResult(
                 resolvedMode = CropMode.MANUAL,
                 track = listOf(
@@ -1126,32 +1129,38 @@ object CropTrackMath {
         }
 
         // 1. Same source & target aspect ratio in SMART_AUTO -> NEVER over-crop, split, or blur!
-        if (requestedMode == CropMode.SMART_AUTO && aspectDelta <= 0.14f) {
+        if (effectiveRequestedMode == CropMode.SMART_AUTO && aspectDelta <= 0.14f) {
             return CropPlanResult(
                 resolvedMode = CropMode.FIT,
                 track = listOf(CropKeyframe(0L, 0.5f, 0.5f, 1.0f, activeMode = CropMode.FIT, decisionReason = "matching_aspect_fit")),
                 sceneSummaryTr = "Kaynak oranıyla uyumlu (${srcW}×${srcH}) -> Gereksiz kırpma yok",
-                metrics = CropQualityMetrics(analysisTimeMs = obsSet.analysisTimeMs, sceneCount = 1)
+                metrics = CropQualityMetrics(analysisTimeMs = obsSet.analysisTimeMs, sceneCount = 1, fallbackWarningTr = policyNotice),
+                fallbackWarningTr = policyNotice
             )
         }
 
-        // 2. Portrait source -> Landscape/Ultrawide target in SMART_AUTO -> honest full-source BLUR_BG
-        if (requestedMode == CropMode.SMART_AUTO && srcAspect < 0.85f && targetAspect > 1.15f) {
+        // 2. Portrait source -> Landscape/Ultrawide target in SMART_AUTO -> honest full-source BLUR_BG or FIT when blur disabled
+        if (effectiveRequestedMode == CropMode.SMART_AUTO && srcAspect < 0.85f && targetAspect > 1.15f) {
+            val mode = if (layoutPolicy.allowBlurBackground) CropMode.BLUR_BG else CropMode.FIT
             return CropPlanResult(
-                resolvedMode = CropMode.BLUR_BG,
-                track = listOf(CropKeyframe(0L, 0.5f, 0.5f, 1.0f, activeMode = CropMode.BLUR_BG, decisionReason = "portrait_to_landscape_blur")),
-                sceneSummaryTr = "Dikey kaynak yatay orana aktarılıyor -> Kişi kesmeden bulanık arka plan",
-                metrics = CropQualityMetrics(analysisTimeMs = obsSet.analysisTimeMs, sceneCount = 1, blurFrameRatio = 1f)
+                resolvedMode = mode,
+                track = listOf(CropKeyframe(0L, 0.5f, 0.5f, 1.0f, activeMode = mode, decisionReason = if (mode == CropMode.BLUR_BG) "portrait_to_landscape_blur" else "portrait_to_landscape_fit")),
+                sceneSummaryTr = if (mode == CropMode.BLUR_BG) "Dikey kaynak yatay orana aktarılıyor -> Kişi kesmeden bulanık arka plan" else "Dikey kaynak yatay orana aktarılıyor -> Blur kapalı: Tam görüntü",
+                metrics = CropQualityMetrics(analysisTimeMs = obsSet.analysisTimeMs, sceneCount = 1, blurFrameRatio = if (mode == CropMode.BLUR_BG) 1f else 0f, fallbackWarningTr = policyNotice),
+                fallbackWarningTr = policyNotice
             )
         }
 
         if (obsSet.observations.isEmpty()) {
-            val fallbackMode = if (requestedMode == CropMode.SMART_AUTO) CropMode.OBJECT_TRACK else requestedMode
+            val fallbackMode = if (effectiveRequestedMode == CropMode.SMART_AUTO || com.ravnex.clip.director.LayoutPolicy.isModeForbidden(effectiveRequestedMode, layoutPolicy)) {
+                CropMode.OBJECT_TRACK
+            } else effectiveRequestedMode
             return CropPlanResult(
                 resolvedMode = fallbackMode,
                 track = listOf(CropKeyframe(0L, 0.5f, 0.44f, 1.0f, activeMode = fallbackMode, decisionReason = "no_observations")),
                 sceneSummaryTr = "Merkez güvenli kadraj",
-                metrics = CropQualityMetrics(analysisTimeMs = obsSet.analysisTimeMs, sceneCount = 1)
+                metrics = CropQualityMetrics(analysisTimeMs = obsSet.analysisTimeMs, sceneCount = 1, fallbackWarningTr = policyNotice),
+                fallbackWarningTr = policyNotice
             )
         }
 
@@ -1162,25 +1171,26 @@ object CropTrackMath {
         var totalSwitches = 0
         var totalLowConf = 0
         val modeFrameCounts = mutableMapOf<CropMode, Int>()
-        var fallbackWarning: String? = null
+        var fallbackWarning: String? = policyNotice
 
         scenes.forEachIndexed { sceneIdx, sceneObs ->
             val decision = resolveScenePlan(
                 sceneId = sceneIdx,
                 sceneObs = sceneObs,
-                requestedMode = requestedMode,
+                requestedMode = effectiveRequestedMode,
                 srcW = srcW,
                 srcH = srcH,
                 targetAspect = targetAspect,
                 isWideOutput = isWideOutput,
                 motionFrameRatio = obsSet.motionFrameRatio,
                 contentType = contentType,
-                cropSettings = cropSettings
+                cropSettings = cropSettings,
+                layoutPolicy = layoutPolicy
             )
             totalSwitches += decision.speakerSwitches
             totalLowConf += decision.lowConfFrames
-            if (decision.fallbackWarningTr != null && fallbackWarning == null) {
-                fallbackWarning = decision.fallbackWarningTr
+            if (decision.fallbackWarningTr != null) {
+                fallbackWarning = listOfNotNull(fallbackWarning, decision.fallbackWarningTr).distinct().joinToString(" ")
             }
             modeFrameCounts[decision.mode] = (modeFrameCounts[decision.mode] ?: 0) + sceneObs.size
             sceneLogs += decision.log
@@ -1220,13 +1230,15 @@ object CropTrackMath {
             sceneLogs.firstOrNull()?.reason ?: dominantMode.labelTr
         }
 
-        return CropPlanResult(
+        val rawPlan = CropPlanResult(
             resolvedMode = dominantMode,
             track = allKeyframes,
             sceneSummaryTr = summaryTr,
             metrics = metrics,
-            sceneLogs = sceneLogs
+            sceneLogs = sceneLogs,
+            fallbackWarningTr = fallbackWarning
         )
+        return com.ravnex.clip.director.LayoutPolicy.enforceOnPlan(rawPlan, layoutPolicy).first
     }
 
     private data class ScenePlanOutput(
@@ -1248,7 +1260,8 @@ object CropTrackMath {
         isWideOutput: Boolean,
         motionFrameRatio: Float,
         contentType: VideoContentType,
-        cropSettings: SmartCropSettings
+        cropSettings: SmartCropSettings,
+        layoutPolicy: com.ravnex.clip.director.ResolvedLayoutPolicy = com.ravnex.clip.director.LayoutPolicy.resolve(cropSettings)
     ): ScenePlanOutput {
         val total = sceneObs.size.coerceAtLeast(1).toFloat()
         val avgFaceCount = sceneObs.map { it.faces.size }.average().toFloat()
@@ -1264,7 +1277,7 @@ object CropTrackMath {
         val avStats = analyzeSceneActiveSpeaker(sceneObs)
         val groupFit = canFitGroupInSingleCrop(sceneObs, srcW, srcH, targetAspect, cropSettings.faceSafeMargin)
         val bestSplitStats = evaluateSceneSplitFeasibility(sceneObs, srcW, srcH, targetAspect, cropSettings.faceSafeMargin)
-        val gamingOk = isStrictGamingCornerWebcam(sceneObs, motionFrameRatio, contentType)
+        val gamingOk = layoutPolicy.allowGamingWebcamPanel && isStrictGamingCornerWebcam(sceneObs, motionFrameRatio, contentType)
 
         var fallbackApplied = false
         var fallbackWarning: String? = null
@@ -1275,31 +1288,41 @@ object CropTrackMath {
 
         val (chosenMode, reason) = when (requestedMode) {
             CropMode.SPLIT_SCREEN -> {
-                if (bestSplitStats.feasibleRatio >= 0.45f) {
+                if (layoutPolicy.allowSplitScreen && bestSplitStats.feasibleRatio >= 0.45f) {
                     chosenSplitStacked = bestSplitStats.preferredStacked
                     CropMode.SPLIT_SCREEN to "Manuel Bölünmüş Ekran doğrulandı (${if (bestSplitStats.preferredStacked) "üst-alt" else "yan-yana"})"
                 } else {
                     fallbackApplied = true
-                    fallbackWarning = "Bölünmüş ekran bu sahnede yüz kesme veya tekrar riski taşıdığı için güvenli kadraja geçildi (${bestSplitStats.lastRejectReason})."
+                    fallbackWarning = if (!layoutPolicy.allowSplitScreen) {
+                        "Bölünmüş ekran 'Kapalı' olduğu için güvenli tek kadraja geçildi."
+                    } else {
+                        "Bölünmüş ekran bu sahnede yüz kesme veya tekrar riski taşıdığı için güvenli kadraja geçildi (${bestSplitStats.lastRejectReason})."
+                    }
                     if (groupFit.first) {
                         useGroupCenterMode = true
                         groupCenter = groupFit.second
                         CropMode.FACE_TRACK to "Split güvenli yedek -> Tek panel grup kadrajı"
                     } else if (singleFaceFrames > 0 || faceRatio >= 0.25f) {
                         CropMode.FACE_TRACK to "Split güvenli yedek -> Tek kişi konuşmacı takibi"
-                    } else {
+                    } else if (layoutPolicy.allowBlurBackground) {
                         blurFgBox = computeSmartBlurForegroundBox(sceneObs, srcW, srcH, targetAspect, cropSettings.faceSafeMargin)
                         CropMode.BLUR_BG to "Split güvenli yedek -> Geniş güvenli kadraj"
+                    } else {
+                        CropMode.FIT to "Split güvenli yedek -> Tam görüntü (Blur kapalı)"
                     }
                 }
             }
 
             CropMode.GAMING_FACECAM -> {
-                if (gamingOk || sceneObs.any { obs -> obs.faces.any { isCornerWebcamCandidate(it) } }) {
+                if (layoutPolicy.allowGamingWebcamPanel && (gamingOk || sceneObs.any { obs -> obs.faces.any { isCornerWebcamCandidate(it) } })) {
                     CropMode.GAMING_FACECAM to "Oyun + köşe yüz kamerası"
                 } else {
                     fallbackApplied = true
-                    fallbackWarning = "Köşe yüz kamerası doğrulanamadı; HUD ve yüz güvenliği için uyumlu kadraja geçildi."
+                    fallbackWarning = if (!layoutPolicy.allowGamingWebcamPanel) {
+                        "Çoklu oyun+kamera paneli kapalı olduğu için tek kare kadraj kullanıldı."
+                    } else {
+                        "Köşe yüz kamerası doğrulanamadı; HUD ve yüz güvenliği için uyumlu kadraja geçildi."
+                    }
                     if (isWideOutput) CropMode.FIT to "Oyun güvenli yedek -> Tam görüntü HUD"
                     else CropMode.OBJECT_TRACK to "Oyun güvenli yedek -> Ana ekran takibi"
                 }
@@ -1313,9 +1336,9 @@ object CropTrackMath {
             CropMode.OBJECT_TRACK -> CropMode.OBJECT_TRACK to "Ana nesne ve hareket takibi"
 
             else -> {
-                // SMART_AUTO Per-Scene Director (STRICT priority: Sharp Fill/Crop first, Valid Split second, Smart BLUR_BG last resort!)
+                // SMART_AUTO Per-Scene Director (STRICT priority: LayoutPolicy -> Sharp Fill/Crop -> Valid Split -> Smart BLUR_BG)
                 when {
-                    // 1. Strict verified Gaming + stationary corner webcam
+                    // 1. Strict verified Gaming + stationary corner webcam (ONLY when gaming panel allowed!)
                     gamingOk -> {
                         if (isWideOutput) CropMode.FIT to "Geniş oranda oyun + HUD tam görünürlük"
                         else CropMode.GAMING_FACECAM to "Köşe sabit kamera + oyun alanı -> Oyun + Yüz Kamerası"
@@ -1333,8 +1356,8 @@ object CropTrackMath {
                         CropMode.FACE_TRACK to "Çok kişili sahne tek keskin kadraja sığdı (sıfır blur)"
                     }
 
-                    // 4. Genuine 2-speaker scene (NOT 3+ group!) passing ALL 5 split safety gates (no duplicate, no sliced face!)
-                    !isWideOutput && group3Frames < (total * 0.30f) && bestSplitStats.feasibleRatio >= 0.55f &&
+                    // 4. Genuine 2-speaker scene passing ALL 5 split safety gates (ONLY when split allowed!)
+                    layoutPolicy.allowSplitScreen && !isWideOutput && group3Frames < (total * 0.30f) && bestSplitStats.feasibleRatio >= 0.55f &&
                         (contentType == VideoContentType.PODCAST_INTERVIEW ||
                             contentType == VideoContentType.ENTERTAINMENT_MULTI ||
                             avStats.lowConfRatio >= 0.25f ||
@@ -1343,16 +1366,20 @@ object CropTrackMath {
                         CropMode.SPLIT_SCREEN to "2 ayrı konuşmacı doğrulandı -> Güvenli Bölünmüş Ekran"
                     }
 
-                    // 5. 2-person scene with HIGH sustained audio-visual active speaker confidence -> crisp single-speaker FACE_TRACK
-                    multiFaceFrames > 0 && group3Frames < (total * 0.30f) && avStats.highConfRatio >= 0.60f -> {
+                    // 5. 2-person scene with HIGH sustained audio-visual active speaker confidence (or split disabled) -> crisp FACE_TRACK
+                    multiFaceFrames > 0 && group3Frames < (total * 0.30f) && (avStats.highConfRatio >= 0.60f || !layoutPolicy.allowSplitScreen) -> {
                         CropMode.FACE_TRACK to "Yüksek güvenilirlikli aktif konuşmacı takibi"
                     }
 
-                    // 6. Wide 3+ person group OR uncroppable wide duo -> Last-resort Smart BLUR_BG with maximized sharp foreground!
+                    // 6. Wide 3+ person group OR uncroppable wide duo -> Last-resort Smart BLUR_BG (or FIT when blur disabled!)
                     group3Frames >= (total * 0.30f) || (multiFaceFrames >= (total * 0.40f) && !isWideOutput) -> {
-                        blurFgBox = computeSmartBlurForegroundBox(sceneObs, srcW, srcH, targetAspect, cropSettings.faceSafeMargin)
-                        val fgPct = (blurFgBox.width * 100).toInt()
-                        CropMode.BLUR_BG to "Geniş çok kişili sahne -> Akıllı ön plan (%$fgPct genişlik) + güvenli arka plan"
+                        if (layoutPolicy.allowBlurBackground) {
+                            blurFgBox = computeSmartBlurForegroundBox(sceneObs, srcW, srcH, targetAspect, cropSettings.faceSafeMargin)
+                            val fgPct = (blurFgBox.width * 100).toInt()
+                            CropMode.BLUR_BG to "Geniş çok kişili sahne -> Akıllı ön plan (%$fgPct genişlik) + güvenli arka plan"
+                        } else {
+                            CropMode.FIT to "Geniş çok kişili sahne -> Blur kapalı: Tam görüntü (FIT)"
+                        }
                     }
 
                     // 7. Moderate single/moving face scene
@@ -2857,19 +2884,26 @@ class SmartCropEngine(private val appContext: android.content.Context? = null) {
         onProgress: (Float) -> Unit = {}
     ): CropPlanResult {
         val startedMs = System.currentTimeMillis()
-        if (mode == CropMode.FIT || mode == CropMode.BLUR_BG) {
-            val resolved = if (mode == CropMode.BLUR_BG && cropSettings.blurPolicy == BlurPolicy.DISABLED) {
+        val layoutPolicy = com.ravnex.clip.director.LayoutPolicy.resolve(cropSettings)
+        val (effectiveMode, policyOverrideNotice) = com.ravnex.clip.director.LayoutPolicy.sanitizeRequestedMode(mode, cropSettings)
+        if (effectiveMode == CropMode.FIT || effectiveMode == CropMode.BLUR_BG) {
+            val resolved = if (effectiveMode == CropMode.BLUR_BG && !layoutPolicy.allowBlurBackground) {
                 CropMode.FIT
-            } else mode
+            } else effectiveMode
             onProgress(1f)
             return CropPlanResult(
                 resolvedMode = resolved,
-                track = listOf(CropKeyframe(0L, 0.5f, 0.5f, 1.0f, activeMode = resolved, decisionReason = "manual_${resolved.name.lowercase()}")),
+                track = listOf(CropKeyframe(0L, 0.5f, 0.5f, 1.0f, activeMode = resolved, decisionReason = if (policyOverrideNotice != null) "policy_${resolved.name.lowercase()}" else "manual_${resolved.name.lowercase()}")),
                 sceneSummaryTr = resolved.labelTr,
-                metrics = CropQualityMetrics(analysisTimeMs = System.currentTimeMillis() - startedMs)
+                metrics = CropQualityMetrics(
+                    analysisTimeMs = System.currentTimeMillis() - startedMs,
+                    blurFrameRatio = if (resolved == CropMode.BLUR_BG) 1f else 0f,
+                    fallbackWarningTr = policyOverrideNotice
+                ),
+                fallbackWarningTr = policyOverrideNotice
             )
         }
-        if (mode == CropMode.MANUAL || cropSettings.lockManualFraming) {
+        if (effectiveMode == CropMode.MANUAL || cropSettings.lockManualFraming) {
             onProgress(1f)
             return CropPlanResult(
                 resolvedMode = CropMode.MANUAL,
@@ -2889,7 +2923,7 @@ class SmartCropEngine(private val appContext: android.content.Context? = null) {
         }
 
         // Fast-path without frame scan ONLY when no precomputed observations exist and source/target match closely
-        if (precomputedObservations == null && mode == CropMode.SMART_AUTO && !useV41LegacyPlanner) {
+        if (precomputedObservations == null && effectiveMode == CropMode.SMART_AUTO && !useV41LegacyPlanner) {
             val dims = quickProbeDisplayDims(sourcePath)
             if (dims != null) {
                 val (sw, sh) = dims
@@ -2901,10 +2935,11 @@ class SmartCropEngine(private val appContext: android.content.Context? = null) {
                         resolvedMode = CropMode.FIT,
                         track = listOf(CropKeyframe(0L, 0.5f, 0.5f, 1.0f, activeMode = CropMode.FIT, decisionReason = "matching_aspect_fit")),
                         sceneSummaryTr = "Kaynak oranıyla uyumlu (${sw}×${sh}) -> Gereksiz kırpma yok",
-                        metrics = CropQualityMetrics(analysisTimeMs = System.currentTimeMillis() - startedMs, avgSharpAreaRatio = 1f)
+                        metrics = CropQualityMetrics(analysisTimeMs = System.currentTimeMillis() - startedMs, avgSharpAreaRatio = 1f, fallbackWarningTr = policyOverrideNotice),
+                        fallbackWarningTr = policyOverrideNotice
                     )
                 }
-                if (srcAspect < 0.85f && targetAspect > 1.15f && cropSettings.blurPolicy != BlurPolicy.DISABLED) {
+                if (srcAspect < 0.85f && targetAspect > 1.15f && layoutPolicy.allowBlurBackground) {
                     onProgress(1f)
                     val sharpArea = LayoutDirector.computeSharpAreaRatio(sw, sh, NormalizedCropRect(0f, 0f, 1f, 1f), targetAspect)
                     return CropPlanResult(
@@ -2924,8 +2959,10 @@ class SmartCropEngine(private val appContext: android.content.Context? = null) {
                         metrics = CropQualityMetrics(
                             analysisTimeMs = System.currentTimeMillis() - startedMs,
                             blurFrameRatio = 1f,
-                            avgSharpAreaRatio = sharpArea
-                        )
+                            avgSharpAreaRatio = sharpArea,
+                            fallbackWarningTr = policyOverrideNotice
+                        ),
+                        fallbackWarningTr = policyOverrideNotice
                     )
                 }
             }
@@ -2935,7 +2972,7 @@ class SmartCropEngine(private val appContext: android.content.Context? = null) {
             sourcePath = sourcePath,
             startMs = startMs,
             endMs = endMs,
-            enableFaceDetection = mode != CropMode.OBJECT_TRACK,
+            enableFaceDetection = effectiveMode != CropMode.OBJECT_TRACK,
             sampleFps = sampleFps,
             audioRmsEnvelope = audioRmsEnvelope,
             audioWindowMs = audioWindowMs,
@@ -2943,7 +2980,7 @@ class SmartCropEngine(private val appContext: android.content.Context? = null) {
             onProgress = { onProgress(it * 0.90f) }
         )
 
-        val plan = if (useV41LegacyPlanner) {
+        val rawPlan = if (useV41LegacyPlanner) {
             CropTrackMath.planPerSceneCrop(
                 obsSet = obsSet,
                 requestedMode = mode,
@@ -2970,8 +3007,9 @@ class SmartCropEngine(private val appContext: android.content.Context? = null) {
             )
             outcome.cropPlan.copy(timeline = outcome.timeline)
         }
+        val (enforcedPlan, _) = com.ravnex.clip.director.LayoutPolicy.enforceOnPlan(rawPlan, layoutPolicy)
         onProgress(1f)
-        return plan
+        return enforcedPlan
     }
 
     /** Convenience wrapper for callers/tests needing only the smoothed keyframe track. */

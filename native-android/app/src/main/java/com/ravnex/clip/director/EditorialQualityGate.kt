@@ -37,7 +37,8 @@ object EditorialQualityGate {
         timeline: CropTimeline,
         subtitleStyle: SubtitleStyle? = null,
         hudProtectedRects: List<NormalizedCropRect> = emptyList(),
-        userLockedSubtitlePosition: Boolean = false
+        userLockedSubtitlePosition: Boolean = false,
+        layoutPolicy: ResolvedLayoutPolicy? = null
     ): QualityGateReport {
         if (timeline.poses.isEmpty()) {
             return QualityGateReport(
@@ -59,7 +60,15 @@ object EditorialQualityGate {
         var flickerRemoved = 0
         var doubleCamDetected = false
 
-        val mutablePoses = timeline.poses.toMutableList()
+        val policySanitizedTimeline = if (layoutPolicy != null) {
+            val (cleanTl, policyFixes) = LayoutPolicy.enforceOnTimeline(timeline, layoutPolicy)
+            if (policyFixes > 0) {
+                repairs += "LayoutPolicy enforced: repaired $policyFixes forbidden panel/blur entries (${layoutPolicy.policyFingerprint})"
+            }
+            cleanTl
+        } else timeline
+
+        val mutablePoses = policySanitizedTimeline.poses.toMutableList()
 
         // 1. Validate & clamp coordinates, panel rects, and STEP_HOLD boundary invariants
         for (i in mutablePoses.indices) {
@@ -195,7 +204,7 @@ object EditorialQualityGate {
             flickerIslandsRemoved = flickerRemoved,
             doubleWebcamOverlapDetected = doubleCamDetected,
             subtitleSeamCollisionAdjusted = subAdjusted,
-            timeline = timeline.copy(poses = mutablePoses),
+            timeline = policySanitizedTimeline.copy(poses = mutablePoses),
             adjustedSubtitleStyle = outSubStyle
         )
     }

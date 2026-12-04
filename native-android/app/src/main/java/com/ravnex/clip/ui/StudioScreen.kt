@@ -793,7 +793,7 @@ fun StudioScreen(
                 Text(cfg.cropSettings.editMode.descTr, color = RavnexColors.TextSecondary, fontSize = 11.sp)
 
                 Spacer(Modifier.height(8.dp))
-                Text("Bölünmüş Ekran & Blur Tercihi", color = RavnexColors.TextSecondary, fontSize = 12.sp)
+                Text("Bölünmüş Ekran (Genel Çoklu Panel Politikası)", color = RavnexColors.TextSecondary, fontSize = 12.sp)
                 Spacer(Modifier.height(4.dp))
                 ChoiceChipRow(
                     items = SplitPreference.entries,
@@ -803,7 +803,55 @@ fun StudioScreen(
                         ClipPipelineController.updateConfig { it.copy(cropSettings = it.cropSettings.copy(splitPreference = sp)) }
                     }
                 )
-                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = if (cfg.cropSettings.splitPreference == SplitPreference.DISABLED) {
+                        "Kapalı: Uygulama yeni üst-alt, sağ-sol veya oyun+kamera çoklu paneli oluşturmaz (yalnız tek kare kadraj; kaynaktaki mevcut düzen korunur)."
+                    } else {
+                        "Açık: Yalnızca güvenlik doğrulamasından geçen çok kişili veya oyun+kamera sahnelerinde çift panel kullanılır."
+                    },
+                    color = RavnexColors.TextSecondary,
+                    fontSize = 11.sp
+                )
+
+                Spacer(Modifier.height(8.dp))
+                Text("Oyun + Yüz Kamerası Paneli (Bağımsız Tercih)", color = RavnexColors.TextSecondary, fontSize = 12.sp)
+                Spacer(Modifier.height(4.dp))
+                ChoiceChipRow(
+                    items = com.ravnex.clip.model.GamingWebcamPreference.entries,
+                    selected = cfg.cropSettings.gamingWebcamPreference,
+                    label = { it.labelTr },
+                    onSelect = { gp ->
+                        ClipPipelineController.updateConfig { it.copy(cropSettings = it.cropSettings.copy(gamingWebcamPreference = gp)) }
+                    }
+                )
+                Text(
+                    text = if (cfg.cropSettings.splitPreference == SplitPreference.DISABLED) {
+                        "Genel Bölünmüş Ekran 'Kapalı' olduğu için oyun+kamera paneli kapalı tutulur."
+                    } else {
+                        cfg.cropSettings.gamingWebcamPreference.descTr
+                    },
+                    color = RavnexColors.TextSecondary,
+                    fontSize = 11.sp
+                )
+                if (cfg.cropSettings.splitPreference != SplitPreference.DISABLED &&
+                    cfg.cropSettings.gamingWebcamPreference != com.ravnex.clip.model.GamingWebcamPreference.OFF
+                ) {
+                    Spacer(Modifier.height(6.dp))
+                    Text("Oyun Panel Düzeni", color = RavnexColors.TextSecondary, fontSize = 11.sp)
+                    Spacer(Modifier.height(3.dp))
+                    ChoiceChipRow(
+                        items = com.ravnex.clip.director.GamingPanelStyle.entries,
+                        selected = cfg.cropSettings.gamingPanelStyle,
+                        label = { it.labelTr },
+                        onSelect = { gps ->
+                            ClipPipelineController.updateConfig { it.copy(cropSettings = it.cropSettings.copy(gamingPanelStyle = gps)) }
+                        }
+                    )
+                }
+
+                Spacer(Modifier.height(8.dp))
+                Text("Arka Plan Blur Politikası", color = RavnexColors.TextSecondary, fontSize = 12.sp)
+                Spacer(Modifier.height(4.dp))
                 ChoiceChipRow(
                     items = BlurPolicy.entries,
                     selected = cfg.cropSettings.blurPolicy,
@@ -812,6 +860,17 @@ fun StudioScreen(
                         ClipPipelineController.updateConfig { it.copy(cropSettings = it.cropSettings.copy(blurPolicy = bp)) }
                     }
                 )
+
+                val policyConflict = com.ravnex.clip.director.LayoutPolicy.describeConflictWarningTr(cfg.cropMode, cfg.cropSettings)
+                if (policyConflict != null) {
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = "⚠ $policyConflict",
+                        color = RavnexColors.Warning,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
 
                 Spacer(Modifier.height(8.dp))
                 Text("Yüz Güvenli Kenar Payı: %${(cfg.cropSettings.faceSafeMargin * 100).toInt()} · Takip Hızı: ${"%.1fx".format(cfg.cropSettings.trackingSpeed)}", color = RavnexColors.TextPrimary, fontSize = 11.sp)

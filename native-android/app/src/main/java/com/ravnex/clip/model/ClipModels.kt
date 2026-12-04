@@ -363,6 +363,17 @@ enum class BlurPolicy(val id: String, val labelTr: String) {
     DISABLED("disabled", "Blur Kapalı (Tam/Tek Kadraj)")
 }
 
+/**
+ * V4.5.2 Independent Gaming + Webcam multi-panel preference (§3.C):
+ * Cannot override global [SplitPreference.DISABLED]; when global split is allowed,
+ * lets the user independently enable/disable gaming webcam multi-panel compositions.
+ */
+enum class GamingWebcamPreference(val id: String, val labelTr: String, val descTr: String) {
+    AUTO("auto", "Otomatik", "Doğrulanmış oyun yüz kamerasında ve genel bölünme açıkken çift panel uygular"),
+    ON("on", "Açık (İzinli)", "Doğrulanmış oyun kamerasında çift paneli tercih eder (genel bölünme kapalıysa devre dışı)"),
+    OFF("off", "Kapalı", "Oyun + yüz kamerası çift paneli oluşturmaz; tek kare oyun/konu kadrajı kullanır")
+}
+
 /** V4.2 Shot transition classification (Section 5). */
 enum class TransitionType {
     START,
@@ -380,7 +391,7 @@ enum class InterpolationMode {
     MANUAL
 }
 
-/** V4 / V4.2 Fine Smart Crop & AI Director Tuning Controls (Sections 6, 8, 9, 13). */
+/** V4 / V4.2 / V4.5.2 Fine Smart Crop & AI Director Tuning Controls (Sections 6, 8, 9, 13). */
 data class SmartCropSettings(
     /** Sensitivity [0.5..1.5]: lower = calmer/wider deadband, higher = more responsive tracking. */
     val trackingSpeed: Float = 1.0f,
@@ -392,12 +403,14 @@ data class SmartCropSettings(
     val lockManualFraming: Boolean = false,
     /** V4.2 Director editorial cutting/tracking behavior. */
     val editMode: DirectorEditMode = DirectorEditMode.PRO_DIRECTOR,
-    /** V4.2 Split-screen orientation or opt-out control. */
+    /** V4.2 Split-screen orientation or opt-out control (DISABLED forbids ALL app-created multi-panel layouts!). */
     val splitPreference: SplitPreference = SplitPreference.AUTO,
     /** V4.2 Blur background opt-out control (never blurs when DISABLED). */
     val blurPolicy: BlurPolicy = BlurPolicy.AUTO,
     /** V4.2 Optional in-app diagnostics panel toggle (NEVER burns debug overlay into exported MP4!). */
     val showDiagnosticsPanel: Boolean = false,
+    /** V4.5.2 Independent Gaming + Webcam panel opt-in/out (strictly subordinated to SplitPreference.DISABLED). */
+    val gamingWebcamPreference: GamingWebcamPreference = GamingWebcamPreference.AUTO,
     /** V4.5+ Gaming+Webcam panel layout preference (default: AUTO_TOP_CAM). */
     val gamingPanelStyle: com.ravnex.clip.director.GamingPanelStyle = com.ravnex.clip.director.GamingPanelStyle.AUTO_TOP_CAM,
     /** V4.5+ Optional user-drawn manual webcam & gameplay ROI (scoped strictly to manualRoiSourceFingerprint). */

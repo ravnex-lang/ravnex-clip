@@ -70,7 +70,11 @@ data class ClipRenderRequest(
     val telemetryCollector: MutableList<FrameRenderTelemetry>? = null,
     val subtitles: List<SubtitleCue> = emptyList(),
     val subtitleStyle: SubtitleStyle = SubtitleStyle(),
-    val enhancement: EnhancementConfig = EnhancementConfig()
+    val enhancement: EnhancementConfig = EnhancementConfig(),
+    /** V4.5.2 Final renderer-level LayoutPolicy guards (prevents ANY forbidden multi-panel or blur draw!). */
+    val allowMultiPanel: Boolean = true,
+    val allowGamingWebcamPanel: Boolean = true,
+    val allowBlurBackground: Boolean = true
 )
 
 data class ClipRenderResult(
@@ -79,14 +83,16 @@ data class ClipRenderResult(
     val info: ExportedVideoInfo? = null,
     val errorMessage: String? = null,
     val gpuSafetyFallbackCount: Int = 0,
-    val crossShotSyncMismatchCount: Int = 0
+    val crossShotSyncMismatchCount: Int = 0,
+    val policyGuardFallbackCount: Int = 0
 )
 
 /**
- * Production V4.2 Multi-Format OpenGL ES 2.0 + EGL + MediaCodec + MediaMuxer Video Studio Engine.
+ * Production V4.2 / V4.5.2 Multi-Format OpenGL ES 2.0 + EGL + MediaCodec + MediaMuxer Video Studio Engine.
  * Supports 9:16, 16:9, 1:1, 4:5, 4:3, 3:4, 21:9, Original & Custom even dimensions,
  * exact CFR FPS (24/30/45/60 + optional 90/120), BT.709 SDR, H.264 + optional HW H.265,
  * V4.2 exact source-PTS-coupled crop/shot switching (0 cross-shot texture/ROI leakage across CFR/VFR/duplicates),
+ * V4.5.2 last-line GPU layout policy guard (zero forbidden multi-panel or blur frames),
  * Fixed-Size natural-paginated Turkish subtitle burn-in, and selectable audio processing.
  */
 class ClipRenderEngine {
@@ -95,6 +101,28 @@ class ClipRenderEngine {
         private const val TAG = "ClipRenderEngine"
         private const val TIMEOUT_US = 15_000L
         private const val EGL_RECORDABLE_ANDROID = 0x3142
+
+        /**
+         * Pure-Kotlin last-line renderer safety gate (§3.D):
+         * Guarantees that even if a malformed or cached keyframe arrives at the GPU renderer with a
+         * forbidden `SPLIT_SCREEN`, `GAMING_FACECAM`, or `BLUR_BG` layout (or stale panel coordinates),
+         * the renderer downgrades it cleanly to an allowed single-frame composition and strips ALL
+         * panel geometry BEFORE invoking any OpenGL draw quad!
+         */
+        fun resolveSafeRenderFrame(
+            kf: CropKeyframe,
+            fallbackCropMode: CropMode,
+            allowMultiPanel: Boolean,
+            allowGamingWebcamPanel: Boolean = allowMultiPanel,
+            allowBlurBackground: Boolean = true
+        ): Pair<CropKeyframe, Boolean> {
+            val policy = com.ravnex.clip.director.LayoutPolicy.fromFlags(
+                allowMultiPanel = allowMultiPanel,
+                allowGamingWebcamPanel = allowGamingWebcamPanel,
+                allowBlurBackground = allowBlurBackground
+            )
+            return com.ravnex.clip.director.LayoutPolicy.sanitizeKeyframe(kf, fallbackCropMode, policy)
+        }
     }
 
     @Volatile
@@ -420,6 +448,13 @@ class ClipRenderEngine {
             var lastMuxVideoPts = -1L
             var gpuSafetyFallbackCount = 0
             var crossShotSyncMismatchCount = 0
+            var policyGuardFallbackCount = 0
+            val safeFallbackCropMode = when {
+                req.cropMode == CropMode.SPLIT_SCREEN && !req.allowMultiPanel -> CropMode.FACE_TRACK
+                req.cropMode == CropMode.GAMING_FACECAM && (!req.allowMultiPanel || !req.allowGamingWebcamPanel) -> CropMode.OBJECT_TRACK
+                req.cropMode == CropMode.BLUR_BG && !req.allowBlurBackground -> CropMode.FIT
+                else -> req.cropMode
+            }
 
             // Known shot/hard-cut boundaries (clip-relative microseconds) for cut-aligned CFR frame switching
             val timeline = req.cropTimeline
@@ -487,12 +522,22 @@ class ClipRenderEngine {
 
             // V4.2 GOLDEN INVARIANT: Crop pose is ALWAYS evaluated at `loadedRelPtsUs` — the EXACT decoded
             // source PTS of the texture currently bound on `oesTextureId`! Subtitles & mux PTS use `outTUs`.
-            // Result: 0 cross-shot texture/crop mismatch across 24/30/45/60fps, VFR, or duplicated frames!
+            // V4.5.2 LAST-LINE POLICY GUARD: Every frame passes through `resolveSafeRenderFrame` BEFORE OpenGL draw!
             fun emitFrameAt(frameIndex: Int) {
                 val outTUs = outTimeUs(frameIndex)
                 val outTMs = outTUs / 1000L
                 val pose = timeline?.poseAtSourcePtsUs(loadedRelPtsUs)
-                val kf = pose?.toCropKeyframe() ?: CropTrackMath.evaluateAtPtsUs(req.cropTrack, loadedRelPtsUs)
+                val rawKf = pose?.toCropKeyframe() ?: CropTrackMath.evaluateAtPtsUs(req.cropTrack, loadedRelPtsUs)
+                val (kf, policyRepaired) = resolveSafeRenderFrame(
+                    kf = rawKf,
+                    fallbackCropMode = safeFallbackCropMode,
+                    allowMultiPanel = req.allowMultiPanel,
+                    allowGamingWebcamPanel = req.allowGamingWebcamPanel,
+                    allowBlurBackground = req.allowBlurBackground
+                )
+                if (policyRepaired) {
+                    policyGuardFallbackCount++
+                }
                 val expectedShotId = timeline?.shotAtSourcePtsUs(loadedRelPtsUs)?.shotId ?: kf.sceneId
                 val resolvedShotId = pose?.shotId ?: kf.sceneId
                 if (resolvedShotId != expectedShotId) {
@@ -504,7 +549,7 @@ class ClipRenderEngine {
                     sourceRotationDegrees = normRot,
                     srcDisplayW = srcDisplayW,
                     srcDisplayH = srcDisplayH,
-                    cropMode = req.cropMode,
+                    cropMode = safeFallbackCropMode,
                     kf = kf,
                     cues = preparedCues,
                     clipTimeMs = outTMs,
@@ -522,11 +567,11 @@ class ClipRenderEngine {
                         sourceAbsPtsUs = loadedAbsPtsUs,
                         shotId = resolvedShotId,
                         layoutId = kf.layoutId,
-                        effectiveMode = kf.activeMode ?: req.cropMode,
+                        effectiveMode = kf.activeMode ?: safeFallbackCropMode,
                         centerX = kf.centerX,
                         centerY = kf.centerY,
                         zoom = kf.zoom,
-                        gpuSafetyFallbackTriggered = gpuFallbackHit
+                        gpuSafetyFallbackTriggered = gpuFallbackHit || policyRepaired
                     )
                 )
 
@@ -657,6 +702,9 @@ class ClipRenderEngine {
             if (gpuSafetyFallbackCount > 0) {
                 Log.w(TAG, "GPU anti-duplicate split safety fallback triggered $gpuSafetyFallbackCount times on ${req.outputFile.name}")
             }
+            if (policyGuardFallbackCount > 0) {
+                Log.w(TAG, "GPU LayoutPolicy safety guard downgraded $policyGuardFallbackCount forbidden panel/blur frames on ${req.outputFile.name}")
+            }
             onProgress(1f)
             return ClipRenderResult(
                 success = true,
@@ -667,7 +715,8 @@ class ClipRenderEngine {
                     encoderBitrateNote = encoderBitrateNote
                 ),
                 gpuSafetyFallbackCount = gpuSafetyFallbackCount,
-                crossShotSyncMismatchCount = crossShotSyncMismatchCount
+                crossShotSyncMismatchCount = crossShotSyncMismatchCount,
+                policyGuardFallbackCount = policyGuardFallbackCount
             )
         } catch (e: Throwable) {
             Log.e(TAG, "renderWithAttempt failed", e)
