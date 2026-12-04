@@ -361,10 +361,13 @@ object WebcamOverlayDetector {
         gameplayFocusX: Float = 0.50f,
         gameplayFocusY: Float = 0.50f,
         hudProtectedRects: List<NormalizedCropRect> = emptyList(),
-        style: GamingPanelStyle = GamingPanelStyle.AUTO_TOP_CAM
+        style: GamingPanelStyle = GamingPanelStyle.AUTO_TOP_CAM,
+        webcamScaleFraction: Float = 0.31f
     ): PanelRenderContract {
         val srcAspect = srcDisplayW.toFloat() / srcDisplayH.toFloat().coerceAtLeast(1f)
         val roi = clampRect(camRoi.rect)
+        val clampedCamScale = webcamScaleFraction.coerceIn(0.22f, 0.42f)
+        val hasCustomCamScale = kotlin.math.abs(clampedCamScale - 0.31f) > 0.005f
 
         if (style == GamingPanelStyle.GAME_ONLY) {
             val gameSrc = computeGameplayCropAvoidingCam(
@@ -391,13 +394,13 @@ object WebcamOverlayDetector {
         // Portrait targets (9:16, 4:5, 3:4): flexible top-cam + bottom-game (or bottom-cam / PiP per user choice)
         if (targetAspect < 0.95f && style != GamingPanelStyle.PIP_OVERLAY) {
             val roiPixelAspect = ((roi.width * srcDisplayW) / (roi.height * srcDisplayH).coerceAtLeast(1f)).coerceIn(0.65f, 2.4f)
-            // Target camera panel height fraction in [0.24..0.35] so cam panel aspect harmonizes with real webcam aspect!
+            // Target camera panel height fraction: honors explicit V4.6 webcamScaleFraction [0.22..0.42] or V4.5.2 aspect-matched auto!
             val idealCamFrac = when (style) {
-                GamingPanelStyle.CAM_FOCUSED -> 0.40f
-                else -> (targetAspect / roiPixelAspect.coerceIn(1.35f, 2.25f)).coerceIn(0.24f, 0.34f)
+                GamingPanelStyle.CAM_FOCUSED -> if (hasCustomCamScale) (clampedCamScale + 0.07f).coerceIn(0.32f, 0.46f) else 0.40f
+                else -> if (hasCustomCamScale) clampedCamScale else (targetAspect / roiPixelAspect.coerceIn(1.35f, 2.25f)).coerceIn(0.24f, 0.34f)
             }
             val seamGap = 0.005f
-            val gameFrac = (1f - idealCamFrac - seamGap).coerceIn(0.58f, 0.76f)
+            val gameFrac = (1f - idealCamFrac - seamGap).coerceIn(0.53f, 0.775f)
 
             val camDest = if (style == GamingPanelStyle.BOTTOM_CAM) {
                 NormalizedCropRect(0f, gameFrac + seamGap, 1f, idealCamFrac)
@@ -466,9 +469,10 @@ object WebcamOverlayDetector {
             )
         }
 
-        // Crisp PiP overlay positioned opposite the gameplay HUD/focus
-        val pipW = if (targetAspect < 0.95f) 0.36f else 0.27f
-        val pipH = if (targetAspect < 0.95f) 0.22f else 0.30f
+        // Crisp PiP overlay positioned opposite the gameplay HUD/focus, scaled gently by webcamScaleFraction
+        val pipScale = (clampedCamScale / 0.31f).coerceIn(0.76f, 1.30f)
+        val pipW = ((if (targetAspect < 0.95f) 0.36f else 0.27f) * pipScale).coerceIn(0.22f, 0.46f)
+        val pipH = ((if (targetAspect < 0.95f) 0.22f else 0.30f) * pipScale).coerceIn(0.16f, 0.38f)
         val pipLeft = if (camRoi.anchor == WebcamAnchor.TOP_LEFT || camRoi.anchor == WebcamAnchor.BOTTOM_LEFT) 0.03f else (1f - pipW - 0.03f)
         val pipTop = 0.03f
         val pipDest = NormalizedCropRect(pipLeft, pipTop, pipW, pipH)

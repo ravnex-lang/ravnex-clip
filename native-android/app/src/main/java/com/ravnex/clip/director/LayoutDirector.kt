@@ -1528,7 +1528,8 @@ object LayoutDirector {
                         gameplayFocusX = gx,
                         gameplayFocusY = gy,
                         hudProtectedRects = obsSet.hudProtectedRects,
-                        style = panelStyle
+                        style = panelStyle,
+                        webcamScaleFraction = cropSettings.webcamScaleFraction
                     )
                     val finalGameSrc = manualGameRect ?: baseContract.gameSourceRect
                     poses += CropPose(
@@ -1877,12 +1878,13 @@ object LayoutDirector {
                             maxDx <= min(0.092f, safeSlackX * 0.98f) &&
                             p90Dy <= 0.068f)
 
-                    val deadZoneX = (safeSlackX * 0.52f / speed.coerceIn(0.75f, 1.35f)).coerceIn(0.032f, 0.065f)
-                    val deadZoneY = (safeSlackY * 0.58f / speed.coerceIn(0.75f, 1.35f)).coerceIn(0.042f, 0.080f)
-                    val baseMaxPanPerSec = (0.36f * speed).coerceIn(0.22f, 0.55f)
+                    val smoothFactor = ((1.0f - cropSettings.transitionSmoothness.coerceIn(0.20f, 0.95f)) / 0.45f).coerceIn(0.25f, 1.85f)
+                    val deadZoneX = (safeSlackX * 0.52f / (speed * smoothFactor).coerceIn(0.65f, 1.45f)).coerceIn(0.028f, 0.072f)
+                    val deadZoneY = (safeSlackY * 0.58f / (speed * smoothFactor).coerceIn(0.65f, 1.45f)).coerceIn(0.036f, 0.088f)
+                    val baseMaxPanPerSec = (cropSettings.maxPanSpeedPerSec.coerceIn(0.18f, 0.60f) * speed).coerceIn(0.18f, 0.65f)
 
-                    val filterX = OneEuroFilter1D(minCutoff = 0.24f * speed, beta = 0.65f * speed)
-                    val filterY = OneEuroFilter1D(minCutoff = 0.20f * speed, beta = 0.50f * speed)
+                    val filterX = OneEuroFilter1D(minCutoff = 0.24f * speed * smoothFactor, beta = 0.65f * speed * smoothFactor)
+                    val filterY = OneEuroFilter1D(minCutoff = 0.20f * speed * smoothFactor, beta = 0.50f * speed * smoothFactor)
 
                     val initReal = chunk.firstOrNull { it.isRealDetection } ?: chunk.first()
                     var camTargetX = if (tripodLock) medX else initReal.rawX

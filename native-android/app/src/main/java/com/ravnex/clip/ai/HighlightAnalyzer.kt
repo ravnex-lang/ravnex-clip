@@ -220,6 +220,130 @@ object HighlightSelectionMath {
      * - Shot cuts inside continuous speech NEVER prematurely terminate a spoken segment!
      * - Passes ALL final intervals through centralized `ClipBoundaryValidator.validateBatch` (ZERO min/max violations!).
      */
+    /**
+     * V4.6 Contiguous Chronological Series Partitioning (§6.A & §6.B):
+     * Splits the source video sequentially from start to end into non-overlapping `[minSec..maxSec]` chapters
+     * snapped cleanly to complete sentences (`.!?…`) or speech pauses, with zero artificial duplicate filling
+     * when source duration cannot satisfy `requestedCount * minSec`.
+     */
+    fun selectContiguousChronologicalSeries(
+        durationMs: Long,
+        minSec: Int,
+        maxSec: Int,
+        requestedCount: Int,
+        cues: List<SubtitleCue> = emptyList(),
+        pauseTimestampsMs: List<Long> = emptyList(),
+        sceneCutTimestampsMs: List<Long> = emptyList(),
+        excludedRanges: List<Pair<Long, Long>> = emptyList(),
+        allowOutOfRangeShortSource: Boolean = false
+    ): List<RawHighlightSegment> {
+        val safeDur = durationMs.coerceAtLeast(1_000L)
+        val count = requestedCount.coerceIn(1, 12)
+        val hardMinMs = (minSec * 1000L).coerceAtLeast(3_000L)
+        val hardMaxMs = (maxSec * 1000L).coerceAtLeast(hardMinMs)
+
+        if (safeDur < hardMinMs) {
+            if (!allowOutOfRangeShortSource) return emptyList()
+            return listOf(
+                RawHighlightSegment(
+                    title = "Bölüm 1",
+                    startMs = 0L,
+                    endMs = safeDur,
+                    score = 72f,
+                    reason = "Kullanıcı onayıyla minimum süreden ($minSec sn) kısa kaynağın tamamı Bölüm 1 olarak alındı",
+                    source = "Ardışık Kronolojik Seri Bölümleme"
+                )
+            )
+        }
+
+        val sortedCues = cues.sortedBy { it.startMs }
+        val sentenceEnds = sortedCues.mapIndexedNotNull { idx, q ->
+            val endsPunct = q.text.trim().lastOrNull() in setOf('.', '!', '?', '…')
+            val longPause = idx == sortedCues.lastIndex || (sortedCues[idx + 1].startMs - q.endMs) >= 380L
+            if (endsPunct || longPause) (q.endMs + 160L).coerceAtMost(safeDur) else null
+        }
+        val allBoundaries = (sentenceEnds + pauseTimestampsMs + sceneCutTimestampsMs).distinct().sorted()
+
+        val maxFeasible = (safeDur / hardMinMs).toInt().coerceAtLeast(1)
+        val targetCount = count.coerceAtMost(maxFeasible)
+        val idealLen = (safeDur / targetCount).coerceIn(hardMinMs, hardMaxMs)
+
+        val rawCandidates = mutableListOf<CandidateInterval>()
+        var cursorMs = 0L
+        var chapterIdx = 0
+        while (chapterIdx < targetCount && cursorMs + hardMinMs <= safeDur) {
+            // Skip any previously excluded range cleanly without overlapping
+            val blocking = excludedRanges.firstOrNull { (es, ee) ->
+                cursorMs < ee && (cursorMs + hardMinMs) > es
+            }
+            if (blocking != null) {
+                cursorMs = blocking.second.coerceAtLeast(cursorMs + 500L)
+                continue
+            }
+            if (cursorMs + hardMinMs > safeDur) break
+
+            val remaining = safeDur - cursorMs
+            val isLastPlanned = chapterIdx == targetCount - 1
+            val rawEnd = if (isLastPlanned && remaining <= hardMaxMs) {
+                safeDur
+            } else {
+                (cursorMs + idealLen).coerceAtMost(safeDur)
+            }
+
+            val minEnd = (cursorMs + hardMinMs).coerceAtMost(safeDur)
+            val maxEnd = (cursorMs + hardMaxMs).coerceAtMost(safeDur)
+
+            // Prefer complete sentence boundary inside [minEnd..maxEnd] within ±4.0s of rawEnd
+            val bestSentenceEnd = sentenceEnds
+                .filter { it in minEnd..maxEnd && abs(it - rawEnd) <= 4_000L }
+                .minByOrNull { abs(it - rawEnd) }
+            val bestAnyBoundary = allBoundaries
+                .filter { it in minEnd..maxEnd && abs(it - rawEnd) <= 3_500L }
+                .minByOrNull { abs(it - rawEnd) }
+
+            val chosenEnd = (bestSentenceEnd ?: bestAnyBoundary ?: rawEnd).coerceIn(minEnd, maxEnd)
+            val dur = chosenEnd - cursorMs
+            if (dur in hardMinMs..hardMaxMs &&
+                !ClipBoundaryValidator.overlapsAny(cursorMs, chosenEnd, excludedRanges, ClipBoundaryValidator.MAX_EXCLUSION_OVERLAP_RATIO)
+            ) {
+                val chapterNum = chapterIdx + 1
+                rawCandidates += CandidateInterval(
+                    title = "Bölüm $chapterNum",
+                    startMs = cursorMs,
+                    endMs = chosenEnd,
+                    score = (84f - chapterIdx * 0.5f).coerceAtLeast(68f),
+                    reason = "Kaynak videonun $chapterNum. ardışık kronolojik bölümü (doğal sınırda çakışmasız)",
+                    source = "Ardışık Kronolojik Seri Bölümleme"
+                )
+                chapterIdx++
+                cursorMs = chosenEnd
+            } else {
+                cursorMs += 1_000L
+            }
+        }
+
+        val validated = ClipBoundaryValidator.validateBatch(
+            candidates = rawCandidates,
+            sourceDurationMs = safeDur,
+            minSec = minSec,
+            maxSec = maxSec,
+            requestedCount = targetCount,
+            excludedRanges = excludedRanges,
+            allowOutOfRangeShortSource = allowOutOfRangeShortSource
+        ).valid.sortedBy { it.startMs }
+
+        return validated.mapIndexed { idx, seg ->
+            RawHighlightSegment(
+                title = "Bölüm ${idx + 1}",
+                startMs = seg.startMs,
+                endMs = seg.endMs,
+                score = seg.score,
+                reason = seg.reason,
+                source = seg.source
+            )
+        }
+    }
+
     fun selectOfflineHighlights(
         durationMs: Long,
         minSec: Int,
@@ -234,8 +358,22 @@ object HighlightSelectionMath {
         contentType: VideoContentType = VideoContentType.AUTO,
         ocrEvents: List<com.ravnex.clip.ml.OcrTimelineEvent> = emptyList(),
         motionScoresByMs: List<Pair<Long, Float>> = emptyList(),
-        cues: List<SubtitleCue> = emptyList()
+        cues: List<SubtitleCue> = emptyList(),
+        selectionStrategy: com.ravnex.clip.model.ClipSelectionStrategy = com.ravnex.clip.model.ClipSelectionStrategy.CLASSIC_BALANCED
     ): List<RawHighlightSegment> {
+        if (selectionStrategy == com.ravnex.clip.model.ClipSelectionStrategy.CHRONOLOGICAL_SERIES) {
+            return selectContiguousChronologicalSeries(
+                durationMs = durationMs,
+                minSec = minSec,
+                maxSec = maxSec,
+                requestedCount = requestedCount,
+                cues = cues,
+                pauseTimestampsMs = pauseTimestampsMs,
+                sceneCutTimestampsMs = sceneCutTimestampsMs,
+                excludedRanges = excludedRanges,
+                allowOutOfRangeShortSource = allowOutOfRangeShortSource
+            )
+        }
         val safeDur = durationMs.coerceAtLeast(1_000L)
         val count = requestedCount.coerceIn(1, 12)
         val hardMinMs = (minSec * 1000L).coerceAtLeast(3_000L)
@@ -271,11 +409,16 @@ object HighlightSelectionMath {
         val finalCount = count.coerceAtMost(maxFeasible)
 
         // Calibrated 5-factor weights (sum = 1.0): Continuity/Narrative, Hook, Payoff/Closure, Audio/Visual, Distinctiveness
-        val (wNarr, wHook, wPayoff, wAv, wUniq) = when (contentType) {
-            VideoContentType.GAMING -> floatArrayOf(0.20f, 0.25f, 0.20f, 0.25f, 0.10f)
-            VideoContentType.PODCAST_INTERVIEW, VideoContentType.EDUCATION -> floatArrayOf(0.35f, 0.20f, 0.22f, 0.13f, 0.10f)
-            VideoContentType.ENTERTAINMENT_MULTI -> floatArrayOf(0.26f, 0.22f, 0.22f, 0.20f, 0.10f)
-            else -> floatArrayOf(0.30f, 0.20f, 0.20f, 0.20f, 0.10f)
+        val (wNarr, wHook, wPayoff, wAv, wUniq) = when (selectionStrategy) {
+            com.ravnex.clip.model.ClipSelectionStrategy.CONTEXTUAL_NARRATIVE -> floatArrayOf(0.40f, 0.18f, 0.24f, 0.08f, 0.10f)
+            com.ravnex.clip.model.ClipSelectionStrategy.ACTION_GAMING -> floatArrayOf(0.15f, 0.28f, 0.17f, 0.30f, 0.10f)
+            com.ravnex.clip.model.ClipSelectionStrategy.SPEECH_PODCAST -> floatArrayOf(0.38f, 0.18f, 0.24f, 0.10f, 0.10f)
+            else -> when (contentType) {
+                VideoContentType.GAMING -> floatArrayOf(0.20f, 0.25f, 0.20f, 0.25f, 0.10f)
+                VideoContentType.PODCAST_INTERVIEW, VideoContentType.EDUCATION -> floatArrayOf(0.35f, 0.20f, 0.22f, 0.13f, 0.10f)
+                VideoContentType.ENTERTAINMENT_MULTI -> floatArrayOf(0.26f, 0.22f, 0.22f, 0.20f, 0.10f)
+                else -> floatArrayOf(0.30f, 0.20f, 0.20f, 0.20f, 0.10f)
+            }
         }
 
         // Burst-adaptive candidate durations across [hardMinMs..hardMaxMs]
@@ -345,9 +488,11 @@ object HighlightSelectionMath {
 
                     val deadAirPenaltyRaw = ((1f - activeSpeechRatio) * 14f).coerceAtMost(12f)
 
-                    // V4.5+ visual event factor: OCR banners/score deltas + motion peaks (silent gaming/action highlights!)
+                    // V4.5+ / V4.6 visual event factor: OCR banners/score deltas + motion peaks
                     val visualEvt = visualEventFactor(snappedStart, snappedEnd, ocrEvents, motionScoresByMs)
-                    val visualWeight = if (ocrEvents.isEmpty() && motionScoresByMs.isEmpty()) 0f else when (contentType) {
+                    val visualWeight = if (ocrEvents.isEmpty() && motionScoresByMs.isEmpty()) 0f
+                    else if (selectionStrategy == com.ravnex.clip.model.ClipSelectionStrategy.ACTION_GAMING) 0.30f
+                    else when (contentType) {
                         VideoContentType.GAMING -> 0.24f
                         VideoContentType.EDUCATION -> 0.14f
                         VideoContentType.ENTERTAINMENT_MULTI -> 0.12f
@@ -842,6 +987,7 @@ class HighlightAnalyzer(private val orchestrator: AIOrchestrator?) {
         visualPreAnalysis: com.ravnex.clip.crop.SourceVisualPreAnalysis? = null,
         allowCloudVideoUpload: Boolean = false,
         workDir: java.io.File? = null,
+        selectionStrategy: com.ravnex.clip.model.ClipSelectionStrategy = com.ravnex.clip.model.ClipSelectionStrategy.CLASSIC_BALANCED,
         onStatus: (String) -> Unit = {}
     ): HighlightAnalysisOutcome {
         onStatus("Tüm videonun ses enerjisi ve konuşma duraklamaları analiz ediliyor…")
@@ -866,47 +1012,63 @@ class HighlightAnalyzer(private val orchestrator: AIOrchestrator?) {
             detectCoarseSceneCutsFallback(sourcePath, durationMs)
         }
 
-        val offlineSegments = HighlightSelectionMath.selectOfflineHighlights(
-            durationMs = durationMs,
-            minSec = minSec,
-            maxSec = maxSec,
-            requestedCount = requestedCount,
-            rmsEnvelope = audio.rmsEnvelope,
-            windowMs = audio.windowMs,
-            pauseTimestampsMs = audio.pauseTimestampsMs,
-            sceneCutTimestampsMs = sceneCuts,
-            excludedRanges = excludedRanges,
-            allowOutOfRangeShortSource = allowOutOfRangeShortSource,
-            contentType = contentType,
-            ocrEvents = visualPreAnalysis?.classification?.ocrSummary?.events.orEmpty(),
-            motionScoresByMs = visualPreAnalysis?.motionScoresByMs.orEmpty(),
-            cues = globalCues
-        )
-
-        val finalSegments = if (
-            orchestrator != null &&
-            globalCues.isNotEmpty() &&
-            (durationMs >= minSec * 1000L || allowOutOfRangeShortSource) &&
-            orchestrator.hasAnyProviderFor(Task.CONTENT_ANALYSIS)
-        ) {
-            runFullVideoAiSelection(
-                sourcePath = sourcePath,
-                cues = globalCues,
+        val finalSegments = if (selectionStrategy == com.ravnex.clip.model.ClipSelectionStrategy.CHRONOLOGICAL_SERIES) {
+            onStatus("Kaynak video doğal sınırlarda ardışık kronolojik bölümlere ayrılıyor…")
+            HighlightSelectionMath.selectContiguousChronologicalSeries(
                 durationMs = durationMs,
                 minSec = minSec,
                 maxSec = maxSec,
                 requestedCount = requestedCount,
+                cues = globalCues,
+                pauseTimestampsMs = audio.pauseTimestampsMs,
+                sceneCutTimestampsMs = sceneCuts,
                 excludedRanges = excludedRanges,
-                contentType = contentType,
-                allowOutOfRangeShortSource = allowOutOfRangeShortSource,
-                offlineFallback = offlineSegments,
-                visualPreAnalysis = visualPreAnalysis,
-                allowCloudVideoUpload = allowCloudVideoUpload,
-                workDir = workDir,
-                onStatus = onStatus
+                allowOutOfRangeShortSource = allowOutOfRangeShortSource
             )
         } else {
-            offlineSegments
+            val offlineSegments = HighlightSelectionMath.selectOfflineHighlights(
+                durationMs = durationMs,
+                minSec = minSec,
+                maxSec = maxSec,
+                requestedCount = requestedCount,
+                rmsEnvelope = audio.rmsEnvelope,
+                windowMs = audio.windowMs,
+                pauseTimestampsMs = audio.pauseTimestampsMs,
+                sceneCutTimestampsMs = sceneCuts,
+                excludedRanges = excludedRanges,
+                allowOutOfRangeShortSource = allowOutOfRangeShortSource,
+                contentType = contentType,
+                ocrEvents = visualPreAnalysis?.classification?.ocrSummary?.events.orEmpty(),
+                motionScoresByMs = visualPreAnalysis?.motionScoresByMs.orEmpty(),
+                cues = globalCues,
+                selectionStrategy = selectionStrategy
+            )
+
+            if (
+                orchestrator != null &&
+                globalCues.isNotEmpty() &&
+                (durationMs >= minSec * 1000L || allowOutOfRangeShortSource) &&
+                orchestrator.hasAnyProviderFor(Task.CONTENT_ANALYSIS)
+            ) {
+                runFullVideoAiSelection(
+                    sourcePath = sourcePath,
+                    cues = globalCues,
+                    durationMs = durationMs,
+                    minSec = minSec,
+                    maxSec = maxSec,
+                    requestedCount = requestedCount,
+                    excludedRanges = excludedRanges,
+                    contentType = contentType,
+                    allowOutOfRangeShortSource = allowOutOfRangeShortSource,
+                    offlineFallback = offlineSegments,
+                    visualPreAnalysis = visualPreAnalysis,
+                    allowCloudVideoUpload = allowCloudVideoUpload,
+                    workDir = workDir,
+                    onStatus = onStatus
+                )
+            } else {
+                offlineSegments
+            }
         }
 
         // Final mandatory ClipBoundaryValidator gate before turning into ClipCandidates

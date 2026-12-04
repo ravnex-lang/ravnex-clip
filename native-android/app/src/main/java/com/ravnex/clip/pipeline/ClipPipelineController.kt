@@ -97,17 +97,38 @@ data class PipelineState(
     val analysisEngine: String? = null,
     val asdBackendUsed: String? = null,
     val analysisEvidenceSummary: String? = null,
-    val detectedSpeakerCount: Int = 0
+    val detectedSpeakerCount: Int = 0,
+    /** V4.6 Optional candidate review before GPU encode (empty unless reviewCandidatesBeforeRender is enabled). */
+    val pendingReviewCandidates: List<ClipCandidate> = emptyList(),
+    /** V4.6 Sequential multi-source queue (1 source / 1 GPU render at a time, fault-isolated). */
+    val sourceQueue: List<SourceQueueItem> = emptyList(),
+    val isQueueRunning: Boolean = false
 )
 
 /**
- * V4.5 Multi-Format Application-Scoped Pipeline Orchestrator:
+ * V4.5 / V4.6 Multi-Format Application-Scoped Pipeline Orchestrator:
  *  - Atomic sequence-guarded concurrency isolation + low-storage preflight check
- *  - Clip-scoped AI Turkish polish & 12-language translation (fixes 922-cue / 24-call stalls!)
+ *  - 4-Mode Subtitle Output (OFF / ORIGINAL / TARGET_ONLY / DUAL) + proper-noun protection
+ *  - Production Ordering (RECOMMENDED / CHRONOLOGICAL / SHUFFLED), Chronological Series & Part 1/2/3
+ *  - Optional Candidate Review before GPU render + Sequential Multi-Source Queue (fault-isolated)
  *  - Real HTTP + Render cancellation, Android 15/16 FGS onTimeout safe checkpoint pause, per-clip retry
- *  - Persistent StudioPreferencesStore + v5 Checkpoint resume + redacted DiagnosticLogStore
+ *  - Persistent StudioPreferencesStore v7 + Checkpoint resume + redacted DiagnosticLogStore
  */
 object ClipPipelineController {
+
+    private data class PendingReviewSession(
+        val jobId: String,
+        val source: VideoMetadata,
+        val config: ExportConfig,
+        val candidates: List<ClipCandidate>,
+        val clipsDir: File,
+        val coversDir: File,
+        val sharedAudio: AudioAnalysisResult?,
+        val orderSeed: Long,
+        val seriesId: String?,
+        val activeRatios: List<VideoAspectRatio>,
+        val onFinished: (List<ClipCandidate>) -> Unit
+    )
 
     private const val TAG = "ClipPipeline"
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -120,6 +141,7 @@ object ClipPipelineController {
     private var appContextRef: Context? = null
     private val activeJobSequence = AtomicLong(0L)
     private var activeJob: Job? = null
+    private var queueJob: Job? = null
     @Volatile
     private var activeRenderEngine: ClipRenderEngine? = null
     @Volatile
@@ -130,6 +152,243 @@ object ClipPipelineController {
     private var lastPendingCustomLabel: String? = null
     @Volatile
     private var cachedShotIndex: SourceShotIndex? = null
+    @Volatile
+    private var pendingReviewSession: PendingReviewSession? = null
+
+    fun dismissCandidateReview() {
+        pendingReviewSession = null
+        _state.update {
+            it.copy(
+                pendingReviewCandidates = emptyList(),
+                phaseMessage = "Aday incelemesi iptal edildi."
+            )
+        }
+    }
+
+    /** Confirms selected candidates from pre-render review and executes the GPU render loop cleanly! */
+    fun confirmCandidateReviewAndRender(
+        context: Context,
+        selectedClipIds: Set<String>
+    ) {
+        val session = pendingReviewSession ?: return
+        val chosen = session.candidates.filter { it.id in selectedClipIds }
+        if (chosen.isEmpty()) {
+            postToast("Render için en az bir klip adayı seçin.")
+            return
+        }
+        if (_state.value.isBusy) {
+            postToast("Başka bir işlem sürüyor.")
+            return
+        }
+        pendingReviewSession = null
+        val appCtx = context.applicationContext
+        val jobSeq = activeJobSequence.incrementAndGet()
+
+        activeJob = scope.launch {
+            val cropEngine = SmartCropEngine(appCtx)
+            val orchestrator = AIOrchestrator(
+                keys = ApiKeyStore(appCtx),
+                qualityProfileOverride = { session.config.aiQualityProfile },
+                onStatus = { st -> updateIfCurrent(jobSeq) { it.copy(activeProviderInfo = st) } },
+                onRetryWait = { w -> updateIfCurrent(jobSeq) { it.copy(retryWaitReason = w) } },
+                onUsageEvent = { recordUsageEvent(it) }
+            )
+            activeOrchestrator = orchestrator
+            ClipProcessingService.start(appCtx, "Onaylanan ${chosen.size} klip kodlanıyor…")
+            updateIfCurrent(jobSeq) {
+                it.copy(
+                    isBusy = true,
+                    activeJobId = session.jobId,
+                    clips = chosen,
+                    pendingReviewCandidates = emptyList(),
+                    overallProgress = 0.30f,
+                    jobStartedAtMs = System.currentTimeMillis(),
+                    errorMessage = null,
+                    phaseMessage = "Onaylanan ${chosen.size} çıktı render ediliyor…"
+                )
+            }
+            try {
+                val finalClips = executeClipRenderLoop(
+                    appCtx = appCtx,
+                    jobSeq = jobSeq,
+                    jobId = session.jobId,
+                    src = session.source,
+                    cfg = session.config,
+                    initialClips = chosen,
+                    clipsDir = session.clipsDir,
+                    coversDir = session.coversDir,
+                    cropEngine = cropEngine,
+                    orchestrator = orchestrator,
+                    sharedAudio = session.sharedAudio,
+                    orderSeed = session.orderSeed,
+                    seriesId = session.seriesId
+                )
+                val okCount = finalClips.count { it.status == ClipStatus.READY }
+                JobHistoryStore.saveJobRecord(
+                    appCtx,
+                    JobRecord(
+                        jobId = session.jobId,
+                        createdAtMs = System.currentTimeMillis(),
+                        sourceFingerprint = session.source.fingerprint,
+                        sourceDisplayName = session.source.displayName,
+                        sourceDurationMs = session.source.durationMs,
+                        sourceResolution = "${session.source.displayWidth}×${session.source.displayHeight}",
+                        sourceFps = session.source.fps,
+                        platform = session.config.targetPlatform,
+                        clips = finalClips,
+                        completed = okCount > 0,
+                        clipOrderMode = session.config.clipOrderMode,
+                        orderSeed = session.orderSeed,
+                        seriesPartNumberingEnabled = session.config.seriesPartNumberingEnabled,
+                        seriesId = session.seriesId
+                    )
+                )
+                if (okCount == finalClips.size) JobHistoryStore.clearCheckpoint(appCtx)
+                val ratioTag = session.activeRatios.joinToString("+") { it.shortLabel }
+                val summary = if (okCount > 0) {
+                    "$okCount/${finalClips.size} onaylı çıktı hazır ($ratioTag · ${session.config.resolution.label} · ${session.config.fps.fps} FPS) ✓"
+                } else {
+                    "Seçili klipler kodlanamadı."
+                }
+                updateIfCurrent(jobSeq) {
+                    it.copy(
+                        isBusy = false,
+                        stageDetail = null,
+                        retryWaitReason = null,
+                        clips = finalClips,
+                        jobHistory = JobHistoryStore.loadHistory(appCtx),
+                        resumableCheckpoint = JobHistoryStore.loadResumableCheckpoint(appCtx),
+                        previousClipCountForSource = JobHistoryStore.excludedRangesForSource(appCtx, session.source.fingerprint).size,
+                        overallProgress = 1f,
+                        phaseMessage = summary
+                    )
+                }
+                ClipProcessingService.stop(appCtx, summary)
+                withContext(Dispatchers.Main) { session.onFinished(finalClips) }
+            } catch (_: CancellationException) {
+                ClipProcessingService.stop(appCtx, null)
+                updateIfCurrent(jobSeq) {
+                    it.copy(isBusy = false, stageDetail = null, retryWaitReason = null, phaseMessage = "Render iptal edildi.")
+                }
+            } catch (e: Exception) {
+                ClipProcessingService.stop(appCtx, null)
+                updateIfCurrent(jobSeq) {
+                    it.copy(isBusy = false, stageDetail = null, retryWaitReason = null, errorMessage = "Render hatası: ${e.message}")
+                }
+            } finally {
+                if (isCurrentJob(jobSeq)) {
+                    activeRenderEngine = null
+                    activeOrchestrator = null
+                }
+                cropEngine.close()
+            }
+        }
+    }
+
+    // --- V4.6 Sequential Multi-Source Queue (strictly 1 source & 1 GPU render at a time!) ---
+
+    fun enqueueSources(context: Context, uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        val appCtx = context.applicationContext
+        val entries = uris.map { uri ->
+            val name = runCatching {
+                var n: String? = null
+                appCtx.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                    if (c.moveToFirst()) n = c.getString(0)
+                }
+                n
+            }.getOrNull() ?: uri.lastPathSegment ?: "video.mp4"
+            uri.toString() to name
+        }
+        _state.update { s ->
+            val updated = SourceQueueStateMachine.enqueue(s.sourceQueue, entries)
+            s.copy(
+                sourceQueue = updated,
+                toastMessage = "${entries.size} kaynak video sıraya eklendi (toplam ${updated.size})."
+            )
+        }
+    }
+
+    fun removeQueueItem(id: String) {
+        _state.update { s -> s.copy(sourceQueue = SourceQueueStateMachine.removeItem(s.sourceQueue, id)) }
+    }
+
+    fun clearQueue() {
+        if (_state.value.isQueueRunning) {
+            postToast("Önce çalışan kuyruğu iptal edin.")
+            return
+        }
+        _state.update { it.copy(sourceQueue = emptyList()) }
+    }
+
+    fun startQueueProcessing(context: Context, onAllFinished: (Int) -> Unit = {}) {
+        initIfNeeded(context)
+        if (_state.value.isBusy || _state.value.isQueueRunning) {
+            postToast("Başka bir üretim veya kuyruk zaten çalışıyor.")
+            return
+        }
+        if (SourceQueueStateMachine.nextPending(_state.value.sourceQueue) == null) {
+            postToast("Kuyrukta bekleyen kaynak video yok.")
+            return
+        }
+        val appCtx = context.applicationContext
+        queueJob = scope.launch {
+            _state.update { it.copy(isQueueRunning = true) }
+            var totalProduced = 0
+            try {
+                while (true) {
+                    val next = SourceQueueStateMachine.nextPending(_state.value.sourceQueue) ?: break
+                    _state.update { s ->
+                        s.copy(sourceQueue = SourceQueueStateMachine.markProcessing(s.sourceQueue, next.id))
+                    }
+                    try {
+                        val uri = Uri.parse(next.uriString)
+                        val meta = MediaInspector.stageAndInspect(appCtx, uri)
+                        _state.update { s ->
+                            s.copy(
+                                source = meta,
+                                globalSubtitles = emptyList(),
+                                globalSubtitlesFingerprint = "",
+                                transcriptionInfo = null,
+                                burnedSubtitleRiskWarning = null,
+                                detectedBurnedTextZone = MediaInspector.BurnedTextZone.NONE
+                            )
+                        }
+                        val done = kotlinx.coroutines.CompletableDeferred<List<ClipCandidate>>()
+                        generateClips(
+                            context = appCtx,
+                            allowContinueWithoutAsr = !_state.value.config.subtitleStyle.enabled,
+                            skipCandidateReview = true
+                        ) { clips -> done.complete(clips) }
+                        val clips = done.await()
+                        val ready = clips.count { it.status == ClipStatus.READY }
+                        totalProduced += ready
+                        _state.update { s ->
+                            s.copy(
+                                sourceQueue = if (ready > 0) {
+                                    SourceQueueStateMachine.markCompleted(s.sourceQueue, next.id, ready)
+                                } else {
+                                    SourceQueueStateMachine.markFailed(s.sourceQueue, next.id, s.errorMessage ?: "Hazır klip üretilemedi")
+                                }
+                            )
+                        }
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (e: Exception) {
+                        DiagnosticLogStore.append(appCtx, "QUEUE", "Queue item ${next.displayName} failed (isolated): ${e.message}")
+                        _state.update { s ->
+                            s.copy(sourceQueue = SourceQueueStateMachine.markFailed(s.sourceQueue, next.id, e.message ?: "İşleme hatası"))
+                        }
+                    }
+                }
+            } catch (_: CancellationException) {
+                _state.update { s -> s.copy(sourceQueue = SourceQueueStateMachine.cancelRemaining(s.sourceQueue)) }
+            } finally {
+                _state.update { it.copy(isQueueRunning = false) }
+                withContext(Dispatchers.Main) { onAllFinished(totalProduced) }
+            }
+        }
+    }
 
     private fun isCurrentJob(seq: Long): Boolean = activeJobSequence.get() == seq
 
@@ -417,10 +676,16 @@ object ClipPipelineController {
         activeRenderEngine?.cancel()
         activeJob?.cancel()
         activeJob = null
+        queueJob?.cancel()
+        queueJob = null
+        pendingReviewSession = null
         context?.let { ClipProcessingService.stop(it.applicationContext, null) }
         _state.update {
             it.copy(
                 isBusy = false,
+                isQueueRunning = false,
+                sourceQueue = if (it.isQueueRunning) SourceQueueStateMachine.cancelRemaining(it.sourceQueue) else it.sourceQueue,
+                pendingReviewCandidates = emptyList(),
                 stageDetail = null,
                 retryWaitReason = null,
                 pendingAsrFailureReason = null,
@@ -466,6 +731,7 @@ object ClipPipelineController {
         allowContinueWithoutAsr: Boolean = false,
         allowContinueWithoutTranslation: Boolean = false,
         allowOutOfRangeShortSource: Boolean = false,
+        skipCandidateReview: Boolean = false,
         onFinished: (List<ClipCandidate>) -> Unit = {}
     ) {
         initIfNeeded(context)
@@ -840,7 +1106,8 @@ object ClipPipelineController {
                         precomputedShotIndex = reusableShotIndex,
                         visualPreAnalysis = visualPreAnalysis,
                         allowCloudVideoUpload = cfg.allowCloudVideoUpload,
-                        workDir = appCtx.cacheDir
+                        workDir = appCtx.cacheDir,
+                        selectionStrategy = cfg.clipSelectionStrategy
                     ) { msg -> updatePhase(appCtx, jobSeq, msg, 0.23f, stageDetail = msg) }
                     sharedAudio = outcome.audioAnalysis
                     outcome.sourceShotIndex?.let { cachedShotIndex = it }
@@ -1061,6 +1328,21 @@ object ClipPipelineController {
                     baseHighlights = baseHighlights.map { it.copy(subtitleStyle = effectiveSubStyle) }
                 }
 
+                // V4.6 §6.A: Apply decoupled Production Order (RECOMMENDED / CHRONOLOGICAL / SHUFFLED)
+                // and optional source-scoped Part 1/2/3 numbering BEFORE multi-format aspect expansion!
+                val orderSeed = com.ravnex.clip.ai.ClipOrderingEngine.defaultSeedForJob(jobStartedMs, src.fingerprint)
+                val seriesId = if (cfg.seriesPartNumberingEnabled) {
+                    com.ravnex.clip.ai.ClipOrderingEngine.buildSourceSeriesId(src.fingerprint, jobId)
+                } else null
+                baseHighlights = com.ravnex.clip.ai.ClipOrderingEngine.applyOrderAndPartNumbers(
+                    clips = baseHighlights,
+                    orderMode = cfg.clipOrderMode,
+                    enablePartNumbering = cfg.seriesPartNumberingEnabled,
+                    orderSeed = orderSeed,
+                    seriesId = seriesId,
+                    burnPartBadge = cfg.seriesPartNumberingEnabled && cfg.burnPartBadgeOnVideo
+                )
+
                 // Expand highlights across ALL selected output aspect ratios (shared ASR & highlights, distinct per-format outputs!)
                 val expandedCandidates = mutableListOf<ClipCandidate>()
                 for (highlight in baseHighlights) {
@@ -1090,9 +1372,40 @@ object ClipPipelineController {
                     }
                 }
 
+                // V4.6 Optional Candidate Preview Before Render (default OFF so 1-tap production stays instant!)
+                if (cfg.reviewCandidatesBeforeRender && !skipCandidateReview) {
+                    pendingReviewSession = PendingReviewSession(
+                        jobId = jobId,
+                        source = src,
+                        config = cfg.copy(contentType = effectiveContentType),
+                        candidates = expandedCandidates.toList(),
+                        clipsDir = clipsDir,
+                        coversDir = coversDir,
+                        sharedAudio = sharedAudio,
+                        orderSeed = orderSeed,
+                        seriesId = seriesId,
+                        activeRatios = activeRatios,
+                        onFinished = onFinished
+                    )
+                    ClipProcessingService.stop(appCtx, null)
+                    updateIfCurrent(jobSeq) {
+                        it.copy(
+                            isBusy = false,
+                            overallProgress = 0.29f,
+                            stageDetail = null,
+                            retryWaitReason = null,
+                            pendingReviewCandidates = expandedCandidates.toList(),
+                            warnings = runWarnings.distinct(),
+                            phaseMessage = "${expandedCandidates.size} klip adayı hazır — render öncesi onaylayın veya istemediklerinizi çıkarın."
+                        )
+                    }
+                    return@launch
+                }
+
                 updateIfCurrent(jobSeq) {
                     it.copy(
                         clips = expandedCandidates,
+                        pendingReviewCandidates = emptyList(),
                         warnings = runWarnings.distinct(),
                         lastCheckpointLabel = "${expandedCandidates.size} klip planlandı"
                     )
@@ -1110,7 +1423,9 @@ object ClipPipelineController {
                     coversDir = coversDir,
                     cropEngine = cropEngine,
                     orchestrator = orchestrator,
-                    sharedAudio = sharedAudio
+                    sharedAudio = sharedAudio,
+                    orderSeed = orderSeed,
+                    seriesId = seriesId
                 )
 
                 val okCount = finalClips.count { it.status == ClipStatus.READY }
@@ -1124,7 +1439,11 @@ object ClipPipelineController {
                     sourceFps = src.fps,
                     platform = cfg.targetPlatform,
                     clips = finalClips,
-                    completed = okCount > 0
+                    completed = okCount > 0,
+                    clipOrderMode = cfg.clipOrderMode,
+                    orderSeed = orderSeed,
+                    seriesPartNumberingEnabled = cfg.seriesPartNumberingEnabled,
+                    seriesId = seriesId
                 )
                 JobHistoryStore.saveJobRecord(appCtx, jobRecord)
                 if (okCount == finalClips.size) {
@@ -1280,7 +1599,9 @@ object ClipPipelineController {
                     coversDir = coversDir,
                     cropEngine = cropEngine,
                     orchestrator = orchestrator,
-                    sharedAudio = null
+                    sharedAudio = null,
+                    orderSeed = cp.orderSeed,
+                    seriesId = cp.seriesId
                 )
 
                 val okCount = finalClips.count { it.status == ClipStatus.READY }
@@ -1296,7 +1617,11 @@ object ClipPipelineController {
                         sourceFps = cp.sourceFps,
                         platform = cp.platform,
                         clips = finalClips,
-                        completed = okCount > 0
+                        completed = okCount > 0,
+                        clipOrderMode = cp.clipOrderMode,
+                        orderSeed = cp.orderSeed,
+                        seriesPartNumberingEnabled = cp.seriesPartNumberingEnabled,
+                        seriesId = cp.seriesId
                     )
                 )
                 JobHistoryStore.clearCheckpoint(appCtx)
@@ -1348,7 +1673,9 @@ object ClipPipelineController {
         coversDir: File,
         cropEngine: SmartCropEngine,
         orchestrator: AIOrchestrator,
-        sharedAudio: AudioAnalysisResult?
+        sharedAudio: AudioAnalysisResult?,
+        orderSeed: Long = 0L,
+        seriesId: String? = null
     ): List<ClipCandidate> {
         val totalClips = initialClips.size.coerceAtLeast(1)
         val updatedClips = initialClips.toMutableList()
@@ -1373,7 +1700,11 @@ object ClipPipelineController {
                     completed = completed,
                     schemaVersion = StudioPreferencesStore.CURRENT_SCHEMA_VERSION,
                     stageLabel = stage,
-                    configSnapshotJson = configSnapshot
+                    configSnapshotJson = configSnapshot,
+                    clipOrderMode = cfg.clipOrderMode,
+                    orderSeed = orderSeed,
+                    seriesPartNumberingEnabled = cfg.seriesPartNumberingEnabled,
+                    seriesId = seriesId
                 )
             )
             updateIfCurrent(jobSeq) {
@@ -1592,7 +1923,8 @@ object ClipPipelineController {
             for (i in updatedClips.indices) {
                 val c = updatedClips[i]
                 if (c.status != ClipStatus.READY || c.outputFile == null) continue
-                val seo = seoMap[c.id] ?: SeoGenerator.buildLocalFallback(c, cfg.targetPlatform)
+                val baseSeo = seoMap[c.id] ?: SeoGenerator.buildLocalFallback(c, cfg.targetPlatform)
+                val seo = com.ravnex.clip.ai.ClipOrderingEngine.applyPartToSeo(baseSeo, c.resolvedPartLabel)
                 val coverFile = File(coversDir, "cover_${jobId}_clip${c.index}_${c.aspectRatio.fileTag}.jpg")
                 val generatedCover = CoverFrameExtractor.generateBestCover(
                     mp4File = c.outputFile,
