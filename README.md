@@ -1,3 +1,31 @@
+# RAVNEX Clip V4.6.0 — Advanced Production (4 Aralık 2026)
+
+Reklamsız, filigransız, bilgisayar veya zorunlu ücretli abonelik gerektirmeden Android üzerinde (**POCO X8 Pro** / Android 8–16, `arm64-v8a` / `armeabi-v7a` / `x86_64`) çalışan bağımsız Kotlin + Jetpack Compose + OpenGL ES 2.0 + MediaCodec video üretim stüdyosu. V4.5.2 üzerine çalışan tüm özellikleri bozmadan yeni üretim seçenekleri eklenmiştir.
+
+> **Dürüst Durum Notu (`INCOMPLETE` — Fiziksel POCO X8 Pro Kabul Testi Bekleniyor):** V4.6.0 (`feature/ravnex-clip-v4.6-antigravity`, `versionName = 4.6.0`, `versionCode = 49`, `applicationId = com.ravnex.clip`) **111/111 JVM birim testi**, `assembleDebug`, `assembleRelease`, `lintVitalRelease`, `aapt2`, `apksigner verify` ve GitHub 5-parça yeniden indirme/birleştirme doğrulamasından geçti; ancak bu VM'de `/dev/kvm`, fiziksel POCO X8 Pro cihazı, canlı API anahtarları ve kalıcı `RAVNEX_KEYSTORE_*` sırları bulunmadığı için **nihai sürüm (FINAL)** değil, açıkça etiketli **`RAVNEX-Clip-V4.6-TEST.apk`** olarak sunulmaktadır.
+
+## V4.6.0 Yeni Özellikler (V4.5.2'nin Tamamı Korunarak)
+
+- **4 Bağımsız Altyazı Çıktı Modu (`SubtitleOutputMode`):** `Kapalı` (sıfır yakım, sıfır otomatik SRT/VTT, ancak anlam analizi için engelleyici olmayan isteğe bağlı ASR), `Orijinal Dil`, `Yalnızca Hedef Dil` (sıfır kaynak dil sızıntısı; çeviri başarısız olursa orijinal dile sessizce dönmeden onay ister) ve `Çift Dil` (aynı dilde çift satır tekrarını önler).
+- **Özel İsim Korumalı Çeviri (`SubtitleContextDisambiguator` + `AIOrchestrator` + `OnDeviceTranslator`):** Kişi/karakter adları (`"Ash"` → `"Kül"` olmaz, `"Ash"` korunur) hem bulut AI hem cihaz içi ML Kit çevirisinde yer tutucu ile korunurken gerçek ateş/volkan bağlamında `"volcanic ash"` çevrilebilir kalır; `Tor`/`Thor` ve özel sözlük koruması aynen sürer.
+- **Üretim Sırası, Ardışık Kronolojik Seri & Opsiyonel `Part 1, 2, 3` (`ClipOrderingEngine` + `HighlightAnalyzer`):** Seçim stratejisinden bağımsız `Önerilen` / `Kronolojik (Eskiden Yeniye)` / `Karışık` (iş bazlı deterministik seed ile tekrar/devamda aynı sıra); 5 seçim stratejisi (`Klasik Dengeli`, `Bağlamsal Anlatı`, `Aksiyon/Oyun`, `Konuşma/Podcast`, `Ardışık Bölüm Serisi`); kart/dosya adı (`ravnex_part01_9x16`)/SEO tutarlı Part numaralandırma, opsiyonel sol-üst video Part etiketi (varsayılan KAPALI), silinen/başarısız Part boşluğu uyarısı (diğer Part'lar sessizce kaydırılmaz) ve opsiyonel render öncesi aday önizleme.
+- **Yönetmen Profilleri, Webcam Ölçeği, GPU Renk Profilleri & Ses DSP:** `TrackingProfile` (`Klasik Güvenli`, `Sinema Sakin`, `Gelişmiş Dinamik`, `Özel`), geçiş yumuşaklığı, maks. pan hızı, ayarlanabilir webcam panel oranı (`%22–42`, Split KAPALI = 0 panel kuralı korundu), 6 GPU renk profili + pozlama/sıcaklık/hafif denoise (`Orijinal` = sıfır piksel değişikliği), `Dengeli Yayın Sesi` + `-6..+6 dB` ses kazancı (`Orijinal` 0 dB = bit-birebir passthrough), güvenli yeniden-render (hata olursa eski çalışan MP4 korunur).
+- **Tek Dokunuş Üretim Preset'leri & Sıralı Çoklu Kaynak Kuyruğu:** 5 yerleşik + özel kaydedilebilir üretim preseti (`ProductionPresetStore`, `BackupRestoreManager` yedek/geri yükleme dahil, sıfır API anahtarı), tek tek çalışan hata-izoleli sıralı kaynak kuyruğu (`SourceQueueStateMachine`) ve v5/v6 → v7 kayıpsız ayar/checkpoint migrasyonu.
+
+## İndirilebilir V4.6.0 TEST APK (`artifacts/v4.6-antigravity`, Commit `b8611b1`)
+
+- **Manifest & Checksumlar:** `https://github.com/ravnex-lang/ravnex-clip/blob/b8611b1955619523fda16f5f5d7116bb622c8211/MANIFEST.md`
+- **APK Boyutu:** `177,676,766` bayt (`169.45 MiB`) | **APK SHA-256:** `37ebe7080eb79f4de6bd2f43165b718b50eba42cbaf4ab3e16f9afa0b7e8b308`
+- **İmza Sertifikası SHA-256:** `d8bb97d34facaacdc37173fe77c135da2ee86111009ee9f8b42b5c7ed060e876` *(**V4.5.2 ile birebir aynı sertifika** — POCO X8 Pro'da yüklü V4.5.2'yi kaldırmadan doğrudan üzerine kurabilirsiniz!)*
+- **5 Parçalı (≤40 MiB) Değişmez Commit-Sabitli İndirme Bağlantıları (`b8611b1955619523fda16f5f5d7116bb622c8211`):**
+  - `part001`: `https://github.com/ravnex-lang/ravnex-clip/raw/b8611b1955619523fda16f5f5d7116bb622c8211/RAVNEX-Clip-V4.6-TEST.apk.part001`
+  - `part002`: `https://github.com/ravnex-lang/ravnex-clip/raw/b8611b1955619523fda16f5f5d7116bb622c8211/RAVNEX-Clip-V4.6-TEST.apk.part002`
+  - `part003`: `https://github.com/ravnex-lang/ravnex-clip/raw/b8611b1955619523fda16f5f5d7116bb622c8211/RAVNEX-Clip-V4.6-TEST.apk.part003`
+  - `part004`: `https://github.com/ravnex-lang/ravnex-clip/raw/b8611b1955619523fda16f5f5d7116bb622c8211/RAVNEX-Clip-V4.6-TEST.apk.part004`
+  - `part005`: `https://github.com/ravnex-lang/ravnex-clip/raw/b8611b1955619523fda16f5f5d7116bb622c8211/RAVNEX-Clip-V4.6-TEST.apk.part005`
+
+---
+
 # RAVNEX Clip V4.5.2 — Kişisel Üretim Kalitesi Güncellemesi (4 Aralık 2026)
 
 Reklamsız, filigransız, bilgisayar veya zorunlu ücretli abonelik gerektirmeden Android üzerinde (**POCO X8 Pro** / Android 8–16, `arm64-v8a` / `armeabi-v7a` / `x86_64`) çalışan bağımsız Kotlin + Jetpack Compose + OpenGL ES 2.0 + MediaCodec akıllı kadraj, çok dilli altyazı ve çoklu format video üretim stüdyosu.

@@ -1,5 +1,21 @@
 # CHANGELOG — RAVNEX Clip
 
+## [4.6.0] (versionCode 49) — 2026-12-04 (`feature/ravnex-clip-v4.6-antigravity`)
+**Advanced Production Güncellemesi (TEST APK — V4.5.2 ile aynı imza sertifikasıyla yerinde yükseltme uyumlu; fiziksel POCO X8 Pro onayı bekleniyor)**
+
+### Yeni Özellikler ve Kalite İyileştirmeleri (V4.5.2'nin Tamamı Korundu)
+- **4 Bağımsız Altyazı Çıktı Modu (`b9a05fa`, `90ef561`):** `SubtitleOutputMode` (`OFF` / `ORIGINAL_ONLY` / `TARGET_ONLY` / `DUAL_BILINGUAL`) tek doğruluk kaynağı olarak `SubtitleStyle` üzerine bağlandı. `OFF` modunda yakım ve otomatik SRT/VTT üretilmez, ancak anlam analizi için engelleyici olmayan isteğe bağlı ASR çalışabilir. `TARGET_ONLY` modunda kaynak dil sızıntısı ve çeviri hatasında sessizce orijinal dile dönme tamamen engellendi (`pendingTranslationFailureReason` kullanıcı onay diyaloğu + çevrilmiş metin üzerinden doğal sayfalama). `DUAL_BILINGUAL` aynı dilde çift satır tekrarını eler.
+- **Özel İsim Korumalı Çeviri (`b9a05fa`):** `SubtitleContextDisambiguator` kişi/karakter adlarını (`"Ash"` → `"Ash"`, `"Kül"` değil) tespit edip hem bulut LLM hem cihaz içi ML Kit çevirisinde korur; gerçek ateş/volkan bağlamında (`"volcanic ash"`) literal çeviriye izin verir. `Tor`/`Thor` ve özel sözlük koruması korundu.
+- **Üretim Sırası, Ardışık Kronolojik Seri & Opsiyonel Part Numaralandırma (`7cad91d`, `90ef561`):** `ClipOrderingEngine` seçim stratejisinden bağımsız `RECOMMENDED`, `CHRONOLOGICAL` (eskiden yeniye) ve deterministik tohumlu `SHUFFLED` sıralaması sunar (retry/resume sırasında sıra bozulmaz). `HighlightSelectionMath.selectContiguousChronologicalSeries` + 5 `ClipSelectionStrategy` eklendi. Opsiyonel `Part 1, 2, 3` numaralandırma kartlar, dosya adları (`ravnex_part01_9x16`) ve SEO başlıklarında tutarlı çalışır; silinen/başarısız Part için diğer Part'lar kaydırılmadan `ClipsScreen`'de eksik bölüm uyarısı gösterilir; sol-üst video Part etiketi opsiyonel ve varsayılan KAPALI'dır.
+- **Yönetmen Profilleri, Webcam Ölçeği, GPU Renk & Ses DSP (`b9a05fa`, `7cad91d`, `90ef561`):** `TrackingProfile` (`CLASSIC_SAFE`, `CINEMA_CALM`, `DYNAMIC_PRO`, `CUSTOM`), geçiş yumuşaklığı, maks. pan hızı, ayarlanabilir webcam panel ölçeği (`%22–42`, `SplitPreference.DISABLED` = 0 panel değişmezi korundu), `ClipRenderEngine` `VIDEO_FS` üzerinde `uColorParams` (pozlama, sıcaklık, kenar-koruyucu hafif denoise) + `VideoColorMath`, `AudioExtractor.applyAudioDspInPlace` (`BALANCED_BROADCAST` + `-6..+6 dB` kazanç, `ORIGINAL_PASSTHROUGH` 0 dB bit-birebir) ve hata anında önceki çalışan MP4'ü koruyan güvenli yeniden-render eklendi.
+- **Üretim Preset'leri, Aday Önizleme, Sıralı Çoklu Kaynak Kuyruğu & v7 Şema (`b9a05fa`, `7cad91d`, `90ef561`):** `ProductionPresetStore` (5 yerleşik + özel kullanıcı preset'i, `BackupRestoreManager` yedek dahil, sıfır API anahtarı), opsiyonel render öncesi aday inceleme diyaloğu (varsayılan kapalı), tek-tek hata-izoleli `SourceQueueStateMachine` çoklu kaynak kuyruğu ve v5/v6 → v7 kayıpsız `StudioPreferencesStore` & `JobHistoryStore` migrasyonu eklendi.
+
+### Test & Derleme
+- `111/111` JVM birim testi PASS (93 mevcut V4.5.2 regresyon testi + 18 yeni V4.6 testi: `SubtitleModesAndProperNounTest` 8, `ProductionOrderAndSeriesTest` 5, `V46QualityDspAndQueueTest` 5).
+- `assembleDebug`, `assembleRelease`, `lintVitalRelease`, `aapt2`, `apksigner verify` (V4.5.2 ile birebir aynı sertifika `d8bb97d3...`) ve GitHub `artifacts/v4.6-antigravity` (`b8611b1`) 6/6 SHA-256 yeniden indirme/birleştirme doğrulaması PASS.
+
+---
+
 ## [4.5.2] (versionCode 48) — 2026-12-04 (`feature/ravnex-clip-v4.5.2-antigravity`)
 **Kişisel Üretim Kalitesi Güncellemesi (TEST APK — fiziksel POCO X8 Pro onayı bekleniyor)**
 

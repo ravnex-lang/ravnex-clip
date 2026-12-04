@@ -1,3 +1,57 @@
+# RAVNEX Clip V4.6.0 — Advanced Production Doğrulama Raporu (4 Aralık 2026)
+
+> **Dürüst Genel Durum: `INCOMPLETE` (TEST APK Hazır — Fiziksel POCO X8 Pro & Canlı GPU/Çeviri Onayı Bekleniyor).**
+> Tüm **111/111 JVM birim testi** (93 mevcut V4.5.2 regresyon testi + gerçek 40 sn ONNX Runtime LR-ASD testi + 18 yeni V4.6 testi), `assembleDebug`, `assembleRelease`, `lintVitalRelease`, `aapt2`, `apksigner verify` (V4.5.2 ile birebir aynı sertifika `d8bb97d3...`) ve GitHub `artifacts/v4.6-antigravity` üzerinden 5 parçanın yeniden indirilip `sha256sum -c` (`6/6 OK`) doğrulaması **PASS** olmuştur. Bu VM'de `/dev/kvm`, fiziksel POCO X8 Pro / Android 16 cihazı, kullanıcının canlı API anahtarları ve kalıcı `RAVNEX_KEYSTORE_*` sırları bulunmadığı için gerçek cihaz GPU render, canlı bulut/ML Kit çeviri ve 2K/4K/90/120 FPS donanım testleri açıkça **BLOCKED / NOT TESTED** olarak raporlanmıştır.
+
+## 1. V4.6.0 Dal, Commit Geçmişi ve Derleme Bilgileri
+
+- **Kaynak Dal:** `feature/ravnex-clip-v4.6-antigravity` (taban: V4.5.2 `ea5a6caa3eb47732e18e19b4288b50a81091bff4`, hiçbir eski dal/etiket/artifact silinmedi)
+- **Sürüm:** `applicationId = com.ravnex.clip` | `versionName = 4.6.0` | `versionCode = 49` | `minSdk = 26` | `targetSdk = 35` | `compileSdk = 36`
+- **V4.6.0 Commit Listesi:**
+  1. `b9a05fa` — Milestone 1: 4 altyazı çıktı modu (`SubtitleOutputMode`), `SubtitleLayoutMath.resolveDisplayTexts` sıfır sessiz fallback, özel isim korumalı çeviri (`Ash` → `Ash`, literal `volcanic ash` korunur), `ClipRenderEngine` `uColorParams` + `VideoColorMath`, `AudioExtractor.applyAudioDspInPlace` (`BALANCED_BROADCAST` + gain dB), güvenli yeniden-render, v7 şema, `SubtitleModesAndProperNounTest` (8 test).
+  2. `7cad91d` — Milestones 2–3: `ClipOrderingEngine` (`RECOMMENDED` / `CHRONOLOGICAL` / deterministik `SHUFFLED`, Part numaralandırma, eksik Part tespiti, SEO Part entegrasyonu), `HighlightSelectionMath.selectContiguousChronologicalSeries` + 5 seçim stratejisi, `TrackingProfile` + geçiş yumuşaklığı/pan hızı, ayarlanabilir webcam panel ölçeği (`%22–42`), `ProductionPresetStore` + `BackupRestoreManager` entegrasyonu, opsiyonel aday inceleme, sıralı kaynak kuyruğu (`SourceQueueStateMachine`), `ProductionOrderAndSeriesTest` (5 test) + `V46QualityDspAndQueueTest` (5 test).
+  3. `90ef561` — Milestone 4: `StudioScreen`, `ClipsScreen`, `ClipEditorDialog`, `MainActivity` V4.6 arayüz entegrasyonu (4 altyazı modu, çeviri hata onay diyaloğu, üretim sırası/strateji/Part/aday önizleme, takip/renk profilleri, ses kazancı, üretim preset'leri, çoklu kaynak kuyruğu, eksik Part uyarı bandı).
+
+## 2. V4.6.0 Doğrulama Komutları ve Gerçek Çıktılar
+
+1. **Tam Derleme + 111/111 JVM Birim Testi + Vital Lint (Commit `90ef561`):**
+   - Komut: `./gradlew :app:testDebugUnitTest :app:assembleDebug :app:assembleRelease :app:lintVitalRelease -PravnexVersionCode=49 -PravnexVersionName=4.6.0 --no-daemon`
+   - Sonuç: `BUILD SUCCESSFUL in 6m 47s`
+   - Birim Test Dökümü:
+     - `com.ravnex.clip.RavnexCoreUnitTest`: **72 tests (fail=0, err=0)**
+     - `com.ravnex.clip.LayoutPolicyRegressionTest`: **8 tests (fail=0, err=0)**
+     - `com.ravnex.clip.SubtitleModesAndProperNounTest`: **8 tests (fail=0, err=0)**
+     - `com.ravnex.clip.ClipSelectionAndSubtitleRegressionTest`: **5 tests (fail=0, err=0)**
+     - `com.ravnex.clip.ProductionOrderAndSeriesTest`: **5 tests (fail=0, err=0)**
+     - `com.ravnex.clip.V46QualityDspAndQueueTest`: **5 tests (fail=0, err=0)**
+     - `com.ravnex.clip.AsdAndMannequinRegressionTest`: **4 tests (fail=0, err=0)** *(gerçek 40 sn LR-ASD ONNX dahil)*
+     - `com.ravnex.clip.WebcamAndContentRegressionTest`: **4 tests (fail=0, err=0)**
+     - **TOPLAM: `111/111 PASS (fail=0, err=0)`**
+2. **V4.6.0 APK Bütünlük, İmza Uyumu ve GitHub Yeniden İndirme Doğrulaması:**
+   - **Artifact Dalı:** `artifacts/v4.6-antigravity` — Commit SHA: `b8611b1955619523fda16f5f5d7116bb622c8211`
+   - **APK:** `RAVNEX-Clip-V4.6-TEST.apk` | `177,676,766` bayt (`169.45 MiB`)
+   - **APK SHA-256:** `37ebe7080eb79f4de6bd2f43165b718b50eba42cbaf4ab3e16f9afa0b7e8b308` *(V4.5.2 `6b01cd97...` ile kesinlikle farklı)*
+   - **`aapt2 dump badging`:** `package: name='com.ravnex.clip' versionCode='49' versionName='4.6.0' compileSdkVersion='36' targetSdkVersion:'35' native-code: 'arm64-v8a' 'armeabi-v7a' 'x86_64'`
+   - **`apksigner verify --verbose --print-certs`:** `Verifies` (APK Signature Scheme v2), Signer #1 SHA-256: `d8bb97d34facaacdc37173fe77c135da2ee86111009ee9f8b42b5c7ed060e876` *(**V4.5.2 ile birebir aynı sertifika → POCO X8 Pro'da kaldırmadan yerinde yükseltme uyumlu!**)*
+   - **GitHub Yeniden İndirme + Birleştirme Doğrulaması:** `git clone --depth 1 --branch artifacts/v4.6-antigravity` → `cat part001..part005` → `sha256sum -c SHA256SUMS.txt` **6/6 OK**, `aapt2` + `apksigner verify` PASS, `gh api` 7/7 dosya doğrulandı.
+
+## 3. V4.6.0 PASS / FAIL / BLOCKED / NOT TESTED Tablosu
+
+| Alan | Gereksinim | Durum | Kanıt / Açıklama |
+|---|---|---|---|
+| **4 Altyazı Modu (§7.A)** | Kapalı / Orijinal / Yalnızca Hedef Dil / Çift Dil, sıfır kaynak sızıntısı, sıfır sessiz fallback, aynı dil tekilleştirme, OFF'ta otomatik SRT/VTT yok | **PASS (JVM)** | `SubtitleModesAndProperNounTest` `8/8 PASS` (`b9a05fa`) |
+| **Özel İsim Korumalı Çeviri (§7.B)** | `"Ash"` → `"Ash"` (Kül olmaz), literal `"volcanic ash"` korunur, `Tor`/`Thor` + sözlük | **PASS (JVM)** | `SubtitleModesAndProperNounTest` + `ClipSelectionAndSubtitleRegressionTest` PASS |
+| **Üretim Sırası, Seri & Part (§6.A–B)** | Önerilen / Kronolojik / Deterministik Karışık, 5 strateji + ardışık kronolojik bölümleme, Part 1/2/3 kart/dosya/SEO, eksik Part uyarısı (sessiz yeniden numaralama yok) | **PASS (JVM)** | `ProductionOrderAndSeriesTest` `5/5 PASS` (`7cad91d`) |
+| **Kadraj, Webcam, Renk & Ses DSP (§4, §5, §7.C, §8)** | Takip profilleri, webcam ölçeği (`%22–42`), Split OFF = 0 panel, `VideoColorMath` (OFF=identity), `AudioExtractor` (`ORIGINAL` bit-birebir + `BALANCED_BROADCAST` ≤0.96 + gain dB) | **PASS (JVM)** | `V46QualityDspAndQueueTest` `5/5 PASS` + `LayoutPolicyRegressionTest` `8/8 PASS` |
+| **Preset, Yedek, Şema v7 & Kuyruk (§9–10)** | 5 yerleşik + özel preset, BackupRestore `containsApiKeys=false`, v6→v7 kayıpsız migrasyon, sıralı hata-izoleli kaynak kuyruğu, 93/93 V4.5.2 regresyon | **PASS (JVM)** | `111/111 PASS` (`90ef561`) |
+| **Derleme, Lint & GitHub APK Teslimatı** | `assembleDebug`, `assembleRelease`, `lintVitalRelease`, `aapt2`, `apksigner`, V4.5.2 sertifika eşleşmesi, GitHub yeniden indirme `6/6 OK` | **PASS** | `b8611b1`, `177,676,766 B`, `d8bb97d3...` == V4.5.2 |
+| **GitHub Release & Actions CI** | Tek dosya GitHub Release upload & Actions CI | **BLOCKED** | `uploads.github.com` proxy HTTP 401; GitHub Free Actions kotası tükendi (`[skip ci]` + `artifacts/v4.6-antigravity` uygulandı) |
+| **Emülatör GPU E2E** | KVM üzerinde MediaCodec/OpenGL canlı MP4 render & Android UI testi | **BLOCKED** | VM'de `/dev/kvm` yok |
+| **Fiziksel POCO X8 Pro & Canlı API** | POCO X8 Pro / Android 16 yerinde yükseltme, canlı EN→TR çeviri + yakılı MP4 görsel kontrol, kronolojik seri gerçek video testi, 2K/4K/90/120 FPS | **BLOCKED / NOT TESTED** | Fiziksel cihaz, canlı API anahtarları ve özel videolar bu ortamda yok |
+| **Kalıcı Release İmzası** | `RAVNEX-Clip-V4.6-RELEASE-FINAL.apk` | **BLOCKED** | Depoda `RAVNEX_KEYSTORE_*` sırları yok (`TEST` imzasıyla sunuldu) |
+
+---
+
 # RAVNEX Clip V4.5.2 — Kişisel Üretim Kalitesi Doğrulama Raporu (4 Aralık 2026)
 
 > **Dürüst Genel Durum: `INCOMPLETE` (TEST APK Hazır — Fiziksel POCO X8 Pro & Özel Video Onayı Bekleniyor).**
