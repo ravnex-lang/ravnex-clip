@@ -231,7 +231,9 @@ object HighlightSelectionMath {
         sceneCutTimestampsMs: List<Long>,
         excludedRanges: List<Pair<Long, Long>> = emptyList(),
         allowOutOfRangeShortSource: Boolean = false,
-        contentType: VideoContentType = VideoContentType.AUTO
+        contentType: VideoContentType = VideoContentType.AUTO,
+        ocrEvents: List<com.ravnex.clip.ml.OcrTimelineEvent> = emptyList(),
+        motionScoresByMs: List<Pair<Long, Float>> = emptyList()
     ): List<RawHighlightSegment> {
         val safeDur = durationMs.coerceAtLeast(1_000L)
         val count = requestedCount.coerceIn(1, 12)
@@ -340,11 +342,29 @@ object HighlightSelectionMath {
                     val avFactor = (energy * 42f + variance * 38f + (sceneCount * 8f).coerceAtMost(28f)).coerceIn(0f, 100f)
                     val uniqFactor = (55f + (variance * 30f).coerceAtMost(35f)).coerceIn(0f, 100f)
 
-                    val deadAirPenalty = ((1f - activeSpeechRatio) * 14f).coerceAtMost(12f)
-                    val rawScore = (narrFactor * wNarr + hookFactor * wHook + payoffFactor * wPayoff +
-                        avFactor * wAv + uniqFactor * wUniq - deadAirPenalty - midSpeechCutPenalty).coerceIn(32f, 96f)
+                    val deadAirPenaltyRaw = ((1f - activeSpeechRatio) * 14f).coerceAtMost(12f)
 
+                    // V4.5+ visual event factor: OCR banners/score deltas + motion peaks (silent gaming/action highlights!)
+                    val visualEvt = visualEventFactor(snappedStart, snappedEnd, ocrEvents, motionScoresByMs)
+                    val visualWeight = if (ocrEvents.isEmpty() && motionScoresByMs.isEmpty()) 0f else when (contentType) {
+                        VideoContentType.GAMING -> 0.24f
+                        VideoContentType.EDUCATION -> 0.14f
+                        VideoContentType.ENTERTAINMENT_MULTI -> 0.12f
+                        else -> 0.08f
+                    }
+                    val deadAirPenalty = deadAirPenaltyRaw * (1f - (visualEvt / 100f).coerceIn(0f, 0.85f))
+                    val baseScore = narrFactor * wNarr + hookFactor * wHook + payoffFactor * wPayoff +
+                        avFactor * wAv + uniqFactor * wUniq
+                    val rawScore = (baseScore * (1f - visualWeight) + visualEvt * visualWeight +
+                        (if (visualEvt >= 55f) visualEvt * 0.08f else 0f) -
+                        deadAirPenalty - midSpeechCutPenalty).coerceIn(32f, 96f)
+
+                    val topOcr = ocrEvents
+                        .filter { it.ptsUs / 1000L in snappedStart..snappedEnd }
+                        .maxByOrNull { it.weight }
                     val reason = when {
+                        topOcr != null && topOcr.weight >= 0.6f -> "Ekran olayı: ${topOcr.label} (OCR) + görsel hareket zirvesi"
+                        visualEvt >= 60f && activeSpeechRatio < 0.25f -> "Konuşmasız yüksek aksiyon / görsel hareket zirvesi"
                         hookEnergy > 0.52f && sceneCount >= 1 -> "Güçlü giriş, aktif konuşma yoğunluğu ve sahne geçişi"
                         variance > 0.42f && (hasStartPause || hasEndPause) -> "Doğal duraklama sınırları ve dinamik ses vurgusu"
                         sceneCount >= 2 -> "Görsel açıdan hareketli sahne akışı"
@@ -584,6 +604,50 @@ object HighlightSelectionMath {
     fun overlapsAny(startMs: Long, endMs: Long, ranges: List<Pair<Long, Long>>, maxRatio: Float): Boolean =
         ClipBoundaryValidator.overlapsAny(startMs, endMs, ranges, maxRatio)
 
+    /**
+     * V4.5+ visual event factor in [0..100] for a candidate window:
+     *  - OCR timeline events (victory/defeat banners, kill feed, score deltas, slide transitions) weighted by
+     *    their confidence, with a bonus when the event lands in the hook (first 30%) or payoff (last 35%) zone.
+     *  - Motion peak relative to the whole-source median (so a static talking-head never looks "action-heavy").
+     * Returns 0 when no visual signals exist so audio-only callers keep V4.5 scoring unchanged.
+     */
+    fun visualEventFactor(
+        startMs: Long,
+        endMs: Long,
+        ocrEvents: List<com.ravnex.clip.ml.OcrTimelineEvent>,
+        motionScoresByMs: List<Pair<Long, Float>>
+    ): Float {
+        if (endMs <= startMs || (ocrEvents.isEmpty() && motionScoresByMs.isEmpty())) return 0f
+        val len = (endMs - startMs).toFloat()
+        var ocrScore = 0f
+        for (ev in ocrEvents) {
+            val tMs = ev.ptsUs / 1000L
+            if (tMs < startMs || tMs > endMs) continue
+            val rel = (tMs - startMs) / len
+            val zoneBonus = when {
+                rel <= 0.30f -> 1.25f
+                rel >= 0.65f -> 1.35f
+                else -> 1.0f
+            }
+            ocrScore += ev.weight.coerceIn(0f, 1f) * 38f * zoneBonus
+        }
+        ocrScore = ocrScore.coerceAtMost(70f)
+
+        var motionScore = 0f
+        if (motionScoresByMs.isNotEmpty()) {
+            val sortedVals = motionScoresByMs.map { it.second }.sorted()
+            val median = sortedVals[sortedVals.size / 2]
+            val inside = motionScoresByMs.filter { it.first in startMs..endMs }.map { it.second }
+            if (inside.isNotEmpty()) {
+                val peak = inside.maxOrNull() ?: 0f
+                val mean = inside.average().toFloat()
+                val rel = ((peak - median) / (median + 0.02f)).coerceIn(0f, 4f)
+                motionScore = (rel * 9f + mean * 60f).coerceAtMost(45f)
+            }
+        }
+        return (ocrScore + motionScore).coerceIn(0f, 100f)
+    }
+
     private fun extractContentTokens(text: String): Set<String> =
         text.lowercase(TR_LOCALE)
             .replace(Regex("[^a-zçğıöşü0-9\\s]"), " ")
@@ -749,6 +813,9 @@ class HighlightAnalyzer(private val orchestrator: AIOrchestrator?) {
         contentType: VideoContentType = VideoContentType.AUTO,
         allowOutOfRangeShortSource: Boolean = false,
         precomputedShotIndex: SourceShotIndex? = null,
+        visualPreAnalysis: com.ravnex.clip.crop.SourceVisualPreAnalysis? = null,
+        allowCloudVideoUpload: Boolean = false,
+        workDir: java.io.File? = null,
         onStatus: (String) -> Unit = {}
     ): HighlightAnalysisOutcome {
         onStatus("Tüm videonun ses enerjisi ve konuşma duraklamaları analiz ediliyor…")
@@ -784,7 +851,9 @@ class HighlightAnalyzer(private val orchestrator: AIOrchestrator?) {
             sceneCutTimestampsMs = sceneCuts,
             excludedRanges = excludedRanges,
             allowOutOfRangeShortSource = allowOutOfRangeShortSource,
-            contentType = contentType
+            contentType = contentType,
+            ocrEvents = visualPreAnalysis?.classification?.ocrSummary?.events.orEmpty(),
+            motionScoresByMs = visualPreAnalysis?.motionScoresByMs.orEmpty()
         )
 
         val finalSegments = if (
@@ -804,6 +873,9 @@ class HighlightAnalyzer(private val orchestrator: AIOrchestrator?) {
                 contentType = contentType,
                 allowOutOfRangeShortSource = allowOutOfRangeShortSource,
                 offlineFallback = offlineSegments,
+                visualPreAnalysis = visualPreAnalysis,
+                allowCloudVideoUpload = allowCloudVideoUpload,
+                workDir = workDir,
                 onStatus = onStatus
             )
         } else {
@@ -868,6 +940,9 @@ class HighlightAnalyzer(private val orchestrator: AIOrchestrator?) {
         contentType: VideoContentType,
         allowOutOfRangeShortSource: Boolean,
         offlineFallback: List<RawHighlightSegment>,
+        visualPreAnalysis: com.ravnex.clip.crop.SourceVisualPreAnalysis? = null,
+        allowCloudVideoUpload: Boolean = false,
+        workDir: java.io.File? = null,
         onStatus: (String) -> Unit
     ): List<RawHighlightSegment> {
         val orch = orchestrator ?: return offlineFallback
@@ -949,6 +1024,9 @@ class HighlightAnalyzer(private val orchestrator: AIOrchestrator?) {
                     contentType = contentType,
                     firstProvider = primaryProviderUsed,
                     allowOutOfRangeShortSource = allowOutOfRangeShortSource,
+                    visualPreAnalysis = visualPreAnalysis,
+                    allowCloudVideoUpload = allowCloudVideoUpload,
+                    workDir = workDir,
                     onStatus = onStatus
                 )
                 if (reviewResult != null) {
@@ -1026,44 +1104,53 @@ class HighlightAnalyzer(private val orchestrator: AIOrchestrator?) {
         contentType: VideoContentType,
         firstProvider: Provider?,
         allowOutOfRangeShortSource: Boolean,
+        visualPreAnalysis: com.ravnex.clip.crop.SourceVisualPreAnalysis? = null,
+        allowCloudVideoUpload: Boolean = false,
+        workDir: java.io.File? = null,
         onStatus: (String) -> Unit
     ): Pair<List<AiHighlightProposal>, String>? {
         return runCatching {
-            val candJson = JSONArray()
-            candidates.forEachIndexed { idx, c ->
-                candJson.put(org.json.JSONObject()
-                    .put("id", idx + 1)
-                    .put("title", c.title)
-                    .put("startSec", c.startMs / 1000.0)
-                    .put("endSec", c.endMs / 1000.0)
-                    .put("score", c.score.toInt())
-                    .put("reason", c.reason))
+            val ocrEvents = visualPreAnalysis?.classification?.ocrSummary?.events.orEmpty()
+            val motion = visualPreAnalysis?.motionScoresByMs.orEmpty()
+            val candJson = HighlightEvidenceBuilder.buildCandidateEvidenceJson(candidates, ocrEvents, motion)
+
+            // Path A (strictly opt-in): Gemini native Video Input on compact stream-copied candidate segments.
+            if (allowCloudVideoUpload && workDir != null) {
+                val videoOutcome = runCatching {
+                    tryGeminiVideoVerification(orch, sourcePath, candidates, candJson, durationMs, minSec, maxSec,
+                        requestedCount, contentType, allowOutOfRangeShortSource, workDir, onStatus)
+                }.onFailure { Log.w(TAG, "Gemini Video Input skipped honestly: ${ModelCatalogParser.redactSecrets(it.message.orEmpty())}") }
+                    .getOrNull()
+                if (videoOutcome != null) return@runCatching videoOutcome
             }
-            val thumbs = extractCandidateThumbnails(sourcePath, candidates.take(4))
+
+            // Path B: 3-frame temporal contact strips (hook / mid / payoff) per candidate + transcript + events.
+            val strips = extractCandidateTemporalStrips(sourcePath, candidates.take(6))
             val visionProviders = orch.orderedPermittedProviders(Task.VISION)
-            val useVision = thumbs.isNotEmpty() && visionProviders.isNotEmpty()
+            val useVision = strips.isNotEmpty() && visionProviders.isNotEmpty()
             val secondTextProviders = if (firstProvider != null) {
                 orch.orderedPermittedProviders(Task.CONTENT_ANALYSIS, excludeProviders = setOf(firstProvider))
             } else emptyList()
 
-            val prompt = """
-                Aşağıda ${contentType.labelTr} türünde bir videonun tamamından çıkarılmış aday klipler var.
-                Görevin: Tek başına anlam bütünlüğü zayıf, cümle ortasında kesilen veya birbirini tekrarlayan adayları ele; en güçlü kanca + gelişme + kapanışa sahip, çakışmayan en iyi $requestedCount klibi seç ve sırala.
-                ${if (useVision) "Ekli küçük görseller ilk adayların seçili orta kareleridir (tüm video değil); görsel açıdan net/canlı sahnelere öncelik ver." else ""}
-                Her klip KESİNLİKLE $minSec–$maxSec sn aralığında ve içeriğe göre farklı sürelerde olmalıdır.
-                YALNIZCA geçerli JSON dizisi döndür:
-                [{"title":"...","startSec":...,"endSec":...,"score":94,"hookType":"...","reason":"..."}]
-
-                Adaylar:
-                $candJson
-            """.trimIndent()
+            val visualNote = if (useVision) {
+                "Ekli her görsel, aynı id'li adayın 3 karelik zaman şerididir (soldan sağa: GİRİŞ/kanca · ORTA · FİNAL/kapanış); " +
+                    "üst bantta aday id'si ve [başlangıç–bitiş sn] yazar. Bu tüm video değildir; yalnızca örnek karelerdir."
+            } else ""
+            val prompt = HighlightEvidenceBuilder.buildVerificationPrompt(
+                contentTypeLabel = contentType.labelTr,
+                requestedCount = requestedCount,
+                minSec = minSec,
+                maxSec = maxSec,
+                candidatesJson = candJson.toString(),
+                visualNote = visualNote
+            )
 
             onStatus(
-                if (useVision) "Multimodal aday kontrolü yapılıyor (transkript + seçili örnek kareler)…"
+                if (useVision) "Multimodal aday kontrolü (3-kare zaman şeridi + transkript + ekran olayları)…"
                 else "İkinci model ile aday kliplerin anlatı kalitesi doğrulanıyor…"
             )
             val res = when {
-                useVision -> orch.complete(Task.VISION, prompt, imagesJpegBase64 = thumbs)
+                useVision -> orch.complete(Task.VISION, prompt, imagesJpegBase64 = strips)
                 secondTextProviders.isNotEmpty() && firstProvider != null ->
                     orch.complete(Task.CONTENT_ANALYSIS, prompt, excludeProviders = setOf(firstProvider))
                 else -> orch.complete(Task.CONTENT_ANALYSIS, prompt)
@@ -1071,29 +1158,116 @@ class HighlightAnalyzer(private val orchestrator: AIOrchestrator?) {
             val parsed = AIOrchestrator.parseHighlightResponse(
                 res.text, durationMs, minSec, maxSec, allowOutOfRangeShortSource
             )
-            val modeNote = if (useVision) " (Transkript + seçili örnek kareler; tüm video izlenmedi)" else " (Transkript doğrulaması)"
+            val modeNote = if (useVision) {
+                " (Multimodal: 3-Kare Şerit + Transkript + Olaylar; tüm video izlenmedi)"
+            } else " (Transkript + olay doğrulaması)"
             if (parsed.isNotEmpty()) parsed to "${res.provider.displayName}·${res.model}$modeNote" else null
         }.getOrNull()
     }
 
-    private fun extractCandidateThumbnails(sourcePath: String, candidates: List<AiHighlightProposal>): List<String> {
+    private fun tryGeminiVideoVerification(
+        orch: AIOrchestrator,
+        sourcePath: String,
+        candidates: List<AiHighlightProposal>,
+        candJson: JSONArray,
+        durationMs: Long,
+        minSec: Int,
+        maxSec: Int,
+        requestedCount: Int,
+        contentType: VideoContentType,
+        allowOutOfRangeShortSource: Boolean,
+        workDir: java.io.File,
+        onStatus: (String) -> Unit
+    ): Pair<List<AiHighlightProposal>, String>? {
+        if (!orch.isProviderPermitted(Provider.GEMINI)) return null
+        val segDir = java.io.File(workDir, "gemini_video_segments").apply { mkdirs() }
+        val segments = mutableListOf<VideoSegmentInput>()
+        try {
+            onStatus("Gemini Video Input için aday segmentleri kayıpsız kesiliyor…")
+            candidates.take(4).forEachIndexed { idx, c ->
+                val out = java.io.File(segDir, "cand_${idx + 1}.mp4")
+                val clippedEnd = minOf(c.endMs, c.startMs + maxSec * 1000L + 2_000L)
+                val rem = com.ravnex.clip.video.VideoSegmentRemuxer.remuxSegment(sourcePath, c.startMs, clippedEnd, out)
+                if (rem != null) {
+                    segments += VideoSegmentInput(
+                        file = rem.file,
+                        fps = 1.0,
+                        label = "Aday #${idx + 1} — kaynak videoda [${"%.1f".format(java.util.Locale.US, rem.actualStartMs / 1000.0)}–" +
+                            "${"%.1f".format(java.util.Locale.US, rem.actualEndMs / 1000.0)} sn] (segment 0 sn = bu başlangıç)"
+                    )
+                }
+            }
+            if (segments.isEmpty()) return null
+            val prompt = HighlightEvidenceBuilder.buildVerificationPrompt(
+                contentTypeLabel = contentType.labelTr,
+                requestedCount = requestedCount,
+                minSec = minSec,
+                maxSec = maxSec,
+                candidatesJson = candJson.toString(),
+                visualNote = "Her aday için gerçek video segmenti (görüntü + ses) eklendi; segmentleri izleyerek görsel aksiyon, " +
+                    "duygu, kanca ve kapanışı değerlendir. startSec/endSec değerlerini KAYNAK videonun mutlak saniyeleriyle ver."
+            )
+            val vr = orch.completeWithVideo(prompt, segments, userConsentedCloudVideoUpload = true)
+            val parsed = AIOrchestrator.parseHighlightResponse(vr.ai.text, durationMs, minSec, maxSec, allowOutOfRangeShortSource)
+            if (parsed.isEmpty()) return null
+            val cleanup = if (vr.transport == "files_api") ", Files API ${vr.deletedFileNames.size}/${vr.uploadedFileNames.size} silindi" else ""
+            return parsed to "${vr.ai.provider.displayName}·${vr.ai.model} (Gemini Video Input: ${segments.size} aday segmenti gerçekten izlendi, ${vr.transport}$cleanup)"
+        } finally {
+            segments.forEach { runCatching { it.file.delete() } }
+            runCatching { segDir.delete() }
+        }
+    }
+
+    /**
+     * Builds one JPEG per candidate containing 3 temporally ordered frames (hook / mid / payoff) side by side,
+     * with an explicit header band: candidate id + absolute [start–end] seconds, so vision models can reason
+     * about progression instead of a single middle thumbnail.
+     */
+    private fun extractCandidateTemporalStrips(sourcePath: String, candidates: List<AiHighlightProposal>): List<String> {
         val out = mutableListOf<String>()
         val r = MediaMetadataRetriever()
         try {
             r.setDataSource(sourcePath)
-            for (c in candidates) {
-                val midUs = ((c.startMs + c.endMs) / 2L) * 1000L
-                val bmp = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
-                    r.getScaledFrameAtTime(midUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 256, 256)
-                } else {
-                    r.getFrameAtTime(midUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-                } ?: continue
+            candidates.forEachIndexed { idx, c ->
+                val times = HighlightEvidenceBuilder.stripSampleTimesMs(c.startMs, c.endMs)
+                val frames = times.mapNotNull { tMs ->
+                    val us = tMs * 1000L
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                        r.getScaledFrameAtTime(us, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 320, 320)
+                    } else {
+                        r.getFrameAtTime(us, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                    }
+                }
+                if (frames.isEmpty()) return@forEachIndexed
                 try {
+                    val cellH = 180
+                    val cells = frames.map { f ->
+                        val w = (f.width.toFloat() / f.height.coerceAtLeast(1) * cellH).toInt().coerceIn(80, 360)
+                        w
+                    }
+                    val headerH = 26
+                    val totalW = cells.sum() + (frames.size - 1) * 4
+                    val strip = Bitmap.createBitmap(totalW, cellH + headerH, Bitmap.Config.ARGB_8888)
+                    val canvas = android.graphics.Canvas(strip)
+                    canvas.drawColor(android.graphics.Color.BLACK)
+                    val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                        color = android.graphics.Color.WHITE
+                        textSize = 17f
+                    }
+                    val header = "#${idx + 1} [${"%.1f".format(java.util.Locale.US, c.startMs / 1000.0)}–${"%.1f".format(java.util.Locale.US, c.endMs / 1000.0)} sn]  GİRİŞ · ORTA · FİNAL"
+                    canvas.drawText(header, 6f, 19f, paint)
+                    var x = 0
+                    frames.forEachIndexed { fi, f ->
+                        val dst = android.graphics.Rect(x, headerH, x + cells[fi], headerH + cellH)
+                        canvas.drawBitmap(f, null, dst, null)
+                        x += cells[fi] + 4
+                    }
                     val baos = ByteArrayOutputStream()
-                    bmp.compress(Bitmap.CompressFormat.JPEG, 60, baos)
+                    strip.compress(Bitmap.CompressFormat.JPEG, 62, baos)
+                    strip.recycle()
                     out += Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
                 } finally {
-                    bmp.recycle()
+                    frames.forEach { it.recycle() }
                 }
             }
         } catch (_: Throwable) {

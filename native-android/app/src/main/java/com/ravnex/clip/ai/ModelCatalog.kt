@@ -21,6 +21,16 @@ data class ModelCatalogEntry(
     val isLive: Boolean
 )
 
+/** V4.5+ capability flags inferred per live `/models` id (never assumed from provider alone). */
+data class ModelCapabilities(
+    val supportsText: Boolean,
+    val supportsVision: Boolean,
+    val supportsVideo: Boolean,
+    val supportsAudio: Boolean,
+    val supportsAsr: Boolean,
+    val supportsJsonSchema: Boolean
+)
+
 /**
  * Pure JSON parser & smart ranker for live /models responses from every provider.
  *  - Eliminates HTTP 404/400 from retired models (Gemini 1.5, Groq mixtral/llama-3.1-70b, orpheus/guard/tts/embed).
@@ -50,6 +60,47 @@ object ModelCatalogParser {
                 raw.length > 8 -> "${raw.take(4)}…[GİZLİ]"
                 else -> "[GİZLİ]"
             }
+        }
+    }
+
+    /**
+     * Infers native input capabilities for a provider/model id. Video input is ONLY claimed for Gemini
+     * 2.0+ Flash/Flash-Lite/Pro generateContent models (Files API + inline video documented by Google);
+     * every other provider is treated as text(+image) only so RAVNEX never pretends a model "watched" a video.
+     */
+    fun inferCapabilities(provider: Provider, modelId: String): ModelCapabilities {
+        val l = modelId.lowercase()
+        val isWhisper = "whisper" in l || "transcribe" in l
+        return when (provider) {
+            Provider.GEMINI -> {
+                val ver = Regex("""gemini-(\d+(?:\.\d+)?)""").find(l)?.groupValues?.get(1)?.toDoubleOrNull() ?: 0.0
+                val modernMultimodal = ver >= 2.0 && ("flash" in l || "pro" in l)
+                ModelCapabilities(
+                    supportsText = true,
+                    supportsVision = modernMultimodal,
+                    supportsVideo = modernMultimodal,
+                    supportsAudio = modernMultimodal,
+                    supportsAsr = modernMultimodal,
+                    supportsJsonSchema = ver >= 2.0
+                )
+            }
+            Provider.CLAUDE -> ModelCapabilities(true, "claude-3" in l || "sonnet" in l || "opus" in l || "haiku" in l, false, false, false, false)
+            Provider.OPENAI -> ModelCapabilities(
+                supportsText = !isWhisper,
+                supportsVision = l.startsWith("gpt-4o") || l.startsWith("gpt-4.1") || l.startsWith("gpt-5"),
+                supportsVideo = false,
+                supportsAudio = "audio" in l,
+                supportsAsr = isWhisper,
+                supportsJsonSchema = l.startsWith("gpt-4o") || l.startsWith("gpt-4.1") || l.startsWith("gpt-5")
+            )
+            else -> ModelCapabilities(
+                supportsText = !isWhisper,
+                supportsVision = "vision" in l || "-vl" in l || "llava" in l || "scout" in l || "maverick" in l || "gemini" in l,
+                supportsVideo = false,
+                supportsAudio = false,
+                supportsAsr = isWhisper,
+                supportsJsonSchema = false
+            )
         }
     }
 
@@ -560,6 +611,15 @@ class ModelCatalog(private val http: OkHttpClient = defaultClient()) {
 
     fun whisperModels(provider: Provider, key: String?, baseUrlOverride: String? = null): List<String> =
         getEntry(provider, key, baseUrlOverride).whisperModels
+
+    /** Live `/models`-backed list filtered to ids with genuine native video input capability. */
+    fun videoModels(
+        provider: Provider,
+        key: String?,
+        baseUrlOverride: String? = null,
+        profile: AiQualityProfile = AiQualityProfile.BALANCED
+    ): List<String> = chatModels(provider, key, baseUrlOverride, freeOnly = true, profile = profile, task = Task.VISION)
+        .filter { ModelCatalogParser.inferCapabilities(provider, it).supportsVideo }
 
     private fun fetchLive(
         provider: Provider,
