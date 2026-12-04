@@ -409,11 +409,22 @@ private fun ClipCardItem(
                             )
                         }
                         clip.cropMetrics?.takeIf { it.totalFaceFrames > 0 || it.detectedShotCount > 1 || it.sceneCount > 1 }?.let { cm ->
-                            val pct = (cm.faceInFrameRatio * 100f).toInt().coerceIn(0, 100)
                             val shots = maxOf(cm.detectedShotCount, cm.sceneCount)
                             val sceneTag = if (shots > 1) " · $shots çekim" else ""
-                            val sharpTag = if (cm.avgSharpAreaRatio < 0.96f) " · Keskin %${(cm.avgSharpAreaRatio * 100).toInt()}" else ""
-                            StatusPill("Kadraj: %$pct$sceneTag$sharpTag", if (pct >= 85) RavnexColors.Success else RavnexColors.Warning)
+                            val sharpTag = if (cm.avgSharpAreaRatio < 0.96f) " · Net %${(cm.avgSharpAreaRatio * 100).toInt()}" else ""
+                            if (cm.totalFaceFrames > 0) {
+                                val pct = (cm.faceInFrameRatio * 100f).toInt().coerceIn(0, 100)
+                                val inCount = ((cm.faceInFrameRatio * cm.totalFaceFrames) + 0.5f).toInt().coerceIn(0, cm.totalFaceFrames)
+                                StatusPill(
+                                    "Yüz Kapsama: %$pct ($inCount/${cm.totalFaceFrames} kare)$sceneTag$sharpTag",
+                                    if (pct >= 85) RavnexColors.Success else RavnexColors.Warning
+                                )
+                            } else {
+                                StatusPill(
+                                    "Çekim: $shots$sharpTag",
+                                    RavnexColors.Accent
+                                )
+                            }
                         }
                         if (clip.subtitles.isNotEmpty() && clip.subtitleStyle.enabled) {
                             val hasRealWords = clip.subtitles.any { it.hasRealWordTimestamps }
@@ -435,11 +446,13 @@ private fun ClipCardItem(
                     Spacer(Modifier.height(4.dp))
                     val renderSecNote = if (info.renderDurationMs > 0L) " · Render: ${"%.1f".format(info.renderDurationMs / 1000.0)} sn" else ""
                     val audioModeNote = if (info.audioModeUsed.isNotBlank()) " · Ses: ${info.audioModeUsed}" else ""
+                    val bitrateModeTag = if (info.bitrateModeUsed.isNotBlank()) " (${info.bitrateModeUsed})" else ""
+                    val encoderBitrateNote = info.encoderBitrateNote?.takeIf { it.isNotBlank() }?.let { " · $it" } ?: ""
                     val fallbackNote = clip.cropMetrics?.takeIf { it.lowConfidenceFallbackFrames > 0 }?.let {
                         " · Güvenli odak: ${it.lowConfidenceFallbackFrames} kare"
                     } ?: ""
                     Text(
-                        "Kodlayıcı: ${info.encoderUsed} · ~${info.bitrateKbps} kbps$renderSecNote$audioModeNote$fallbackNote" +
+                        "Kodlayıcı: ${info.encoderUsed} · ~${info.bitrateKbps} kbps$bitrateModeTag$encoderBitrateNote$renderSecNote$audioModeNote$fallbackNote" +
                             (info.healthNote?.let { " · $it" } ?: ""),
                         color = RavnexColors.TextSecondary,
                         fontSize = 11.sp
@@ -447,8 +460,15 @@ private fun ClipCardItem(
                     clip.cropMetrics?.takeIf { it.directorSummaryTr.isNotBlank() }?.let { cm ->
                         Spacer(Modifier.height(2.dp))
                         val jitterPct = cm.jitterRmsNorm * 100f
+                        val asdDetail = when {
+                            cm.asdWindowsSucceeded > 0 ->
+                                " · ASD: LR-ASD (${cm.asdWindowsSucceeded}/${cm.asdWindowsAttempted} pencere, ${"%.0f".format(cm.asdEffectiveFps)} Hz)"
+                            cm.asdWindowsAttempted > 0 ->
+                                " · ASD: AV Yedek (${cm.asdWindowsFailed} pencere hatası)"
+                            else -> ""
+                        }
                         Text(
-                            "Yönetmen: ${cm.directorSummaryTr}" +
+                            "Yönetmen: ${cm.directorSummaryTr}$asdDetail" +
                                 (if (jitterPct > 0.01f) " · Titreme RMS: %${"%.2f".format(jitterPct)}" else ""),
                             color = RavnexColors.TextSecondary,
                             fontSize = 11.sp

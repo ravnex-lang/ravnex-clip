@@ -658,6 +658,79 @@ class ShotDetectionEngine {
         )
     }
 
+    /**
+     * V4.5.2 Selective High-Rate (~25 Hz) Sequential Face-Crop Extractor (§5):
+     * Runs ONLY across multi-face shots of a selected clip (never blindly on the whole video!),
+     * decoding genuine sequential frames at `384×216` (`>= 38 ms` step ≈ 25 Hz) and extracting compact
+     * `112×112` uint8 grayscale crops directly around each interpolated face box so LR-ASD ONNX
+     * observes REAL time-ordered temporal lip dynamics instead of repeated sparse 3 Hz samples!
+     * Bounded strictly to <= 4 faces per shot and <= 2500 total frames (~30 MB temporary peak).
+     */
+    fun extract25HzFaceCropsForMultiFaceShots(
+        sourcePath: String,
+        clipStartUs: Long,
+        clipEndUs: Long,
+        multiFaceShots: List<Shot>,
+        faceBoxesByShot: Map<Int, List<Pair<Long, List<com.ravnex.clip.crop.DetectedFaceSample>>>>,
+        maxTotalFrames: Int = 2_500
+    ): Map<Int, List<HighRateFaceCropSample>> {
+        if (multiFaceShots.isEmpty() || clipEndUs <= clipStartUs) return emptyMap()
+        val sortedShots = multiFaceShots.sortedBy { it.startPtsUs }
+        val scanStartUs = (clipStartUs + sortedShots.first().startPtsUs).coerceAtLeast(clipStartUs)
+        val scanEndUs = (clipStartUs + sortedShots.last().endPtsUs).coerceAtMost(clipEndUs)
+        if (scanEndUs <= scanStartUs + 200_000L) return emptyMap()
+
+        val result = LinkedHashMap<Int, MutableList<HighRateFaceCropSample>>()
+        val lastSampledPtsByShot = HashMap<Int, Long>()
+        var totalCollectedFrames = 0
+
+        decodeSequentialRange(
+            sourcePath = sourcePath,
+            startUs = scanStartUs,
+            endUs = scanEndUs,
+            outW = 384,
+            outH = 216,
+            readbackStride = 1,
+            onProgress = {},
+            onFrame = { absPtsUs, rgb, w, h ->
+                if (totalCollectedFrames >= maxTotalFrames) return@decodeSequentialRange
+                val relPtsUs = (absPtsUs - clipStartUs).coerceAtLeast(0L)
+                val activeShot = sortedShots.firstOrNull { relPtsUs >= it.startPtsUs && relPtsUs < it.endPtsUs }
+                    ?: return@decodeSequentialRange
+                val lastPts = lastSampledPtsByShot[activeShot.shotId] ?: Long.MIN_VALUE
+                // Target ~25 Hz (40 ms); accept >= 36 ms spacing to stay tight on 24/25/30/60 fps & VFR streams
+                if (relPtsUs - lastPts < 36_000L) return@decodeSequentialRange
+
+                val obsFrames = faceBoxesByShot[activeShot.shotId] ?: return@decodeSequentialRange
+                if (obsFrames.isEmpty()) return@decodeSequentialRange
+                val nearest = obsFrames.minByOrNull { abs(it.first - relPtsUs) } ?: return@decodeSequentialRange
+                if (abs(nearest.first - relPtsUs) > 550_000L || nearest.second.isEmpty()) return@decodeSequentialRange
+
+                lastSampledPtsByShot[activeShot.shotId] = relPtsUs
+                totalCollectedFrames++
+                val bucket = result.getOrPut(activeShot.shotId) { ArrayList() }
+                for (face in nearest.second.sortedByDescending { it.normW * it.normH }.take(4)) {
+                    val cropBytes = com.ravnex.clip.ml.LrAsdOnnxEngine.extractFaceCrop112BytesFromRgb(
+                        rgb = rgb,
+                        srcW = w,
+                        srcH = h,
+                        faceCenterX = face.normX,
+                        faceCenterY = face.normY,
+                        faceW = face.normW,
+                        faceH = face.normH
+                    )
+                    bucket += HighRateFaceCropSample(
+                        ptsUs = relPtsUs,
+                        faceCenterX = face.normX,
+                        faceCenterY = face.normY,
+                        gray112Bytes = cropBytes
+                    )
+                }
+            }
+        )
+        return result
+    }
+
     private data class DecodedStreamMeta(
         val displayW: Int = 1280,
         val displayH: Int = 720,

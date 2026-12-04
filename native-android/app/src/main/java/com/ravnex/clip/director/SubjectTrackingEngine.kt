@@ -252,7 +252,10 @@ object SubjectTrackingEngine {
                     isCoastedOcclusion = false,
                     isCornerWebcam = isCornerWebcamBox(f),
                     mouthPatchEnergy = effectiveMouthPatch,
-                    smilingProb = f.smilingProb
+                    smilingProb = f.smilingProb,
+                    leftEyeOpenProb = f.leftEyeOpenProb,
+                    rightEyeOpenProb = f.rightEyeOpenProb,
+                    headPitchDeg = f.headPitchDeg
                 )
                 tr.observations += obs
                 frameObs += obs
@@ -290,7 +293,10 @@ object SubjectTrackingEngine {
                     isCoastedOcclusion = false,
                     isCornerWebcam = isCornerWebcamBox(f),
                     mouthPatchEnergy = 0f,
-                    smilingProb = f.smilingProb
+                    smilingProb = f.smilingProb,
+                    leftEyeOpenProb = f.leftEyeOpenProb,
+                    rightEyeOpenProb = f.rightEyeOpenProb,
+                    headPitchDeg = f.headPitchDeg
                 )
                 activeTracks += ActiveTrackState(
                     localTrackId = id,
@@ -356,12 +362,15 @@ object SubjectTrackingEngine {
             val realObs = tr.observations.filterNot { it.isCoastedOcclusion }
             val avgConf = if (realObs.isNotEmpty()) realObs.map { it.confidence }.average().toFloat() else 0.4f
             val cornerRatio = if (realObs.isNotEmpty()) realObs.count { it.isCornerWebcam }.toFloat() / realObs.size else 0f
+            val (liveness, isStaticDecor) = evaluateTrackLiveness(realObs, rgbByPtsUs)
             SubjectTrack(
                 shotId = shotId,
                 localTrackId = tr.localTrackId,
                 observations = tr.observations.toList(),
                 avgConfidence = avgConf,
-                isCornerWebcam = cornerRatio >= 0.60f
+                isCornerWebcam = cornerRatio >= 0.60f,
+                livenessScore = liveness,
+                isLikelyStaticDecor = isStaticDecor
             )
         }.sortedBy { it.localTrackId }
 
@@ -621,6 +630,145 @@ object SubjectTrackingEngine {
             mad += abs(va - vb)
         }
         return (mad / (n * 255f)).coerceIn(0f, 1f)
+    }
+
+    /**
+     * V4.5.2 Temporal Biological Liveness Evaluator:
+     * Separates real quiet listeners (who blink, breathe, shift posture, or vary expression/pixels)
+     * from frozen studio mannequins, wax figures, and wall posters WITHOUT raising ML Kit `minFaceSize`!
+     *
+     * Requires physical sensor evidence (RGB frames OR ML Kit eye/smile probes) over >= 1.2 s so short
+     * cuts or headless unit tests without sensor data are NEVER falsely marked as static decor.
+     */
+    internal fun evaluateTrackLiveness(
+        realObs: List<SubjectObservation>,
+        rgbByPtsUs: Map<Long, DecodedRgbFrame>
+    ): Pair<Float, Boolean> {
+        if (realObs.size < 4) return 1.0f to false
+        val spanUs = (realObs.last().ptsUs - realObs.first().ptsUs).coerceAtLeast(0L)
+        if (spanUs < 1_200_000L) return 1.0f to false
+
+        val minX = realObs.minOf { it.faceCenterX }
+        val maxX = realObs.maxOf { it.faceCenterX }
+        val minY = realObs.minOf { it.faceCenterY }
+        val maxY = realObs.maxOf { it.faceCenterY }
+        val posSpread = max(maxX - minX, maxY - minY)
+
+        val yawSpan = realObs.maxOf { it.headYawDeg } - realObs.minOf { it.headYawDeg }
+        val pitchSpan = realObs.maxOf { it.headPitchDeg } - realObs.minOf { it.headPitchDeg }
+        val rollSpan = realObs.maxOf { it.headRollDeg } - realObs.minOf { it.headRollDeg }
+        val poseRange = max(yawSpan, max(pitchSpan, rollSpan))
+
+        val maxMouthActivity = realObs.maxOf { max(it.mouthPatchEnergy, it.lipMotionEnergy) }
+        val lipRange = realObs.maxOf { it.lipApertureNorm } - realObs.minOf { it.lipApertureNorm }
+
+        val leftEyes = realObs.mapNotNull { it.leftEyeOpenProb.takeIf { v -> v >= 0f } }
+        val rightEyes = realObs.mapNotNull { it.rightEyeOpenProb.takeIf { v -> v >= 0f } }
+        val smiles = realObs.mapNotNull { it.smilingProb.takeIf { v -> v >= 0f } }
+        val hasExpressionSensor = leftEyes.size >= 3 || rightEyes.size >= 3 || smiles.size >= 3
+        val leftSpan = if (leftEyes.size >= 2) leftEyes.max() - leftEyes.min() else 0f
+        val rightSpan = if (rightEyes.size >= 2) rightEyes.max() - rightEyes.min() else 0f
+        val smileSpan = if (smiles.size >= 2) smiles.max() - smiles.min() else 0f
+        val expressionRange = max(max(leftSpan, rightSpan), smileSpan)
+
+        // Compute face-centered, exposure-compensated RGB pixel dynamics across consecutive observed frames
+        var rgbMadSum = 0f
+        var rgbPairCount = 0
+        if (rgbByPtsUs.size >= 3) {
+            var prevOb: SubjectObservation? = null
+            var prevRgb: DecodedRgbFrame? = null
+            for (ob in realObs) {
+                val curRgb = rgbByPtsUs[ob.ptsUs] ?: continue
+                if (prevOb != null && prevRgb != null) {
+                    val mad = computeFaceCenteredRgbMad(prevRgb, prevOb, curRgb, ob)
+                    if (mad >= 0f) {
+                        rgbMadSum += mad
+                        rgbPairCount++
+                    }
+                }
+                prevOb = ob
+                prevRgb = curRgb
+            }
+        }
+        val hasRgbSensor = rgbPairCount >= 3
+        val avgFaceRgbMad = if (hasRgbSensor) rgbMadSum / rgbPairCount else -1f
+
+        // Without RGB pixels or ML Kit eye/smile probes, never falsely label a track as static decor
+        if (!hasRgbSensor && !hasExpressionSensor) {
+            return 0.80f to false
+        }
+
+        val posCue = (posSpread / 0.012f).coerceIn(0f, 1f)
+        val poseCue = (poseRange / 3.5f).coerceIn(0f, 1f)
+        val mouthCue = max(maxMouthActivity / 0.020f, lipRange / 0.020f).coerceIn(0f, 1f)
+        val exprCue = if (hasExpressionSensor) (expressionRange / 0.14f).coerceIn(0f, 1f) else 0f
+        val rgbCue = if (hasRgbSensor) (avgFaceRgbMad / 2.2f).coerceIn(0f, 1f) else 0f
+
+        val livenessScore = maxOf(posCue * 0.75f, poseCue * 0.85f, mouthCue, exprCue, rgbCue).coerceIn(0f, 1f)
+
+        val mouthFrozen = maxMouthActivity < 0.008f && lipRange < 0.008f
+        val poseFrozen = poseRange < 1.3f
+        val exprFrozen = !hasExpressionSensor || expressionRange < 0.045f
+
+        val isStaticDecor = if (hasRgbSensor) {
+            // Pixel-verified frozen face (mean-centered luma MAD < 0.75/255) + zero articulation/pose/blink!
+            avgFaceRgbMad < 0.75f && mouthFrozen && poseFrozen && exprFrozen
+        } else {
+            // Expression-sensor verified frozen face over >= 1.8 s with zero position/pose/mouth/blink dynamics!
+            spanUs >= 1_800_000L && realObs.size >= 5 && posSpread < 0.003f && mouthFrozen && poseFrozen && expressionRange < 0.04f
+        }
+
+        return livenessScore to isStaticDecor
+    }
+
+    /**
+     * Face-centered, mean-subtracted grayscale MAD (in 0..255 scale) inside a face bounding box.
+     * Tolerates camera panning and global brightness flicker while remaining near 0.0 for frozen mannequins/posters.
+     */
+    private fun computeFaceCenteredRgbMad(
+        prevRgb: DecodedRgbFrame,
+        prevOb: SubjectObservation,
+        curRgb: DecodedRgbFrame,
+        curOb: SubjectObservation
+    ): Float {
+        if (prevRgb.width < 24 || prevRgb.height < 16 || curRgb.width < 24 || curRgb.height < 16) return -1f
+        val grid = 8
+        val a = FloatArray(grid * grid)
+        val b = FloatArray(grid * grid)
+        var meanA = 0f
+        var meanB = 0f
+        var idx = 0
+        for (gy in 0 until grid) {
+            val fy = -0.35f + (gy + 0.5f) / grid * 0.70f
+            for (gx in 0 until grid) {
+                val fx = -0.35f + (gx + 0.5f) / grid * 0.70f
+                val px = ((prevOb.faceCenterX + fx * prevOb.faceW) * prevRgb.width).toInt().coerceIn(0, prevRgb.width - 1)
+                val py = ((prevOb.faceCenterY + fy * prevOb.faceH) * prevRgb.height).toInt().coerceIn(0, prevRgb.height - 1)
+                val cx = ((curOb.faceCenterX + fx * curOb.faceW) * curRgb.width).toInt().coerceIn(0, curRgb.width - 1)
+                val cy = ((curOb.faceCenterY + fy * curOb.faceH) * curRgb.height).toInt().coerceIn(0, curRgb.height - 1)
+                val ia = (py * prevRgb.width + px) * 3
+                val ib = (cy * curRgb.width + cx) * 3
+                if (ia + 2 >= prevRgb.rgb.size || ib + 2 >= curRgb.rgb.size) return -1f
+                val la = 0.299f * (prevRgb.rgb[ia].toInt() and 0xFF) +
+                    0.587f * (prevRgb.rgb[ia + 1].toInt() and 0xFF) +
+                    0.114f * (prevRgb.rgb[ia + 2].toInt() and 0xFF)
+                val lb = 0.299f * (curRgb.rgb[ib].toInt() and 0xFF) +
+                    0.587f * (curRgb.rgb[ib + 1].toInt() and 0xFF) +
+                    0.114f * (curRgb.rgb[ib + 2].toInt() and 0xFF)
+                a[idx] = la
+                b[idx] = lb
+                meanA += la
+                meanB += lb
+                idx++
+            }
+        }
+        meanA /= idx
+        meanB /= idx
+        var mad = 0f
+        for (i in 0 until idx) {
+            mad += abs((a[i] - meanA) - (b[i] - meanB))
+        }
+        return mad / idx
     }
 }
 

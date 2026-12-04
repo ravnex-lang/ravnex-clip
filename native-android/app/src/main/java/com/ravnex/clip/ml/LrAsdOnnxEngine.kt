@@ -19,7 +19,19 @@ data class LrAsdTrackWindowResult(
     val speakingProbs: FloatArray,
     val inferenceMs: Long,
     val executionProvider: String,
-    val modelVersion: String = LrAsdOnnxEngine.MODEL_VERSION
+    val modelVersion: String = LrAsdOnnxEngine.MODEL_VERSION,
+    val windowsAttempted: Int = 1,
+    val windowsSucceeded: Int = 1,
+    val windowsFailed: Int = 0,
+    val effectiveVisualFps: Float = LrAsdOnnxEngine.TARGET_VIDEO_FPS.toFloat()
+)
+
+/** Honest temporal sampling metadata proving whether LR-ASD saw genuine high-rate video frames vs sparse repeats. */
+data class TrackVisualSequenceStats(
+    val crops: List<FloatArray>,
+    val uniqueSourceFrameCount: Int,
+    val effectiveInputFps: Float,
+    val isGenuineTemporalSequence: Boolean
 )
 
 /**
@@ -32,8 +44,13 @@ data class LrAsdTrackWindowResult(
  *  - `visual_face`: `[1, T, 112, 112]` float32 grayscale `[0..255]` center-cropped face sequence at 25 fps
  *  - Outputs: `speaking_logit: [T]`, `speaking_prob: [T]` in `[0..1]`
  *
- * Thread-safe lazy initialization, SHA-256 model integrity verification, low-memory [release],
- * and honest unavailable reporting (never fabricates fake neural output!).
+ * V4.5.2 Temporal & Safety Guarantees (§5):
+ *  - Overlapping 75-frame (3.0 s) windows with 25-frame (1.0 s) overlap & center-valid linear blending
+ *    so long shots (> 30 s) are NEVER truncated at 750 frames and chunk boundaries NEVER glitch!
+ *  - Explicitly measures `effectiveInputFps` & `uniqueSourceFrameCount` so repeated sparse 3 Hz samples
+ *    are NEVER misrepresented as real 25 fps temporal neural observations!
+ *  - Separates model load status from real inference window counts (`windowsAttempted / Succeeded / Failed`).
+ *  - Never swallows `CancellationException`; isolates NaN/empty/runtime errors cleanly per window.
  */
 object LrAsdOnnxEngine {
 
@@ -43,6 +60,11 @@ object LrAsdOnnxEngine {
     const val EXPECTED_SHA256 = "3279f26512a10acce439371cce6bcca21354c1ca2147a3ffc4ba22cd73f8d86b"
     const val FACE_INPUT_SIZE = 112
     const val TARGET_VIDEO_FPS = 25
+    const val WINDOW_FRAMES = 75   // 3.0s at 25 Hz (bounded RAM < 40 MB)
+    const val OVERLAP_FRAMES = 25  // 1.0s overlap for smooth center-valid boundary merge
+    const val STRIDE_FRAMES = WINDOW_FRAMES - OVERLAP_FRAMES // 50 frames (2.0s)
+    const val MAX_TRACK_FRAMES = 3000 // 120s max per continuous shot (eliminates old 30s/750 cap!)
+    const val MIN_GENUINE_TEMPORAL_FPS = 10.0f
 
     private val lock = Any()
 
@@ -64,7 +86,7 @@ object LrAsdOnnxEngine {
     fun isReady(): Boolean = session != null
 
     fun statusSummary(): String = when {
-        session != null -> "$MODEL_VERSION ($activeProvider)"
+        session != null -> "$MODEL_VERSION ($activeProvider · Yüklü)"
         lastError != null -> "Yerel AV Yedek ($lastError)"
         else -> "Henüz yüklenmedi ($MODEL_VERSION)"
     }
@@ -149,43 +171,56 @@ object LrAsdOnnxEngine {
     }
 
     /**
-     * Runs genuine LR-ASD inference on one face track's synchronized audio + visual window.
+     * Runs genuine LR-ASD inference over one face track's synchronized audio + visual sequence using
+     * overlapping 75-frame (3.0 s) windows with center-valid triangular weighting so arbitrarily long
+     * shots (> 30 s) are scored seamlessly with zero boundary glitches!
      *
      * @param pcm16kMono 16 kHz mono signed 16-bit PCM spanning the exact same `[start, end]` window as [faceCropsGray112].
-     * @param faceCropsGray112 Sequence of `T` face crops (`T >= 4`), each `112 * 112` float32 grayscale `[0..255]` sampled at ~25 Hz.
-     * @return [LrAsdTrackWindowResult] or `null` if session is not loaded (caller falls back transparently).
+     * @param faceCropsGray112 Time-ordered sequence of `T` face crops (`T >= 4`), each `112 * 112` float32 grayscale `[0..255]` at 25 Hz.
+     * @param effectiveVisualFps Measured genuine visual sampling rate before 25 Hz grid alignment.
+     * @return [LrAsdTrackWindowResult] or `null` if session is not loaded or ALL windows failed.
      */
     fun inferTrackWindow(
         pcm16kMono: ShortArray,
-        faceCropsGray112: List<FloatArray>
+        faceCropsGray112: List<FloatArray>,
+        effectiveVisualFps: Float = TARGET_VIDEO_FPS.toFloat()
     ): LrAsdTrackWindowResult? {
-        val sess = session ?: return null
-        val ortEnv = env ?: return null
+        if (session == null || env == null) return null
         val tCount = faceCropsGray112.size
         if (tCount < 4) return null
 
         val startedNs = System.nanoTime()
-        // Chunk long tracks into bounded 75-frame (3.0s) windows to cap mobile RAM < 40 MB!
-        val maxChunkT = 75
-        val allLogits = FloatArray(tCount)
-        val allProbs = FloatArray(tCount)
+        val logitAccum = FloatArray(tCount)
+        val probAccum = FloatArray(tCount)
+        val weightAccum = FloatArray(tCount)
         val samplesPerVideoFrame = MfccExtractor.SAMPLE_RATE / TARGET_VIDEO_FPS // 640 samples per 40 ms
 
-        var offset = 0
-        while (offset < tCount) {
-            val chunkT = min(maxChunkT, tCount - offset)
-            val audioStartSample = (offset * samplesPerVideoFrame).coerceIn(0, pcm16kMono.size)
-            val audioEndSample = ((offset + chunkT) * samplesPerVideoFrame).coerceIn(audioStartSample, pcm16kMono.size)
-            val chunkPcm = if (audioEndSample > audioStartSample) {
-                pcm16kMono.copyOfRange(audioStartSample, audioEndSample)
-            } else {
-                ShortArray(chunkT * samplesPerVideoFrame)
+        val windowStarts = buildOverlappingWindowStarts(tCount, WINDOW_FRAMES, STRIDE_FRAMES)
+        var attempted = 0
+        var succeeded = 0
+        var failed = 0
+
+        for ((wIdx, winStart) in windowStarts.withIndex()) {
+            if (Thread.currentThread().isInterrupted) {
+                throw java.util.concurrent.CancellationException("LR-ASD inference cancelled by interruption")
+            }
+            val chunkT = min(WINDOW_FRAMES, tCount - winStart)
+            if (chunkT < 4) continue
+            attempted++
+
+            val audioStartSample = (winStart * samplesPerVideoFrame).coerceIn(0, pcm16kMono.size)
+            val audioEndSample = ((winStart + chunkT) * samplesPerVideoFrame).coerceIn(audioStartSample, pcm16kMono.size)
+            val expectedSamples = chunkT * samplesPerVideoFrame
+            val chunkPcm = ShortArray(expectedSamples)
+            if (audioEndSample > audioStartSample) {
+                val copySamples = min(expectedSamples, audioEndSample - audioStartSample)
+                System.arraycopy(pcm16kMono, audioStartSample, chunkPcm, 0, copySamples)
             }
 
             val mfccFlat = MfccExtractor.extractAlignedFlat(chunkPcm, chunkT)
             val visFlat = FloatArray(chunkT * FACE_INPUT_SIZE * FACE_INPUT_SIZE)
             for (i in 0 until chunkT) {
-                val crop = faceCropsGray112[offset + i]
+                val crop = faceCropsGray112[winStart + i]
                 if (crop.size >= FACE_INPUT_SIZE * FACE_INPUT_SIZE) {
                     System.arraycopy(crop, 0, visFlat, i * FACE_INPUT_SIZE * FACE_INPUT_SIZE, FACE_INPUT_SIZE * FACE_INPUT_SIZE)
                 }
@@ -194,21 +229,68 @@ object LrAsdOnnxEngine {
             val audioShape = longArrayOf(1L, (chunkT * 4).toLong(), MfccExtractor.NUM_CEP.toLong())
             val visShape = longArrayOf(1L, chunkT.toLong(), FACE_INPUT_SIZE.toLong(), FACE_INPUT_SIZE.toLong())
 
-            synchronized(lock) {
-                val liveSess = session ?: return null
-                OnnxTensor.createTensor(ortEnv, FloatBuffer.wrap(mfccFlat), audioShape).use { audioTensor ->
-                    OnnxTensor.createTensor(ortEnv, FloatBuffer.wrap(visFlat), visShape).use { visTensor ->
-                        liveSess.run(mapOf("audio_mfcc" to audioTensor, "visual_face" to visTensor)).use { results ->
-                            val logits = results[0].value as FloatArray
-                            val probs = results[1].value as FloatArray
-                            val copyLen = min(chunkT, min(logits.size, probs.size))
-                            System.arraycopy(logits, 0, allLogits, offset, copyLen)
-                            System.arraycopy(probs, 0, allProbs, offset, copyLen)
+            val windowOut = try {
+                synchronized(lock) {
+                    val liveSess = session ?: return null
+                    val ortEnv = env ?: return null
+                    OnnxTensor.createTensor(ortEnv, FloatBuffer.wrap(mfccFlat), audioShape).use { audioTensor ->
+                        OnnxTensor.createTensor(ortEnv, FloatBuffer.wrap(visFlat), visShape).use { visTensor ->
+                            liveSess.run(mapOf("audio_mfcc" to audioTensor, "visual_face" to visTensor)).use { results ->
+                                val logits = (results[0].value as FloatArray).copyOf()
+                                val probs = (results[1].value as FloatArray).copyOf()
+                                logits to probs
+                            }
                         }
                     }
                 }
+            } catch (e: java.util.concurrent.CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                failed++
+                Log.w(TAG, "LR-ASD window #$wIdx failed (isolated): ${t.javaClass.simpleName}: ${t.message}")
+                null
             }
-            offset += chunkT
+
+            if (windowOut == null) continue
+            val (logits, probs) = windowOut
+            val copyLen = min(chunkT, min(logits.size, probs.size))
+            if (copyLen < 4 || logits.take(copyLen).any { !it.isFinite() } || probs.take(copyLen).any { !it.isFinite() || it < 0f || it > 1f }) {
+                failed++
+                continue
+            }
+            succeeded++
+
+            val isFirst = wIdx == 0
+            val isLast = wIdx == windowStarts.lastIndex
+            val halfOverlap = OVERLAP_FRAMES / 2
+            for (i in 0 until copyLen) {
+                // Center-valid trapezoidal weight: interior frames get weight 1.0, overlap margins ramp smoothly [0.15..1.0]
+                val w = when {
+                    !isFirst && i < OVERLAP_FRAMES -> ((i + 1).toFloat() / (OVERLAP_FRAMES + 1).toFloat()).coerceIn(0.10f, 1f)
+                    !isLast && i >= copyLen - OVERLAP_FRAMES -> ((copyLen - i).toFloat() / (OVERLAP_FRAMES + 1).toFloat()).coerceIn(0.10f, 1f)
+                    else -> if (!isFirst && i < halfOverlap) 0.5f else 1.0f
+                }
+                val dst = winStart + i
+                logitAccum[dst] += logits[i] * w
+                probAccum[dst] += probs[i] * w
+                weightAccum[dst] += w
+            }
+        }
+
+        if (succeeded == 0) return null
+
+        val allLogits = FloatArray(tCount)
+        val allProbs = FloatArray(tCount)
+        for (i in 0 until tCount) {
+            val w = weightAccum[i]
+            if (w > 1e-5f) {
+                allLogits[i] = logitAccum[i] / w
+                allProbs[i] = (probAccum[i] / w).coerceIn(0f, 1f)
+            } else {
+                // Uncovered frame if an intermediate window failed: mark neutral -1f so caller knows!
+                allLogits[i] = 0f
+                allProbs[i] = -1f
+            }
         }
 
         val elapsedMs = ((System.nanoTime() - startedNs) / 1_000_000L).coerceAtLeast(1L)
@@ -216,14 +298,35 @@ object LrAsdOnnxEngine {
             speakingLogits = allLogits,
             speakingProbs = allProbs,
             inferenceMs = elapsedMs,
-            executionProvider = activeProvider
+            executionProvider = activeProvider,
+            windowsAttempted = attempted,
+            windowsSucceeded = succeeded,
+            windowsFailed = failed,
+            effectiveVisualFps = effectiveVisualFps
         )
+    }
+
+    /** Computes deterministic overlapping window start indices covering `[0, totalFrames)` cleanly. */
+    fun buildOverlappingWindowStarts(totalFrames: Int, windowSize: Int = WINDOW_FRAMES, stride: Int = STRIDE_FRAMES): List<Int> {
+        if (totalFrames <= 0) return emptyList()
+        if (totalFrames <= windowSize) return listOf(0)
+        val starts = mutableListOf<Int>()
+        var pos = 0
+        while (pos + windowSize < totalFrames) {
+            starts += pos
+            pos += stride.coerceAtLeast(1)
+        }
+        val tailStart = (totalFrames - windowSize).coerceAtLeast(0)
+        if (starts.isEmpty() || starts.last() != tailStart) {
+            starts += tailStart
+        }
+        return starts
     }
 
     /**
      * Extracts a `112×112` float32 grayscale `[0..255]` face crop matching LR-ASD's exact training preprocessing
      * (square padded face box `cs = 0.40`, resized to 224×224 then center-cropped 112×112 — directly equivalent to
-     * cropping the inner square centered on the face with radius `0.70 * max(faceW, faceH)`).
+     * cropping the inner square centered on the face with radius `0.72 * max(faceW, faceH)`).
      */
     fun extractFaceCrop112FromRgb(
         rgb: ByteArray,
@@ -240,8 +343,6 @@ object LrAsdOnnxEngine {
         val cxPx = faceCenterX * srcW
         val cyPx = faceCenterY * srcH
         val sPx = max(faceW * srcW, faceH * srcH) * 0.5f
-        // Matching Columbia_test.py: padded 224x224 box is [cx - 1.4s .. cx + 1.4s] x [cy - s .. cy + 1.8s],
-        // and its center 112x112 crop spans half-width = 0.70*s horizontally, centered at (cx, cy + 0.20*s).
         val halfBox = (sPx * 0.72f).coerceAtLeast(4f)
         val x0 = cxPx - halfBox
         val y0 = (cyPx + sPx * 0.16f) - halfBox
@@ -264,18 +365,79 @@ object LrAsdOnnxEngine {
         return out
     }
 
+    /** Compact uint8 version of [extractFaceCrop112FromRgb] (4x lower RAM for buffered 25 Hz multi-face tracks!). */
+    fun extractFaceCrop112BytesFromRgb(
+        rgb: ByteArray,
+        srcW: Int,
+        srcH: Int,
+        faceCenterX: Float,
+        faceCenterY: Float,
+        faceW: Float,
+        faceH: Float
+    ): ByteArray {
+        val out = ByteArray(FACE_INPUT_SIZE * FACE_INPUT_SIZE)
+        if (srcW < 8 || srcH < 8 || rgb.size < srcW * srcH * 3) return out
+        val cxPx = faceCenterX * srcW
+        val cyPx = faceCenterY * srcH
+        val sPx = max(faceW * srcW, faceH * srcH) * 0.5f
+        val halfBox = (sPx * 0.72f).coerceAtLeast(4f)
+        val x0 = cxPx - halfBox
+        val y0 = (cyPx + sPx * 0.16f) - halfBox
+        val boxSpan = halfBox * 2f
+
+        var dstIdx = 0
+        for (dy in 0 until FACE_INPUT_SIZE) {
+            val sy = (y0 + (dy + 0.5f) / FACE_INPUT_SIZE * boxSpan).toInt().coerceIn(0, srcH - 1)
+            val rowOff = sy * srcW
+            for (dx in 0 until FACE_INPUT_SIZE) {
+                val sx = (x0 + (dx + 0.5f) / FACE_INPUT_SIZE * boxSpan).toInt().coerceIn(0, srcW - 1)
+                val b = (rowOff + sx) * 3
+                val r = rgb[b].toInt() and 0xFF
+                val g = rgb[b + 1].toInt() and 0xFF
+                val bl = rgb[b + 2].toInt() and 0xFF
+                out[dstIdx++] = ((0.299f * r + 0.587f * g + 0.114f * bl).toInt().coerceIn(0, 255)).toByte()
+            }
+        }
+        return out
+    }
+
+    fun bytesToFloatCrop112(bytes: ByteArray): FloatArray {
+        val out = FloatArray(FACE_INPUT_SIZE * FACE_INPUT_SIZE)
+        val len = min(out.size, bytes.size)
+        for (i in 0 until len) out[i] = (bytes[i].toInt() and 0xFF).toFloat()
+        return out
+    }
+
     /**
-     * Resamples sparse shot observations (e.g. 3–5 Hz) onto a uniform 25 Hz face-crop sequence for LR-ASD,
-     * preserving smooth temporal alignment with the 100 Hz MFCC audio stream!
+     * Aligns time-ordered `(ptsUs, crop112)` pairs onto the exact 25 Hz grid `[startPtsUs, endPtsUs)`
+     * AND computes honest temporal quality metadata (`effectiveInputFps`, `isGenuineTemporalSequence`)
+     * so repeated sparse 3 Hz samples are NEVER confused with genuine 25 Hz temporal video!
      */
-    fun buildUniform25HzTrackCrops(
+    fun buildUniform25HzTrackCropsWithStats(
         startPtsUs: Long,
         endPtsUs: Long,
         cropsByPtsUs: List<Pair<Long, FloatArray>>
-    ): List<FloatArray> {
-        if (cropsByPtsUs.isEmpty() || endPtsUs <= startPtsUs) return emptyList()
+    ): TrackVisualSequenceStats {
+        if (cropsByPtsUs.isEmpty() || endPtsUs <= startPtsUs) {
+            return TrackVisualSequenceStats(emptyList(), 0, 0f, false)
+        }
         val sorted = cropsByPtsUs.sortedBy { it.first }
-        val totalFrames = (((endPtsUs - startPtsUs) * TARGET_VIDEO_FPS) / 1_000_000L).toInt().coerceIn(4, 750)
+        // Count genuinely distinct timestamps (>= 15 ms apart) inside the shot window
+        var uniqueCount = 0
+        var lastUniquePts: Long? = null
+        for ((pts, _) in sorted) {
+            if (pts >= startPtsUs - 50_000L && pts <= endPtsUs + 50_000L &&
+                (lastUniquePts == null || pts - lastUniquePts >= 15_000L)
+            ) {
+                uniqueCount++
+                lastUniquePts = pts
+            }
+        }
+        val durSec = ((endPtsUs - startPtsUs).coerceAtLeast(160_000L) / 1_000_000.0).toFloat()
+        val effectiveFps = uniqueCount.toFloat() / durSec.coerceAtLeast(0.16f)
+        val isGenuine = effectiveFps >= MIN_GENUINE_TEMPORAL_FPS && uniqueCount >= 6
+
+        val totalFrames = (((endPtsUs - startPtsUs) * TARGET_VIDEO_FPS) / 1_000_000L).toInt().coerceIn(4, MAX_TRACK_FRAMES)
         val out = ArrayList<FloatArray>(totalFrames)
         var cursor = 0
         for (i in 0 until totalFrames) {
@@ -287,8 +449,20 @@ object LrAsdOnnxEngine {
             }
             out += sorted[cursor].second
         }
-        return out
+        return TrackVisualSequenceStats(
+            crops = out,
+            uniqueSourceFrameCount = uniqueCount,
+            effectiveInputFps = effectiveFps,
+            isGenuineTemporalSequence = isGenuine
+        )
     }
+
+    /** Backwards-compatible convenience wrapper returning the 25 Hz crop list directly. */
+    fun buildUniform25HzTrackCrops(
+        startPtsUs: Long,
+        endPtsUs: Long,
+        cropsByPtsUs: List<Pair<Long, FloatArray>>
+    ): List<FloatArray> = buildUniform25HzTrackCropsWithStats(startPtsUs, endPtsUs, cropsByPtsUs).crops
 
     private fun sha256Hex(bytes: ByteArray): String {
         val md = MessageDigest.getInstance("SHA-256")

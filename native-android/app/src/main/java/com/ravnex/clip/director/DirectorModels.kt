@@ -100,7 +100,19 @@ data class SubjectObservation(
     /** V4.5+ Real MIT-licensed LR-ASD ONNX neural speaking probability [0..1] (-1f when unavailable/fallback). */
     val lrAsdProb: Float = -1f,
     /** V4.5+ Speech-band spectral ratio [0..1] (`300..3400 Hz` / total audio energy; -1f when unavailable). */
-    val speechBandRatio: Float = -1f
+    val speechBandRatio: Float = -1f,
+    /** V4.5.2 ML Kit eye-open probabilities & head pitch for living-person vs frozen-mannequin separation. */
+    val leftEyeOpenProb: Float = -1f,
+    val rightEyeOpenProb: Float = -1f,
+    val headPitchDeg: Float = 0f
+)
+
+/** Compact time-ordered 112x112 grayscale face crop decoded at ~25 Hz for genuine LR-ASD temporal inference. */
+data class HighRateFaceCropSample(
+    val ptsUs: Long,
+    val faceCenterX: Float,
+    val faceCenterY: Float,
+    val gray112Bytes: ByteArray
 )
 
 /** Shot-scoped persistent subject trajectory (strictly reset at every hard cut; ZERO biometric DB). */
@@ -109,7 +121,10 @@ data class SubjectTrack(
     val localTrackId: Int,
     val observations: List<SubjectObservation>,
     val avgConfidence: Float,
-    val isCornerWebcam: Boolean = false
+    val isCornerWebcam: Boolean = false,
+    /** V4.5.2 Temporal biological liveness score [0..1] (separates real quiet listeners from frozen mannequins/posters). */
+    val livenessScore: Float = 1f,
+    val isLikelyStaticDecor: Boolean = false
 ) {
     val startPtsUs: Long get() = observations.firstOrNull()?.ptsUs ?: 0L
     val endPtsUs: Long get() = observations.lastOrNull()?.ptsUs ?: 0L

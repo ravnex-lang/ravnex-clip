@@ -80,7 +80,7 @@ fun AnalysisInfoPanel(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("Konuşcı Sayısı", color = RavnexColors.TextSecondary, fontSize = 12.sp, modifier = Modifier.width(110.dp))
+                    Text("Konuşmacı Sayısı", color = RavnexColors.TextSecondary, fontSize = 12.sp, modifier = Modifier.width(110.dp))
                     Spacer(Modifier.width(8.dp))
                     Text(
                         text = detectedSpeakerCount.toString() + " kişi",
@@ -145,7 +145,7 @@ fun AnalysisInfoPanel(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("Delge / Kanıt Özeti", color = RavnexColors.TextSecondary, fontSize = 12.sp, modifier = Modifier.width(110.dp))
+                    Text("Kanıt / Ölçüm Özeti", color = RavnexColors.TextSecondary, fontSize = 12.sp, modifier = Modifier.width(110.dp))
                     Spacer(Modifier.width(8.dp))
                     Text(
                         text = analysisEvidenceSummary?.take(220).orEmpty().ifEmpty { "Yok" },
@@ -166,7 +166,7 @@ fun AnalysisInfoPanel(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text(
-                    text = "• Webcam 'Algılanamadı' ise oyun görüntüsü tam ekran olmuştur; akıllı kadraj otomatik tek-kare (FIT/FACE_TRACK) düzenine döner.",
+                    text = "• Webcam 'Algılanamadı' ise oyun görüntüsü tam ekran işlenir; akıllı kadraj otomatik tek-kare (FIT/FACE_TRACK) düzenine döner.",
                     color = RavnexColors.TextSecondary,
                     fontSize = 12.sp
                 )
@@ -178,7 +178,13 @@ fun AnalysisInfoPanel(
                 )
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    text = "• Aktif Konuşmacı Modeli 'Yerel AV Yedek' gösteriyorsa LR-ASD ONNX modeli yüklenememiştir ve ses-görüntü eşleme yedeği kullanılır.",
+                    text = "• Aktif Konuşmacı Modeli yalnızca gerçek yüksek hızlı (~25 Hz) çok-yüzlü çekimlerde çalışan pencere sayısını bildirir; tek kişili veya seyrek kareli çekimlerde yerel AV eşleme kullanılır.",
+                    color = RavnexColors.TextSecondary,
+                    fontSize = 12.sp
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = "• Klip kartındaki 'Yüz Kapsama' metriği, algılanan yüz kutusunun planlanan kadraj içinde kalma oranıdır; tek başına konuşmacı veya estetik kalite garantisi değildir.",
                     color = RavnexColors.TextSecondary,
                     fontSize = 12.sp
                 )

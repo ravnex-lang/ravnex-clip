@@ -495,7 +495,13 @@ data class CropQualityMetrics(
     val asdBackendTag: String = "AV-Heuristic",
     val detectedContentSummary: String = "",
     val webcamDetected: Boolean = false,
-    val qualityGateRepairs: Int = 0
+    val qualityGateRepairs: Int = 0,
+    /** V4.5.2 Honest inference execution telemetry (strictly separates model load vs real inference windows!). */
+    val asdWindowsAttempted: Int = 0,
+    val asdWindowsSucceeded: Int = 0,
+    val asdWindowsFailed: Int = 0,
+    val asdEffectiveFps: Float = 0f,
+    val staticDecorTracksRejected: Int = 0
 )
 
 data class NormalizedCropRect(

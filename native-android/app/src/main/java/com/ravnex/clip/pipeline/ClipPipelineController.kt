@@ -1288,7 +1288,18 @@ object ClipPipelineController {
                     status = ClipStatus.ENCODING,
                     progress = 0.25f
                 )
-                updateIfCurrent(jobSeq) { it.copy(clips = updatedClips.toList()) }
+                val totalAsdOk = updatedClips.sumOf { it.cropMetrics?.asdWindowsSucceeded ?: 0 }
+                val totalAsdAtt = updatedClips.sumOf { it.cropMetrics?.asdWindowsAttempted ?: 0 }
+                val totalAsdFail = updatedClips.sumOf { it.cropMetrics?.asdWindowsFailed ?: 0 }
+                val maxAsdFps = updatedClips.mapNotNull { it.cropMetrics?.asdEffectiveFps }.maxOrNull() ?: 0f
+                val liveAsdStatus = when {
+                    totalAsdOk > 0 -> "LR-ASD ONNX ($totalAsdOk/$totalAsdAtt pencere · ${"%.0f".format(maxAsdFps)} Hz)"
+                    totalAsdAtt > 0 -> "Yerel AV Yedek ($totalAsdFail pencere hatası)"
+                    com.ravnex.clip.ml.LrAsdOnnxEngine.isReady() ->
+                        "${com.ravnex.clip.ml.LrAsdOnnxEngine.statusSummary()} · Çok-yüzlü 25 Hz çekim gerekmedi (AV Yedek)"
+                    else -> com.ravnex.clip.ml.LrAsdOnnxEngine.statusSummary()
+                }
+                updateIfCurrent(jobSeq) { it.copy(clips = updatedClips.toList(), asdBackendUsed = liveAsdStatus) }
                 updatePhase(
                     appCtx,
                     jobSeq,

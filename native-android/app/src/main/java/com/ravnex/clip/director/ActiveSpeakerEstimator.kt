@@ -121,7 +121,8 @@ object ActiveSpeakerEstimator {
      */
     fun estimateForShot(
         shotFrames: List<Pair<Long, List<SubjectObservation>>>,
-        audioRmsByPtsUs: Map<Long, Float>
+        audioRmsByPtsUs: Map<Long, Float>,
+        staticDecorTrackIds: Set<Int> = emptySet()
     ): List<ActiveSpeakerFrameResult> {
         if (shotFrames.isEmpty()) return emptyList()
 
@@ -132,11 +133,16 @@ object ActiveSpeakerEstimator {
 
         for ((ptsUs, obsList) in shotFrames) {
             val realObs = obsList.filterNot { it.isCoastedOcclusion }
+            val livingObs = if (staticDecorTrackIds.isEmpty()) {
+                realObs
+            } else {
+                realObs.filterNot { it.localTrackId in staticDecorTrackIds }
+            }
             val audioRms = audioRmsByPtsUs[ptsUs] ?: 0f
             val vadActive = audioRms >= 0.13f
 
             // Update per-track sliding lip contour, high-res mouth-patch, and AV-pair histories
-            for (o in realObs) {
+            for (o in livingObs) {
                 val lq = lipWindowByTrack.getOrPut(o.localTrackId) { ArrayDeque() }
                 lq.addLast(ptsUs to o.lipApertureNorm)
                 while (lq.isNotEmpty() && ptsUs - lq.first().first > 950_000L) lq.removeFirst()
@@ -166,8 +172,20 @@ object ActiveSpeakerEstimator {
                 continue
             }
 
-            if (realObs.size == 1) {
-                val only = realObs.first()
+            if (livingObs.isEmpty()) {
+                results += ActiveSpeakerFrameResult(
+                    ptsUs = ptsUs,
+                    activeTrackId = null,
+                    certainty = SpeakerCertainty.UNCERTAIN_OFFSCREEN,
+                    confidence = 0.25f,
+                    speechScoreByTrack = realObs.associate { it.localTrackId to 0f },
+                    reason = "static_decor_or_mannequin_rejected"
+                )
+                continue
+            }
+
+            if (livingObs.size == 1) {
+                val only = livingObs.first()
                 val mod = computeSyllabicModulation(lipWindowByTrack[only.localTrackId])
                 val patchScore = computePatchActivityScore(patchWindowByTrack[only.localTrackId])
                 val combined = max(mod.speechScore, patchScore)
@@ -176,25 +194,33 @@ object ActiveSpeakerEstimator {
                     vadActive -> SpeakerCertainty.SPEAKING_MEDIUM
                     else -> SpeakerCertainty.SILENT
                 }
+                val scoreMap = LinkedHashMap<Int, Float>()
+                for (d in realObs) {
+                    if (d.localTrackId in staticDecorTrackIds) scoreMap[d.localTrackId] = 0f
+                }
+                scoreMap[only.localTrackId] = combined
                 results += ActiveSpeakerFrameResult(
                     ptsUs = ptsUs,
                     activeTrackId = only.localTrackId,
                     certainty = cert,
                     confidence = if (cert == SpeakerCertainty.SPEAKING_HIGH) 0.94f else 0.78f,
-                    speechScoreByTrack = mapOf(only.localTrackId to combined),
-                    reason = "single_subject"
+                    speechScoreByTrack = scoreMap,
+                    reason = if (realObs.size > 1) "single_living_subject_decor_ignored" else "single_subject"
                 )
                 continue
             }
 
-            // Multi-face shot: fuse real trained LR-ASD ONNX probability (when available) + speech-band spectral VAD
+            // Multi-face shot: fuse real trained LR-ASD ONNX probability (when genuinely sampled) + speech-band spectral VAD
             // + high-res mouth-patch energy + lip contour oscillation + Audio-Visual temporal burst correlation!
-            // ZERO largest-face bias!
+            // ZERO largest-face bias; frozen mannequin/poster tracks receive 0.0 score!
             val scores = LinkedHashMap<Int, Float>()
-            val anyNeural = realObs.any { it.lrAsdProb >= 0f }
+            for (d in realObs) {
+                if (d.localTrackId in staticDecorTrackIds) scores[d.localTrackId] = 0f
+            }
+            val anyNeural = livingObs.any { it.lrAsdProb >= 0f }
             val backendTag = if (anyNeural) "LR-ASD-ONNX" else "AV-Heuristic"
 
-            for (o in realObs) {
+            for (o in livingObs) {
                 val mod = computeSyllabicModulation(lipWindowByTrack[o.localTrackId])
                 val patchScore = computePatchActivityScore(patchWindowByTrack[o.localTrackId])
                 val avSync = computeAvSyncBonus(avPairWindowByTrack[o.localTrackId])
@@ -219,10 +245,10 @@ object ActiveSpeakerEstimator {
                     }
                     val heuristicScore = ((visualSpeechBase + avSync.coerceIn(-0.18f, 0.38f)).coerceAtLeast(0f) * audioGain * visWeight * bandWeight)
                     val fused = if (hasNeural) {
-                        // Calibrated LR-ASD neural speaking probability [0..1] drives primary discrimination (0.68 weight)
+                        // Genuine high-rate LR-ASD neural probability [0..1] drives primary discrimination (0.72 weight)
                         // while heuristic lip+AV modulation confirms articulation and prevents transient glitches!
                         val neuralScaled = (o.lrAsdProb.coerceIn(0f, 1f) * 1.55f)
-                        (neuralScaled * 0.68f + heuristicScore.coerceIn(0f, 1.6f) * 0.32f)
+                        (neuralScaled * 0.72f + heuristicScore.coerceIn(0f, 1.6f) * 0.28f)
                     } else {
                         heuristicScore
                     }
@@ -233,7 +259,7 @@ object ActiveSpeakerEstimator {
                 scores[o.localTrackId] = speechScore
             }
 
-            val ranked = realObs.sortedByDescending { scores[it.localTrackId] ?: 0f }
+            val ranked = livingObs.sortedByDescending { scores[it.localTrackId] ?: 0f }
             val top = ranked[0]
             val second = ranked[1]
             val topScore = scores[top.localTrackId] ?: 0f

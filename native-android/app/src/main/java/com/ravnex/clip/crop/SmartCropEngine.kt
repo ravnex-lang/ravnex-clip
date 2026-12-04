@@ -48,7 +48,11 @@ data class DetectedFaceSample(
     /** V4.5 High-res 12x4 forehead stability patch for lighting/exposure & micro head-motion compensation. */
     val browLumaPatch: ByteArray? = null,
     /** ML Kit smiling probability [0..1] (available for all faces; helps reject silent smiling listeners). */
-    val smilingProb: Float = -1f
+    val smilingProb: Float = -1f,
+    /** V4.5.2 ML Kit eye-open probabilities & head pitch for living-person vs frozen-mannequin separation. */
+    val leftEyeOpenProb: Float = -1f,
+    val rightEyeOpenProb: Float = -1f,
+    val headPitchDeg: Float = 0f
 )
 
 data class SpeakerDecision(
@@ -127,7 +131,9 @@ data class ClipObservationSet(
     val contentClassification: com.ravnex.clip.director.ContentClassificationResult? = null,
     val hudProtectedRects: List<NormalizedCropRect> = emptyList(),
     val sourceFingerprint: String = "",
-    val pcm16kMono: ShortArray? = null
+    val pcm16kMono: ShortArray? = null,
+    /** V4.5.2 Genuine time-ordered ~25 Hz 112x112 grayscale face crops extracted ONLY on multi-face shots for LR-ASD! */
+    val highRateFaceCropsByShot: Map<Int, List<com.ravnex.clip.director.HighRateFaceCropSample>> = emptyMap()
 ) {
     val durationMs: Long get() = (endMs - startMs).coerceAtLeast(1L)
 }
@@ -2707,9 +2713,10 @@ class SmartCropEngine(private val appContext: android.content.Context? = null) {
             )
         } else null
 
-        // V4.5+ 16 kHz Mono PCM + Speech-Band VAD + Real MIT LR-ASD ONNX Lazy Initialization (for multi-face clips!)
+        // V4.5+ / V4.5.2 16 kHz Mono PCM + Speech-Band VAD + Real MIT LR-ASD ONNX + Genuine ~25 Hz Face Crops (ONLY on multi-face shots!)
         val hasMultiFace = observations.any { it.faces.size >= 2 }
         var pcm16k: ShortArray? = null
+        var highRateFaceCrops: Map<Int, List<com.ravnex.clip.director.HighRateFaceCropSample>> = emptyMap()
         if (hasMultiFace) {
             appContext?.let { ctx -> com.ravnex.clip.ml.LrAsdOnnxEngine.ensureInitialized(ctx) }
             pcm16k = com.ravnex.clip.video.AudioExtractor.decodeIntervalTo16kMonoPcm(sourcePath, startMs, endMs)
@@ -2719,6 +2726,30 @@ class SmartCropEngine(private val appContext: android.content.Context? = null) {
                         .coerceIn(0, (pcm16k.size - 1).coerceAtLeast(0))
                     val sbr = com.ravnex.clip.ml.MfccExtractor.computeSpeechBandRatio(pcm16k, centerSample)
                     observations[i] = observations[i].copy(speechBandRatio = sbr)
+                }
+            }
+            if (com.ravnex.clip.ml.LrAsdOnnxEngine.isReady() && pcm16k != null && pcm16k.size >= 3200) {
+                val multiFaceShots = initialShots.filter { shot ->
+                    observations.count { o -> o.ptsUs >= shot.startPtsUs && o.ptsUs < shot.endPtsUs && o.faces.size >= 2 } >= 2
+                }
+                if (multiFaceShots.isNotEmpty()) {
+                    val faceBoxesByShot = multiFaceShots.associate { shot ->
+                        shot.shotId to observations
+                            .filter { o -> o.ptsUs >= shot.startPtsUs && o.ptsUs < shot.endPtsUs && o.faces.isNotEmpty() }
+                            .map { it.ptsUs to it.faces }
+                    }
+                    highRateFaceCrops = runCatching {
+                        ShotDetectionEngine().extract25HzFaceCropsForMultiFaceShots(
+                            sourcePath = sourcePath,
+                            clipStartUs = startUs,
+                            clipEndUs = endUs,
+                            multiFaceShots = multiFaceShots,
+                            faceBoxesByShot = faceBoxesByShot
+                        )
+                    }.onFailure { e ->
+                        if (e is java.util.concurrent.CancellationException) throw e
+                        Log.w(TAG, "High-rate 25Hz face crop pass fallback: ${e.message}")
+                    }.getOrDefault(emptyMap())
                 }
             }
         }
@@ -2745,7 +2776,8 @@ class SmartCropEngine(private val appContext: android.content.Context? = null) {
             contentClassification = classification,
             hudProtectedRects = classification?.hudProtectedRects.orEmpty(),
             sourceFingerprint = computeSourceFingerprint(sourcePath),
-            pcm16kMono = pcm16k
+            pcm16kMono = pcm16k,
+            highRateFaceCropsByShot = highRateFaceCrops
         )
     }
 
@@ -3180,6 +3212,8 @@ class SmartCropEngine(private val appContext: android.content.Context? = null) {
                     ph = 4
                 )
                 val smilingProb = face.smilingProbability ?: -1f
+                val leftEyeOpen = face.leftEyeOpenProbability ?: -1f
+                val rightEyeOpen = face.rightEyeOpenProbability ?: -1f
 
                 DetectedFaceSample(
                     normX = cx,
@@ -3192,7 +3226,10 @@ class SmartCropEngine(private val appContext: android.content.Context? = null) {
                     headRollDeg = face.headEulerAngleZ,
                     mouthLumaPatch = mouthPatch,
                     browLumaPatch = browPatch,
-                    smilingProb = smilingProb
+                    smilingProb = smilingProb,
+                    leftEyeOpenProb = leftEyeOpen,
+                    rightEyeOpenProb = rightEyeOpen,
+                    headPitchDeg = face.headEulerAngleX
                 )
             }
         } catch (e: Exception) {
