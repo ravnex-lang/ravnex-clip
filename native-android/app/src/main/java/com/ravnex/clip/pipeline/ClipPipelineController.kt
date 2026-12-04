@@ -68,6 +68,7 @@ data class PipelineState(
     val transcriptionInfo: String? = null,
     val asrErrorDetail: String? = null,
     val pendingAsrFailureReason: String? = null,
+    val pendingTranslationFailureReason: String? = null,
     val burnedSubtitleRiskWarning: String? = null,
     val detectedBurnedTextZone: MediaInspector.BurnedTextZone = MediaInspector.BurnedTextZone.NONE,
     val activeJobId: String? = null,
@@ -286,6 +287,32 @@ object ClipPipelineController {
         )
     }
 
+    fun dismissPendingTranslationFailure() {
+        _state.update { it.copy(pendingTranslationFailureReason = null) }
+    }
+
+    fun retryTranslationAndGenerate(context: Context, onFinished: (List<ClipCandidate>) -> Unit = {}) {
+        _state.update { it.copy(pendingTranslationFailureReason = null) }
+        generateClips(
+            context = context,
+            customProposals = lastPendingCustomProposals,
+            customSourceLabel = lastPendingCustomLabel,
+            allowContinueWithoutTranslation = false,
+            onFinished = onFinished
+        )
+    }
+
+    fun continueGenerationWithoutTranslationSubtitles(context: Context, onFinished: (List<ClipCandidate>) -> Unit = {}) {
+        _state.update { it.copy(pendingTranslationFailureReason = null) }
+        generateClips(
+            context = context,
+            customProposals = lastPendingCustomProposals,
+            customSourceLabel = lastPendingCustomLabel,
+            allowContinueWithoutTranslation = true,
+            onFinished = onFinished
+        )
+    }
+
     fun recordUsageEvent(ev: AiUsageEvent) {
         _state.update { s -> s.copy(aiUsageEvents = (listOf(ev) + s.aiUsageEvents).take(40)) }
     }
@@ -305,6 +332,7 @@ object ClipPipelineController {
                     errorMessage = null,
                     asrErrorDetail = null,
                     pendingAsrFailureReason = null,
+                    pendingTranslationFailureReason = null,
                     burnedSubtitleRiskWarning = null,
                     detectedBurnedTextZone = MediaInspector.BurnedTextZone.NONE
                 )
@@ -350,6 +378,7 @@ object ClipPipelineController {
                         transcriptionInfo = if (sameSource) s.transcriptionInfo else null,
                         asrErrorDetail = null,
                         pendingAsrFailureReason = null,
+                        pendingTranslationFailureReason = null,
                         burnedSubtitleRiskWarning = burnedSubWarn,
                         detectedBurnedTextZone = burnedZone,
                         detectedContentTypeLabel = if (sameSource) s.detectedContentTypeLabel else null,
@@ -395,6 +424,7 @@ object ClipPipelineController {
                 stageDetail = null,
                 retryWaitReason = null,
                 pendingAsrFailureReason = null,
+                pendingTranslationFailureReason = null,
                 phaseMessage = "İşlem iptal edildi. Tamamlanan kontrol noktaları korundu."
             )
         }
@@ -422,10 +452,10 @@ object ClipPipelineController {
     }
 
     /**
-     * Runs the complete isolated V4.5 production pipeline.
+     * Runs the complete isolated V4.5 / V4.6 production pipeline.
      *  - Guarded by AtomicLong job sequence so cancelled/stale runs NEVER corrupt newer state.
-     *  - Clip-scoped AI Turkish polish & 12-language translation (eliminates 922-cue full-video stalls!).
-     *  - Explicit user choice on ASR failure (unless [allowContinueWithoutAsr] is explicitly true).
+     *  - Clip-scoped AI Turkish polish & 4-mode subtitle output (OFF / ORIGINAL / TARGET_ONLY / DUAL).
+     *  - Explicit user choice on ASR or TARGET_ONLY translation failure (zero silent fallback).
      *  - Preserves previous job clips in [jobHistory] and never overwrites older jobs!
      */
     fun generateClips(
@@ -434,6 +464,7 @@ object ClipPipelineController {
         customSourceLabel: String? = null,
         overrideSubtitles: List<SubtitleCue>? = null,
         allowContinueWithoutAsr: Boolean = false,
+        allowContinueWithoutTranslation: Boolean = false,
         allowOutOfRangeShortSource: Boolean = false,
         onFinished: (List<ClipCandidate>) -> Unit = {}
     ) {
@@ -533,6 +564,7 @@ object ClipPipelineController {
                     errorMessage = null,
                     asrErrorDetail = null,
                     pendingAsrFailureReason = null,
+                    pendingTranslationFailureReason = null,
                     detectedContentTypeLabel = null,
                     webcamDetected = false,
                     webcamConfidence = 0f,
@@ -548,6 +580,7 @@ object ClipPipelineController {
 
             try {
                 // Step 1: Source-fingerprinted Resilient Chunked ASR (shared across ALL output aspect ratios!)
+                // V4.6 §7.A: Subtitle OFF still allows optional non-blocking ASR solely for semantic clip selection & SEO!
                 var globalCues = when {
                     overrideSubtitles != null -> SubtitleParser.enforceNonOverlapping(overrideSubtitles)
                     current.globalSubtitlesFingerprint == src.fingerprint && current.globalSubtitles.isNotEmpty() ->
@@ -558,59 +591,90 @@ object ClipPipelineController {
                 var hasRealWordTiming = if (current.globalSubtitlesFingerprint == src.fingerprint) current.hasRealWordTimestamps else globalCues.any { it.hasRealWordTimestamps }
                 var asrErr: String? = null
 
-                if (overrideSubtitles == null && cfg.subtitleStyle.enabled && src.hasAudio && globalCues.isEmpty()) {
-                    if (allowContinueWithoutAsr) {
-                        runWarnings += "Kullanıcı seçimiyle otomatik altyazı atlandı; klipler altyazısız üretiliyor."
-                    } else {
-                        val asrPipeline = AsrPipeline(orchestrator)
-                        val asrRes = asrPipeline.transcribeWithCheckpoints(
-                            sourcePath = src.localFilePath,
-                            sourceFingerprint = src.fingerprint,
-                            durationMs = src.durationMs,
-                            language = cfg.speechLanguage,
-                            checkpointDir = asrCheckpointDir
-                        ) { msg, p ->
-                            updatePhase(appCtx, jobSeq, msg, 0.05f + p * 0.13f, stageDetail = msg)
-                        }
-
-                        if (asrRes.success && asrRes.cues.isNotEmpty()) {
-                            globalCues = SubtitleParser.enforceNonOverlapping(asrRes.cues)
-                            hasRealWordTiming = asrRes.hasRealWordTimestamps
-                            val wordTag = if (hasRealWordTiming) "Gerçek kelime zamanlı" else "Satır zamanlı (tahmini kelime vurgusu)"
-                            trInfo = "${asrRes.providerName ?: "ASR"} · ${asrRes.modelName ?: ""} (${globalCues.size} satır · ${asrRes.succeededChunks}/${asrRes.totalChunks} parça · $wordTag)"
-                            asrErr = asrRes.errorDetail
-                            if (asrErr != null) runWarnings += asrErr
-                            if (asrRes.failedChunkRangesTr.isNotEmpty()) {
-                                runWarnings += "Başarısız ses parçaları: ${asrRes.failedChunkRangesTr.joinToString(", ")}"
-                            }
-
-                            updateIfCurrent(jobSeq) {
-                                it.copy(
-                                    globalSubtitles = globalCues,
-                                    globalSubtitlesFingerprint = src.fingerprint,
-                                    hasRealWordTimestamps = hasRealWordTiming,
-                                    transcriptionInfo = trInfo,
-                                    asrErrorDetail = asrErr,
-                                    lastCheckpointLabel = "ASR tamamlandı (${globalCues.size} satır)"
-                                )
-                            }
+                if (overrideSubtitles == null && src.hasAudio && globalCues.isEmpty()) {
+                    if (cfg.subtitleStyle.enabled) {
+                        if (allowContinueWithoutAsr) {
+                            runWarnings += "Kullanıcı seçimiyle otomatik altyazı atlandı; klipler altyazısız üretiliyor."
                         } else {
-                            asrErr = asrRes.errorDetail ?: "Otomatik konuşma tanıma başarısız oldu veya konuşma algılanamadı."
-                            DiagnosticLogStore.append(appCtx, "ASR", "ASR failed: $asrErr")
-                            ClipProcessingService.stop(appCtx, null)
-                            updateIfCurrent(jobSeq) {
-                                it.copy(
-                                    isBusy = false,
-                                    overallProgress = 0f,
-                                    stageDetail = null,
-                                    retryWaitReason = null,
-                                    asrErrorDetail = asrErr,
-                                    pendingAsrFailureReason = asrErr,
-                                    transcriptionInfo = "Altyazı başarısız — onay bekleniyor",
-                                    phaseMessage = "Altyazı oluşturulamadı. Tekrar deneyebilir, SRT içe aktarabilir veya altyazısız devam edebilirsiniz."
-                                )
+                            val asrPipeline = AsrPipeline(orchestrator)
+                            val asrRes = asrPipeline.transcribeWithCheckpoints(
+                                sourcePath = src.localFilePath,
+                                sourceFingerprint = src.fingerprint,
+                                durationMs = src.durationMs,
+                                language = cfg.speechLanguage,
+                                checkpointDir = asrCheckpointDir
+                            ) { msg, p ->
+                                updatePhase(appCtx, jobSeq, msg, 0.05f + p * 0.13f, stageDetail = msg)
                             }
-                            return@launch
+
+                            if (asrRes.success && asrRes.cues.isNotEmpty()) {
+                                globalCues = SubtitleParser.enforceNonOverlapping(asrRes.cues)
+                                hasRealWordTiming = asrRes.hasRealWordTimestamps
+                                val wordTag = if (hasRealWordTiming) "Gerçek kelime zamanlı" else "Satır zamanlı (tahmini kelime vurgusu)"
+                                trInfo = "${asrRes.providerName ?: "ASR"} · ${asrRes.modelName ?: ""} (${globalCues.size} satır · ${asrRes.succeededChunks}/${asrRes.totalChunks} parça · $wordTag)"
+                                asrErr = asrRes.errorDetail
+                                if (asrErr != null) runWarnings += asrErr
+                                if (asrRes.failedChunkRangesTr.isNotEmpty()) {
+                                    runWarnings += "Başarısız ses parçaları: ${asrRes.failedChunkRangesTr.joinToString(", ")}"
+                                }
+
+                                updateIfCurrent(jobSeq) {
+                                    it.copy(
+                                        globalSubtitles = globalCues,
+                                        globalSubtitlesFingerprint = src.fingerprint,
+                                        hasRealWordTimestamps = hasRealWordTiming,
+                                        transcriptionInfo = trInfo,
+                                        asrErrorDetail = asrErr,
+                                        lastCheckpointLabel = "ASR tamamlandı (${globalCues.size} satır)"
+                                    )
+                                }
+                            } else {
+                                asrErr = asrRes.errorDetail ?: "Otomatik konuşma tanıma başarısız oldu veya konuşma algılanamadı."
+                                DiagnosticLogStore.append(appCtx, "ASR", "ASR failed: $asrErr")
+                                ClipProcessingService.stop(appCtx, null)
+                                updateIfCurrent(jobSeq) {
+                                    it.copy(
+                                        isBusy = false,
+                                        overallProgress = 0f,
+                                        stageDetail = null,
+                                        retryWaitReason = null,
+                                        asrErrorDetail = asrErr,
+                                        pendingAsrFailureReason = asrErr,
+                                        transcriptionInfo = "Altyazı başarısız — onay bekleniyor",
+                                        phaseMessage = "Altyazı oluşturulamadı. Tekrar deneyebilir, SRT içe aktarabilir veya altyazısız devam edebilirsiniz."
+                                    )
+                                }
+                                return@launch
+                            }
+                        }
+                    } else if (!allowContinueWithoutAsr && orchestrator.hasAnyProviderFor(Task.TRANSCRIPTION)) {
+                        // Subtitle OFF: attempt lightweight non-blocking ASR ONLY for semantic clip selection & SEO (never blocks!)
+                        runCatching {
+                            val asrPipeline = AsrPipeline(orchestrator)
+                            val asrRes = asrPipeline.transcribeWithCheckpoints(
+                                sourcePath = src.localFilePath,
+                                sourceFingerprint = src.fingerprint,
+                                durationMs = src.durationMs,
+                                language = cfg.speechLanguage,
+                                checkpointDir = asrCheckpointDir
+                            ) { msg, p ->
+                                updatePhase(appCtx, jobSeq, "Anlam analizi için konuşma okunuyor (altyazı kapalı)…", 0.05f + p * 0.10f, stageDetail = msg)
+                            }
+                            if (asrRes.success && asrRes.cues.isNotEmpty()) {
+                                globalCues = SubtitleParser.enforceNonOverlapping(asrRes.cues)
+                                hasRealWordTiming = asrRes.hasRealWordTimestamps
+                                trInfo = "Anlam analizi transkripti alındı (${globalCues.size} satır · Altyazı çıkışı KAPALI)"
+                                updateIfCurrent(jobSeq) {
+                                    it.copy(
+                                        globalSubtitles = globalCues,
+                                        globalSubtitlesFingerprint = src.fingerprint,
+                                        hasRealWordTimestamps = hasRealWordTiming,
+                                        transcriptionInfo = trInfo
+                                    )
+                                }
+                            }
+                        }.onFailure { err ->
+                            DiagnosticLogStore.append(appCtx, "ASR", "Optional transcript analysis skipped (Subtitle OFF): ${err.message}")
                         }
                     }
                 } else if (overrideSubtitles != null) {
@@ -809,10 +873,18 @@ object ClipPipelineController {
                     runWarnings += "Kaynak süre/hariç tutma koşulları nedeniyle istenen ${cfg.clipCount} yerine ${baseHighlights.size} benzersiz klip seçilebildi (zorla tekrar doldurulmadı)."
                 }
 
-                // Step 3 (V4.5.2 Fast Clip-Scoped Context Disambiguation, Optional AI Polish & Translation):
-                // Only process cues overlapping selected clips (e.g., ~90 cues -> 1-2 fast calls instead of 922 cues -> 24 stalls!)
-                // ALWAYS run offline SubtitleContextDisambiguator (e.g. VPN/Tor protection + user/OCR glossary) even when AI polish is OFF!
-                if (globalCues.isNotEmpty() && baseHighlights.isNotEmpty()) {
+                // Step 3 (V4.5.2 / V4.6 Clip-Scoped 4-Mode Subtitle Processing):
+                // Strictly respects SubtitleOutputMode (OFF / ORIGINAL_ONLY / TARGET_ONLY / DUAL_BILINGUAL):
+                //  - OFF: burns ZERO subtitles, skips polish & translation, leaves globalCues only for highlight/SEO.
+                //  - ORIGINAL_ONLY: runs offline disambiguation + optional Turkish polish; skips translation completely.
+                //  - TARGET_ONLY: runs disambiguation + translation with proper-noun shielding; NEVER silently falls back
+                //    to original language if translation fails (pauses with explicit user choice)!
+                //  - DUAL_BILINGUAL: runs disambiguation + translation; deduplicates identical lines cleanly.
+                val subOutputMode = cfg.subtitleOutputMode
+                if (subOutputMode == com.ravnex.clip.model.SubtitleOutputMode.OFF) {
+                    effectiveSubStyle = effectiveSubStyle.copy(enabled = false)
+                    baseHighlights = baseHighlights.map { it.copy(subtitleStyle = effectiveSubStyle) }
+                } else if (globalCues.isNotEmpty() && baseHighlights.isNotEmpty()) {
                     val selectedIndices = globalCues.indices.filter { idx ->
                         val q = globalCues[idx]
                         baseHighlights.any { clip -> q.endMs > clip.startMs && q.startMs < clip.endMs }
@@ -871,25 +943,98 @@ object ClipPipelineController {
                             polishOut.skippedReason?.let { skip -> runWarnings += skip }
                         }
 
-                        if (cfg.translateTo != LanguageOption.NONE) {
-                            updatePhase(
-                                appCtx,
-                                jobSeq,
-                                "Seçilen klipler ${cfg.translateTo.labelTr} diline çevriliyor (${scopedCues.size} satır)…",
-                                0.275f,
-                                stageDetail = "${cfg.translateTo.nativeLabel} (${scopedCues.size} satır)"
+                        val needsTranslation = subOutputMode == com.ravnex.clip.model.SubtitleOutputMode.TARGET_ONLY ||
+                            subOutputMode == com.ravnex.clip.model.SubtitleOutputMode.DUAL_BILINGUAL
+
+                        if (needsTranslation) {
+                            if (cfg.translateTo == LanguageOption.NONE) {
+                                if (subOutputMode == com.ravnex.clip.model.SubtitleOutputMode.TARGET_ONLY) {
+                                    if (!allowContinueWithoutTranslation) {
+                                        val trErr = "Yalnızca Hedef Dil modu seçili ancak hedef dil belirlenmemiş. Lütfen bir hedef dil seçin veya altyazısız devam edin."
+                                        ClipProcessingService.stop(appCtx, null)
+                                        updateIfCurrent(jobSeq) {
+                                            it.copy(
+                                                isBusy = false,
+                                                overallProgress = 0f,
+                                                stageDetail = null,
+                                                retryWaitReason = null,
+                                                pendingTranslationFailureReason = trErr,
+                                                phaseMessage = "Hedef dil seçilmeden Yalnızca Hedef Dil üretilemez."
+                                            )
+                                        }
+                                        return@launch
+                                    } else {
+                                        effectiveSubStyle = effectiveSubStyle.copy(enabled = false)
+                                        runWarnings += "Hedef dil seçilmediği için kullanıcı onayıyla altyazısız devam edildi."
+                                    }
+                                } else {
+                                    effectiveSubStyle = effectiveSubStyle.copy(translationMode = TranslationDisplayMode.ORIGINAL_ONLY)
+                                    runWarnings += "Çift Dil seçili ancak hedef dil belirlenmediği için yalnızca orijinal dil gösterilecek."
+                                }
+                            } else {
+                                updatePhase(
+                                    appCtx,
+                                    jobSeq,
+                                    "Seçilen klipler ${cfg.translateTo.labelTr} diline çevriliyor (${scopedCues.size} satır)…",
+                                    0.275f,
+                                    stageDetail = "${cfg.translateTo.nativeLabel} (${scopedCues.size} satır)"
+                                )
+                                val trOutcome = translateCuesResilient(
+                                    cues = scopedCues,
+                                    targetLang = cfg.translateTo,
+                                    sourceLang = cfg.speechLanguage,
+                                    orchestrator = orchestrator,
+                                    customGlossaryText = cfg.customGlossaryText,
+                                    ocrTerms = ocrTerms
+                                ) { st ->
+                                    updatePhase(appCtx, jobSeq, st, 0.285f, stageDetail = st)
+                                }
+                                if (trOutcome.succeeded) {
+                                    scopedCues = trOutcome.cues
+                                    cuesModified = true
+                                    trOutcome.providerLabel?.let { lbl ->
+                                        trInfo = "${trInfo.orEmpty()} · Çeviri (${cfg.translateTo.labelTr}): $lbl".trim(' ', '·')
+                                    }
+                                    if (trOutcome.sameLanguageDetected) {
+                                        runWarnings += "Kaynak ve hedef dil aynı (${cfg.translateTo.labelTr}); çift satır tekrarı otomatik engellendi."
+                                    }
+                                } else {
+                                    val trErr = trOutcome.failureReason ?: "${cfg.translateTo.labelTr} çevirisi tamamlanamadı."
+                                    DiagnosticLogStore.append(appCtx, "TRANSLATE", "Translation failed ($subOutputMode -> ${cfg.translateTo.code}): $trErr")
+                                    if (subOutputMode == com.ravnex.clip.model.SubtitleOutputMode.TARGET_ONLY) {
+                                        if (!allowContinueWithoutTranslation) {
+                                            ClipProcessingService.stop(appCtx, null)
+                                            updateIfCurrent(jobSeq) {
+                                                it.copy(
+                                                    isBusy = false,
+                                                    overallProgress = 0f,
+                                                    stageDetail = null,
+                                                    retryWaitReason = null,
+                                                    pendingTranslationFailureReason = trErr,
+                                                    phaseMessage = "Hedef dil çevirisi başarısız oldu. Tekrar deneyebilir veya altyazısız devam edebilirsiniz."
+                                                )
+                                            }
+                                            return@launch
+                                        } else {
+                                            // User explicitly chose to continue without translation -> NEVER leak original language!
+                                            effectiveSubStyle = effectiveSubStyle.copy(enabled = false)
+                                            runWarnings += "Kullanıcı onayıyla çeviri atlandı; orijinal dil sızmaması için klipler altyazısız üretiliyor."
+                                        }
+                                    } else {
+                                        effectiveSubStyle = effectiveSubStyle.copy(translationMode = TranslationDisplayMode.ORIGINAL_ONLY)
+                                        runWarnings += "Çeviri başarısız oldu ($trErr); çift dil yerine yalnızca orijinal altyazı yakılacak."
+                                    }
+                                }
+                            }
+                        } else {
+                            // ORIGINAL_ONLY strictly preserves ORIGINAL_ONLY (never hijacked into DUAL_BILINGUAL!)
+                            effectiveSubStyle = effectiveSubStyle.copy(
+                                enabled = true,
+                                translationMode = TranslationDisplayMode.ORIGINAL_ONLY
                             )
-                            scopedCues = translateCuesResilient(scopedCues, cfg.translateTo, cfg.speechLanguage, orchestrator) { st ->
-                                updatePhase(appCtx, jobSeq, st, 0.285f, stageDetail = st)
-                            }
-                            cuesModified = true
-                            if (effectiveSubStyle.translationMode == TranslationDisplayMode.ORIGINAL_ONLY) {
-                                effectiveSubStyle = effectiveSubStyle.copy(translationMode = TranslationDisplayMode.DUAL_BILINGUAL)
-                            }
                         }
 
                         if (cuesModified) {
-                            // Merge updated clip-scoped cues back into globalCues & re-slice every highlight safely!
                             val mergedGlobal = globalCues.toMutableList()
                             selectedIndices.forEachIndexed { localIdx, globalIdx ->
                                 if (localIdx < scopedCues.size) mergedGlobal[globalIdx] = scopedCues[localIdx]
@@ -908,8 +1053,12 @@ object ClipPipelineController {
                                     transcriptionInfo = trInfo
                                 )
                             }
+                        } else {
+                            baseHighlights = baseHighlights.map { it.copy(subtitleStyle = effectiveSubStyle) }
                         }
                     }
+                } else {
+                    baseHighlights = baseHighlights.map { it.copy(subtitleStyle = effectiveSubStyle) }
                 }
 
                 // Expand highlights across ALL selected output aspect ratios (shared ASR & highlights, distinct per-format outputs!)
@@ -1352,6 +1501,7 @@ object ClipPipelineController {
                         manualBitrateKbps = cfg.manualBitrateKbps,
                         videoCodec = cfg.videoCodec,
                         audioProcessMode = cfg.audioProcessMode,
+                        audioGainDb = cfg.audioGainDb,
                         sourceBitrateBps = src.bitrateBps,
                         cropMode = plan.resolvedMode,
                         faceSafeMargin = cfg.cropSettings.faceSafeMargin,
@@ -1362,7 +1512,8 @@ object ClipPipelineController {
                         enhancement = cfg.enhancement,
                         allowMultiPanel = layoutPolicy.allowMultiPanel,
                         allowGamingWebcamPanel = layoutPolicy.allowGamingWebcamPanel,
-                        allowBlurBackground = layoutPolicy.allowBlurBackground
+                        allowBlurBackground = layoutPolicy.allowBlurBackground,
+                        partBadgeLabel = if (clip.burnPartBadgeOnVideo) clip.resolvedPartLabel else null
                     )
                 ) { p ->
                     val cp = 0.25f + p * 0.75f
@@ -1529,6 +1680,7 @@ object ClipPipelineController {
                         manualBitrateKbps = cfg.manualBitrateKbps,
                         videoCodec = cfg.videoCodec,
                         audioProcessMode = cfg.audioProcessMode,
+                        audioGainDb = cfg.audioGainDb,
                         sourceBitrateBps = src.bitrateBps,
                         cropMode = plan.resolvedMode,
                         faceSafeMargin = cfg.cropSettings.faceSafeMargin,
@@ -1539,7 +1691,8 @@ object ClipPipelineController {
                         enhancement = cfg.enhancement,
                         allowMultiPanel = layoutPolicy.allowMultiPanel,
                         allowGamingWebcamPanel = layoutPolicy.allowGamingWebcamPanel,
-                        allowBlurBackground = layoutPolicy.allowBlurBackground
+                        allowBlurBackground = layoutPolicy.allowBlurBackground,
+                        partBadgeLabel = if (safeEdited.burnPartBadgeOnVideo) safeEdited.resolvedPartLabel else null
                     )
                 ) { p ->
                     updateIfCurrent(jobSeq) { s ->
@@ -1551,6 +1704,7 @@ object ClipPipelineController {
                 }
                 if (isCurrentJob(jobSeq)) activeRenderEngine = null
 
+                val hasPriorWorkingMp4 = safeEdited.outputFile?.exists() == true && (safeEdited.outputFile?.length() ?: 0L) > 1024L
                 val updatedClip = if (res.success && res.outputFile != null) {
                     val coverFile = safeEdited.coverImageFile ?: File(
                         File(JobHistoryStore.jobDir(appCtx, jobId), "covers").apply { mkdirs() },
@@ -1573,6 +1727,14 @@ object ClipPipelineController {
                         progress = 1f,
                         errorMessage = null
                     )
+                } else if (hasPriorWorkingMp4) {
+                    // V4.6 Safe Re-Render: never overwrite/destroy a working MP4 if re-export fails!
+                    runCatching { outFile.delete() }
+                    safeEdited.copy(
+                        status = ClipStatus.READY,
+                        progress = 1f,
+                        errorMessage = "Yeniden işleme başarısız (önceki MP4 korundu): ${res.errorMessage}"
+                    )
                 } else {
                     safeEdited.copy(status = ClipStatus.FAILED, progress = 0f, errorMessage = res.errorMessage)
                 }
@@ -1584,6 +1746,7 @@ object ClipPipelineController {
                         overallProgress = 1f,
                         jobHistory = newHistory,
                         phaseMessage = if (res.success) "Klip ${safeEdited.index} güncellendi ✓" else "Klip ${safeEdited.index} hatası: ${res.errorMessage}",
+                        toastMessage = if (!res.success && hasPriorWorkingMp4) "Yeniden işleme başarısız oldu; önceki çalışan MP4 korundu." else s.toastMessage,
                         clips = s.clips.map { if (it.id == safeEdited.id) updatedClip else it }
                     )
                 }
@@ -1591,11 +1754,21 @@ object ClipPipelineController {
                 withContext(Dispatchers.Main) { onDone(res.success) }
             } catch (e: Exception) {
                 ClipProcessingService.stop(appCtx, null)
+                val hasPriorWorkingMp4 = safeEdited.outputFile?.exists() == true && (safeEdited.outputFile?.length() ?: 0L) > 1024L
+                val restoredClip = if (hasPriorWorkingMp4) {
+                    safeEdited.copy(
+                        status = ClipStatus.READY,
+                        progress = 1f,
+                        errorMessage = "Yeniden işleme başarısız (önceki MP4 korundu): ${e.message}"
+                    )
+                } else {
+                    safeEdited.copy(status = ClipStatus.FAILED, errorMessage = e.message)
+                }
                 updateIfCurrent(jobSeq) { s ->
                     s.copy(
                         isBusy = false,
                         phaseMessage = "Yeniden işleme hatası: ${e.message}",
-                        clips = s.clips.map { if (it.id == safeEdited.id) safeEdited.copy(status = ClipStatus.FAILED, errorMessage = e.message) else it }
+                        clips = s.clips.map { if (it.id == safeEdited.id) restoredClip else it }
                     )
                 }
                 withContext(Dispatchers.Main) { onDone(false) }
@@ -1661,33 +1834,119 @@ object ClipPipelineController {
         }
     }
 
+    data class TranslationOutcome(
+        val cues: List<SubtitleCue>,
+        val succeeded: Boolean,
+        val providerLabel: String? = null,
+        val failureReason: String? = null,
+        val sameLanguageDetected: Boolean = false
+    )
+
     /** Translates a single clip's subtitles on-demand using AI Orchestrator or free offline ML Kit Translate. */
     suspend fun translateSingleClipCues(
         context: Context,
         cues: List<SubtitleCue>,
         targetLang: LanguageOption
     ): List<SubtitleCue> = withContext(Dispatchers.IO) {
+        val cfg = _state.value.config
         val orchestrator = AIOrchestrator(ApiKeyStore(context.applicationContext), onUsageEvent = { recordUsageEvent(it) })
-        translateCuesResilient(cues, targetLang, _state.value.config.speechLanguage, orchestrator) {}
+        translateCuesResilient(
+            cues = cues,
+            targetLang = targetLang,
+            sourceLang = cfg.speechLanguage,
+            orchestrator = orchestrator,
+            customGlossaryText = cfg.customGlossaryText
+        ) {}.cues
     }
 
-    private suspend fun translateCuesResilient(
+    internal suspend fun translateCuesResilient(
         cues: List<SubtitleCue>,
         targetLang: LanguageOption,
         sourceLang: String,
         orchestrator: AIOrchestrator,
+        customGlossaryText: String = "",
+        ocrTerms: List<String> = emptyList(),
         onStatus: (String) -> Unit
-    ): List<SubtitleCue> {
-        if (cues.isEmpty() || targetLang == LanguageOption.NONE) return cues
+    ): TranslationOutcome {
+        if (cues.isEmpty()) {
+            return TranslationOutcome(cues = cues, succeeded = true, providerLabel = "Boş")
+        }
+        if (targetLang == LanguageOption.NONE) {
+            return TranslationOutcome(
+                cues = cues,
+                succeeded = false,
+                failureReason = "Hedef çeviri dili seçilmedi."
+            )
+        }
+        val normSrc = sourceLang.trim().lowercase().substringBefore('-').substringBefore('_')
+        if (normSrc.isNotBlank() && normSrc != "auto" && normSrc == targetLang.baseIsoCode.lowercase()) {
+            val mirrored = cues.map { it.copy(translatedText = it.text) }
+            return TranslationOutcome(
+                cues = mirrored,
+                succeeded = true,
+                providerLabel = "Aynı Dil (${targetLang.labelTr})",
+                sameLanguageDetected = true
+            )
+        }
+
+        val errors = mutableListOf<String>()
         if (orchestrator.hasAnyProviderFor(Task.TRANSLATION)) {
-            runCatching {
+            val aiRes = runCatching {
                 onStatus("AI ile ${targetLang.labelTr} çevirisi yapılıyor…")
-                return orchestrator.translateSubtitles(cues, targetLang).first
+                orchestrator.translateSubtitles(
+                    cues = cues,
+                    targetLanguage = targetLang,
+                    customGlossaryText = customGlossaryText,
+                    ocrTerms = ocrTerms
+                )
+            }
+            if (aiRes.isSuccess) {
+                val (translated, provRes) = aiRes.getOrThrow()
+                if (translated.any { !it.translatedText.isNullOrBlank() }) {
+                    return TranslationOutcome(
+                        cues = translated,
+                        succeeded = true,
+                        providerLabel = provRes.provider.displayName
+                    )
+                } else {
+                    errors += "AI çeviri boş döndü (${provRes.provider.displayName})"
+                }
+            } else {
+                errors += "AI çeviri: ${aiRes.exceptionOrNull()?.message ?: "hatası"}"
             }
         }
-        return runCatching {
-            OnDeviceTranslator.translateCues(cues, targetLang, sourceLang, onStatus)
-        }.getOrElse { cues }
+
+        val parsedGlossary = com.ravnex.clip.subtitle.SubtitleContextDisambiguator.parseCustomGlossary(customGlossaryText)
+        val offlineRes = runCatching {
+            OnDeviceTranslator.translateCues(
+                cues = cues,
+                targetLanguage = targetLang,
+                sourceLangHint = sourceLang,
+                customGlossary = parsedGlossary,
+                ocrTerms = ocrTerms,
+                onStatus = onStatus
+            )
+        }
+        if (offlineRes.isSuccess) {
+            val translated = offlineRes.getOrThrow()
+            if (translated.any { !it.translatedText.isNullOrBlank() }) {
+                return TranslationOutcome(
+                    cues = translated,
+                    succeeded = true,
+                    providerLabel = "Cihaz İçi ML Kit Çeviri"
+                )
+            } else {
+                errors += "Cihaz içi çeviri boş döndü"
+            }
+        } else {
+            errors += "Cihaz içi çeviri: ${offlineRes.exceptionOrNull()?.message ?: "model indirilemedi veya çevrimdışı"}"
+        }
+
+        return TranslationOutcome(
+            cues = cues,
+            succeeded = false,
+            failureReason = errors.joinToString(" · ").ifBlank { "Çeviri tamamlanamadı." }
+        )
     }
 
     /** Retries a single failed clip cleanly without re-running the entire multi-clip job! */

@@ -471,23 +471,70 @@ object SubtitleParser {
         return enforceNonOverlapping(sliced, maxEndMs = clipDur)
     }
 
-    fun toSrt(cues: List<SubtitleCue>, useTranslated: Boolean = false): String = buildString {
-        enforceNonOverlapping(cues).forEachIndexed { idx, cue ->
-            val content = if (useTranslated && !cue.translatedText.isNullOrBlank()) cue.translatedText else cue.text
-            append(idx + 1).append('\n')
-            append(formatSrtTime(cue.startMs)).append(" --> ").append(formatSrtTime(cue.endMs)).append('\n')
-            append(content.trim()).append("\n\n")
+    fun toSrt(cues: List<SubtitleCue>, useTranslated: Boolean = false): String =
+        toSrtForMode(
+            cues = cues,
+            mode = if (useTranslated) com.ravnex.clip.model.TranslationDisplayMode.TRANSLATED_ONLY
+            else com.ravnex.clip.model.TranslationDisplayMode.ORIGINAL_ONLY,
+            allowOriginalFallbackOnMissingTranslation = true
+        )
+
+    fun toSrtForMode(
+        cues: List<SubtitleCue>,
+        mode: com.ravnex.clip.model.TranslationDisplayMode,
+        allowOriginalFallbackOnMissingTranslation: Boolean = false
+    ): String = buildString {
+        var idx = 1
+        enforceNonOverlapping(cues).forEach { cue ->
+            val content = resolveExportLineForMode(cue, mode, allowOriginalFallbackOnMissingTranslation)
+            if (content.isNotBlank()) {
+                append(idx++).append('\n')
+                append(formatSrtTime(cue.startMs)).append(" --> ").append(formatSrtTime(cue.endMs)).append('\n')
+                append(content).append("\n\n")
+            }
         }
     }
 
     /** Exports valid UTF-8 WebVTT with strictly monotonic, clip-relative zero-based timestamps. */
-    fun toVtt(cues: List<SubtitleCue>, useTranslated: Boolean = false): String = buildString {
+    fun toVtt(cues: List<SubtitleCue>, useTranslated: Boolean = false): String =
+        toVttForMode(
+            cues = cues,
+            mode = if (useTranslated) com.ravnex.clip.model.TranslationDisplayMode.TRANSLATED_ONLY
+            else com.ravnex.clip.model.TranslationDisplayMode.ORIGINAL_ONLY,
+            allowOriginalFallbackOnMissingTranslation = true
+        )
+
+    fun toVttForMode(
+        cues: List<SubtitleCue>,
+        mode: com.ravnex.clip.model.TranslationDisplayMode,
+        allowOriginalFallbackOnMissingTranslation: Boolean = false
+    ): String = buildString {
         append("WEBVTT\n\n")
-        enforceNonOverlapping(cues).forEachIndexed { idx, cue ->
-            val content = if (useTranslated && !cue.translatedText.isNullOrBlank()) cue.translatedText else cue.text
-            append(idx + 1).append('\n')
-            append(formatVttTime(cue.startMs)).append(" --> ").append(formatVttTime(cue.endMs)).append('\n')
-            append(content.trim()).append("\n\n")
+        var idx = 1
+        enforceNonOverlapping(cues).forEach { cue ->
+            val content = resolveExportLineForMode(cue, mode, allowOriginalFallbackOnMissingTranslation)
+            if (content.isNotBlank()) {
+                append(idx++).append('\n')
+                append(formatVttTime(cue.startMs)).append(" --> ").append(formatVttTime(cue.endMs)).append('\n')
+                append(content).append("\n\n")
+            }
+        }
+    }
+
+    private fun resolveExportLineForMode(
+        cue: SubtitleCue,
+        mode: com.ravnex.clip.model.TranslationDisplayMode,
+        allowOriginalFallback: Boolean
+    ): String = when (mode) {
+        com.ravnex.clip.model.TranslationDisplayMode.ORIGINAL_ONLY -> cue.text.trim()
+        com.ravnex.clip.model.TranslationDisplayMode.TRANSLATED_ONLY -> {
+            val tr = cue.translatedText?.trim().orEmpty()
+            if (tr.isNotEmpty()) tr else if (allowOriginalFallback) cue.text.trim() else ""
+        }
+        com.ravnex.clip.model.TranslationDisplayMode.DUAL_BILINGUAL -> {
+            val orig = cue.text.trim()
+            val tr = cue.translatedText?.trim().orEmpty()
+            if (tr.isNotEmpty() && !tr.equals(orig, ignoreCase = true)) "$orig\n$tr" else orig
         }
     }
 

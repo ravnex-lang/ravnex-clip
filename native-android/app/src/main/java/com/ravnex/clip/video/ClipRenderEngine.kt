@@ -60,6 +60,8 @@ data class ClipRenderRequest(
     val manualBitrateKbps: Int? = null,
     val videoCodec: VideoCodecPreference = VideoCodecPreference.H264_COMPATIBLE,
     val audioProcessMode: AudioProcessMode = AudioProcessMode.SPEECH_NORMALIZE_LIMITER,
+    /** V4.6 Fine audio output gain in dB [-6.0..+6.0] (default 0.0 = unity). */
+    val audioGainDb: Float = 0.0f,
     val sourceBitrateBps: Long = 0L,
     val cropMode: CropMode = CropMode.SMART_AUTO,
     val faceSafeMargin: Float = 0.36f,
@@ -74,8 +76,42 @@ data class ClipRenderRequest(
     /** V4.5.2 Final renderer-level LayoutPolicy guards (prevents ANY forbidden multi-panel or blur draw!). */
     val allowMultiPanel: Boolean = true,
     val allowGamingWebcamPanel: Boolean = true,
-    val allowBlurBackground: Boolean = true
+    val allowBlurBackground: Boolean = true,
+    /** V4.6 Opt-in Part badge burned on video top-left ONLY when non-blank (default null = never drawn). */
+    val partBadgeLabel: String? = null
 )
+
+/**
+ * Pure-Kotlin reference math matching `ClipRenderEngine`'s GLSL `VIDEO_FS` color pipeline 1:1
+ * so exposure, white-balance temperature, contrast, saturation, and neutral OFF identity are JVM-verifiable.
+ */
+object VideoColorMath {
+    fun applyPixel(r: Float, g: Float, b: Float, config: EnhancementConfig): FloatArray {
+        if (!config.enabled) return floatArrayOf(r.coerceIn(0f, 1f), g.coerceIn(0f, 1f), b.coerceIn(0f, 1f))
+        val expGain = Math.pow(2.0, config.exposure.coerceIn(-0.25f, 0.25f).toDouble()).toFloat()
+        val temp = config.temperature.coerceIn(-0.20f, 0.20f)
+        val contrast = config.contrast.coerceIn(0.8f, 1.35f)
+        val sat = config.saturation.coerceIn(0.6f, 1.45f)
+
+        var cr = (r * expGain).coerceIn(0f, 1f)
+        var cg = (g * expGain).coerceIn(0f, 1f)
+        var cb = (b * expGain).coerceIn(0f, 1f)
+
+        cr = (cr * (1f + temp * 0.42f)).coerceIn(0f, 1f)
+        cg = (cg * (1f + temp * 0.06f)).coerceIn(0f, 1f)
+        cb = (cb * (1f - temp * 0.42f)).coerceIn(0f, 1f)
+
+        cr = ((cr - 0.5f) * contrast + 0.5f).coerceIn(0f, 1f)
+        cg = ((cg - 0.5f) * contrast + 0.5f).coerceIn(0f, 1f)
+        cb = ((cb - 0.5f) * contrast + 0.5f).coerceIn(0f, 1f)
+
+        val luma = cr * 0.299f + cg * 0.587f + cb * 0.114f
+        cr = (luma + (cr - luma) * sat).coerceIn(0f, 1f)
+        cg = (luma + (cg - luma) * sat).coerceIn(0f, 1f)
+        cb = (luma + (cb - luma) * sat).coerceIn(0f, 1f)
+        return floatArrayOf(cr, cg, cb)
+    }
+}
 
 data class ClipRenderResult(
     val success: Boolean,
@@ -88,12 +124,12 @@ data class ClipRenderResult(
 )
 
 /**
- * Production V4.2 / V4.5.2 Multi-Format OpenGL ES 2.0 + EGL + MediaCodec + MediaMuxer Video Studio Engine.
+ * Production V4.2 / V4.5.2 / V4.6 Multi-Format OpenGL ES 2.0 + EGL + MediaCodec + MediaMuxer Video Studio Engine.
  * Supports 9:16, 16:9, 1:1, 4:5, 4:3, 3:4, 21:9, Original & Custom even dimensions,
  * exact CFR FPS (24/30/45/60 + optional 90/120), BT.709 SDR, H.264 + optional HW H.265,
- * V4.2 exact source-PTS-coupled crop/shot switching (0 cross-shot texture/ROI leakage across CFR/VFR/duplicates),
- * V4.5.2 last-line GPU layout policy guard (zero forbidden multi-panel or blur frames),
- * Fixed-Size natural-paginated Turkish subtitle burn-in, and selectable audio processing.
+ * V4.2 exact source-PTS-coupled crop/shot switching, V4.5.2 GPU layout policy guard,
+ * V4.6 GPU color profiles (exposure/temperature/denoise/sharpness/contrast/saturation),
+ * 4-mode Turkish/multilingual subtitle burn-in, optional Part badge, and selectable local audio DSP.
  */
 class ClipRenderEngine {
 
@@ -287,7 +323,8 @@ class ClipRenderEngine {
                 val rawAudioFmt = extractor.getTrackFormat(aTrack)
                 val aMime = rawAudioFmt.getString(MediaFormat.KEY_MIME).orEmpty()
                 val canPassthroughAac = aMime.equals(MediaFormat.MIMETYPE_AUDIO_AAC, ignoreCase = true) && rawAudioFmt.containsKey("csd-0")
-                val wantsDsp = req.audioProcessMode != AudioProcessMode.ORIGINAL_PASSTHROUGH
+                val wantsDsp = req.audioProcessMode != AudioProcessMode.ORIGINAL_PASSTHROUGH ||
+                    kotlin.math.abs(req.audioGainDb) >= 0.05f
 
                 if (!wantsDsp && canPassthroughAac) {
                     audioSourcePath = req.sourcePath
@@ -307,7 +344,9 @@ class ClipRenderEngine {
                         bitrateBps = 192_000,
                         forceMono = false,
                         applySoftLimiter = useLimiter,
-                        clarityDenoise = useClarity
+                        clarityDenoise = useClarity,
+                        audioProcessMode = req.audioProcessMode,
+                        audioGainDb = req.audioGainDb
                     )
                     if (okTranscode) {
                         tempTranscodedAudio = tmpAac
@@ -553,7 +592,8 @@ class ClipRenderEngine {
                     kf = kf,
                     cues = preparedCues,
                     clipTimeMs = outTMs,
-                    enhancement = req.enhancement
+                    enhancement = req.enhancement,
+                    partBadgeLabel = req.partBadgeLabel
                 )
                 if (gpuFallbackHit) {
                     gpuSafetyFallbackCount++
@@ -839,6 +879,7 @@ class ClipRenderEngine {
         private val uCropRect: Int
         private val uBlurAmount: Int
         private val uEnhanceParams: Int
+        private val uColorParams: Int
         private val uTexelSize: Int
         private val uQuadBounds: Int
         private val uMaskParams: Int
@@ -903,6 +944,7 @@ class ClipRenderEngine {
             uCropRect = GLES20.glGetUniformLocation(videoProgram, "uCropRect")
             uBlurAmount = GLES20.glGetUniformLocation(videoProgram, "uBlurAmount")
             uEnhanceParams = GLES20.glGetUniformLocation(videoProgram, "uEnhanceParams")
+            uColorParams = GLES20.glGetUniformLocation(videoProgram, "uColorParams")
             uTexelSize = GLES20.glGetUniformLocation(videoProgram, "uTexelSize")
             uQuadBounds = GLES20.glGetUniformLocation(videoProgram, "uQuadBounds")
             uMaskParams = GLES20.glGetUniformLocation(videoProgram, "uMaskParams")
@@ -928,7 +970,8 @@ class ClipRenderEngine {
             kf: CropKeyframe,
             cues: List<SubtitleCue>,
             clipTimeMs: Long,
-            enhancement: EnhancementConfig
+            enhancement: EnhancementConfig,
+            partBadgeLabel: String? = null
         ): Boolean {
             var gpuFallbackHit = false
             GLES20.glViewport(0, 0, outW, outH)
@@ -945,9 +988,13 @@ class ClipRenderEngine {
             GLES20.glUniformMatrix4fv(uTexMatrix, 1, false, effectiveMatrix, 0)
             GLES20.glUniform2f(uTexelSize, 1f / outW.toFloat(), 1f / outH.toFloat())
 
-            val sharp = if (enhancement.enabled) enhancement.sharpness else 0f
-            val contrast = if (enhancement.enabled) enhancement.contrast else 1f
-            val sat = if (enhancement.enabled) enhancement.saturation else 1f
+            val sharp = if (enhancement.enabled) enhancement.sharpness.coerceIn(0f, 0.6f) else 0f
+            val contrast = if (enhancement.enabled) enhancement.contrast.coerceIn(0.8f, 1.35f) else 1f
+            val sat = if (enhancement.enabled) enhancement.saturation.coerceIn(0.6f, 1.45f) else 1f
+            val exposure = if (enhancement.enabled) enhancement.exposure.coerceIn(-0.25f, 0.25f) else 0f
+            val temp = if (enhancement.enabled) enhancement.temperature.coerceIn(-0.20f, 0.20f) else 0f
+            val denoise = if (enhancement.enabled) enhancement.denoiseStrength.coerceIn(0f, 0.35f) else 0f
+            GLES20.glUniform3f(uColorParams, exposure, temp, denoise)
 
             val effectiveMode = kf.activeMode ?: cropMode
 
@@ -1191,36 +1238,45 @@ class ClipRenderEngine {
                 }
             }
 
-            // Pass 3: Burn-in crisp independently centered Turkish subtitles (cached GPU texture, strictly cleared on gaps)
-            if (subtitleRenderer.style.enabled && cues.isNotEmpty()) {
-                val activeCue = subtitleRenderer.findActiveCue(cues, clipTimeMs)
-                if (activeCue != null) {
-                    val useWordAnim = subtitleRenderer.style.wordHighlightAnimation ||
+            // Pass 3: Burn-in crisp 4-mode subtitles and/or opt-in Part badge (cached GPU texture, strictly cleared on gaps)
+            val activeCue = if (subtitleRenderer.style.enabled && cues.isNotEmpty()) {
+                subtitleRenderer.findActiveCue(cues, clipTimeMs)
+            } else null
+            val hasBadge = !partBadgeLabel.isNullOrBlank()
+            if (activeCue != null || hasBadge) {
+                val useWordAnim = activeCue != null &&
+                    (subtitleRenderer.style.wordHighlightAnimation ||
                         subtitleRenderer.style.animation == SubtitleAnimation.WORD_HIGHLIGHT ||
-                        subtitleRenderer.style.animation == SubtitleAnimation.KARAOKE_POP
-                    val activeWordIdx = if (useWordAnim && activeCue.words.isNotEmpty()) {
-                        activeCue.words.indexOfFirst { clipTimeMs in it.startMs..it.endMs }
-                            .takeIf { it >= 0 }
-                            ?: activeCue.words.indexOfLast { clipTimeMs >= it.startMs }.coerceAtLeast(-1)
-                    } else -1
-                    val fadeBucket = if (subtitleRenderer.style.animation == SubtitleAnimation.SOFT_FADE) {
-                        ((clipTimeMs - activeCue.startMs).coerceAtLeast(0L) / 30L).coerceIn(0L, 5L)
-                    } else 5L
-                    val cacheKey = "${activeCue.id}|${activeCue.text}|${activeCue.translatedText}|$activeWordIdx|$fadeBucket"
-                    if (cacheKey != lastSubtitleKey || !hasSubtitleTexture) {
-                        subtitleBitmap = subtitleRenderer.renderToBitmap(outW, outH, activeCue, clipTimeMs, subtitleBitmap)
-                        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
-                        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, subtitleTextureId)
-                        GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, subtitleBitmap, 0)
-                        lastSubtitleKey = cacheKey
-                        hasSubtitleTexture = true
-                    }
-                    drawSubtitleOverlay()
-                } else {
-                    // Explicit clear on silence gap so previous subtitle never bleeds or stacks
-                    lastSubtitleKey = ""
-                    hasSubtitleTexture = false
+                        subtitleRenderer.style.animation == SubtitleAnimation.KARAOKE_POP)
+                val activeWordIdx = if (useWordAnim && activeCue != null && activeCue.words.isNotEmpty()) {
+                    activeCue.words.indexOfFirst { clipTimeMs in it.startMs..it.endMs }
+                        .takeIf { it >= 0 }
+                        ?: activeCue.words.indexOfLast { clipTimeMs >= it.startMs }.coerceAtLeast(-1)
+                } else -1
+                val fadeBucket = if (activeCue != null && subtitleRenderer.style.animation == SubtitleAnimation.SOFT_FADE) {
+                    ((clipTimeMs - activeCue.startMs).coerceAtLeast(0L) / 30L).coerceIn(0L, 5L)
+                } else 5L
+                val cacheKey = "${activeCue?.id ?: "NONE"}|${activeCue?.text ?: ""}|${activeCue?.translatedText ?: ""}|$activeWordIdx|$fadeBucket|${partBadgeLabel ?: ""}"
+                if (cacheKey != lastSubtitleKey || !hasSubtitleTexture) {
+                    subtitleBitmap = subtitleRenderer.renderToBitmap(
+                        width = outW,
+                        height = outH,
+                        cue = activeCue,
+                        clipTimeMs = clipTimeMs,
+                        reusableBitmap = subtitleBitmap,
+                        partBadgeLabel = partBadgeLabel
+                    )
+                    GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+                    GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, subtitleTextureId)
+                    GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, subtitleBitmap, 0)
+                    lastSubtitleKey = cacheKey
+                    hasSubtitleTexture = true
                 }
+                drawSubtitleOverlay()
+            } else {
+                // Explicit clear on silence gap so previous subtitle never bleeds or stacks
+                lastSubtitleKey = ""
+                hasSubtitleTexture = false
             }
             return gpuFallbackHit
         }
@@ -1392,6 +1448,7 @@ class ClipRenderEngine {
                 uniform samplerExternalOES sTexture;
                 uniform float uBlurAmount;
                 uniform vec3 uEnhanceParams;
+                uniform vec3 uColorParams;
                 uniform vec2 uTexelSize;
                 uniform vec3 uMaskParams;
                 varying vec2 vTexCoord;
@@ -1438,15 +1495,30 @@ class ClipRenderEngine {
                         col.rgb *= 0.52;
                     } else {
                         col = texture2D(sTexture, vTexCoord);
+                        float denoise = uColorParams.z;
                         float sharp = uEnhanceParams.x;
-                        if (sharp > 0.01) {
+                        if (denoise > 0.01 || sharp > 0.01) {
                             vec2 t = uTexelSize * 1.25;
                             vec3 n = texture2D(sTexture, vTexCoord + vec2(0.0, t.y)).rgb;
                             vec3 s = texture2D(sTexture, vTexCoord - vec2(0.0, t.y)).rgb;
                             vec3 e = texture2D(sTexture, vTexCoord + vec2(t.x, 0.0)).rgb;
                             vec3 w = texture2D(sTexture, vTexCoord - vec2(t.x, 0.0)).rgb;
                             vec3 blurAvg = (n + s + e + w) * 0.25;
-                            col.rgb = clamp(col.rgb + (col.rgb - blurAvg) * sharp, 0.0, 1.0);
+                            if (denoise > 0.01) {
+                                float edge = clamp(length(col.rgb - blurAvg) * 5.0, 0.0, 1.0);
+                                col.rgb = mix(col.rgb, blurAvg, denoise * (1.0 - edge));
+                            }
+                            if (sharp > 0.01) {
+                                col.rgb = clamp(col.rgb + (col.rgb - blurAvg) * sharp, 0.0, 1.0);
+                            }
+                        }
+                        float exposure = uColorParams.x;
+                        if (abs(exposure) > 0.001) {
+                            col.rgb = clamp(col.rgb * exp2(exposure), 0.0, 1.0);
+                        }
+                        float temp = uColorParams.y;
+                        if (abs(temp) > 0.001) {
+                            col.rgb = clamp(col.rgb * vec3(1.0 + temp * 0.42, 1.0 + temp * 0.06, 1.0 - temp * 0.42), 0.0, 1.0);
                         }
                         float contrast = uEnhanceParams.y;
                         float sat = uEnhanceParams.z;

@@ -171,8 +171,15 @@ object AudioExtractor {
         bitrateBps: Int = 128_000,
         forceMono: Boolean = true,
         applySoftLimiter: Boolean = true,
-        clarityDenoise: Boolean = false
+        clarityDenoise: Boolean = false,
+        audioProcessMode: com.ravnex.clip.model.AudioProcessMode? = null,
+        audioGainDb: Float = 0.0f
     ): Boolean {
+        val effectiveMode = audioProcessMode ?: when {
+            clarityDenoise -> com.ravnex.clip.model.AudioProcessMode.SPEECH_CLARITY_DENOISE
+            applySoftLimiter -> com.ravnex.clip.model.AudioProcessMode.SPEECH_NORMALIZE_LIMITER
+            else -> com.ravnex.clip.model.AudioProcessMode.ORIGINAL_PASSTHROUGH
+        }
         val extractor = MediaExtractor()
         var decoder: MediaCodec? = null
         var encoder: MediaCodec? = null
@@ -241,9 +248,7 @@ object AudioExtractor {
                             val pcm = ByteArray(decInfo.size)
                             decBuf.get(pcm)
                             val monoOrStereo = if (forceMono && inChannels > 1) downmixToMono(pcm, inChannels) else pcm
-                            if (applySoftLimiter || clarityDenoise) {
-                                applySoftPeakLimiterInPlace(monoOrStereo, clarityDenoise = clarityDenoise)
-                            }
+                            applyAudioDspInPlace(monoOrStereo, mode = effectiveMode, gainDb = audioGainDb)
 
                             var pos = 0
                             while (pos < monoOrStereo.size) {
@@ -350,17 +355,41 @@ object AudioExtractor {
     }
 
     /**
-     * V4 Speech-Safe Audio Cleaner, Gentle Denoise & Soft-Knee Limiter:
-     *  1. Removes DC offset bias cleanly.
-     *  2. When [clarityDenoise] is true, applies a light 1-pole high-pass rumble filter (~85 Hz)
-     *     and soft downward expander on quiet room-hiss segments (< 0.018 RMS) without robotic distortion.
-     *  3. Applies gentle noise-gated speech leveling (up to +4.3 dB max).
-     *  4. Smoothly limits hot peaks above 0.82 full scale via tanh knee toward 0.96.
+     * V4 / V4.6 Local PCM Speech-Safe Audio Cleaner, Broadcast Leveler & Soft-Knee Limiter:
+     *  - `ORIGINAL_PASSTHROUGH` with `|gainDb| < 0.05`: exact bit-identical no-op!
+     *  - `SPEECH_NORMALIZE_LIMITER`: DC removal + noise-gated speech leveling + soft-knee limiter (<= 0.96).
+     *  - `SPEECH_CLARITY_DENOISE`: DC removal + ~100 Hz HPF rumble filter + quiet room-hiss attenuation + speech leveling + limiter.
+     *  - `BALANCED_BROADCAST`: DC removal + gentle ~70 Hz HPF + smooth -16 dBFS broadcast leveling + subtle vocal clarity emphasis + tight 0.95 soft-knee limiter.
      */
-    private fun applySoftPeakLimiterInPlace(pcm: ByteArray, clarityDenoise: Boolean = false) {
+    internal fun applyAudioDspInPlace(
+        pcm: ByteArray,
+        mode: com.ravnex.clip.model.AudioProcessMode = com.ravnex.clip.model.AudioProcessMode.SPEECH_NORMALIZE_LIMITER,
+        gainDb: Float = 0.0f
+    ) {
+        val clampedGainDb = gainDb.coerceIn(-6.0f, 6.0f)
+        if (mode == com.ravnex.clip.model.AudioProcessMode.ORIGINAL_PASSTHROUGH && kotlin.math.abs(clampedGainDb) < 0.05f) {
+            return
+        }
         val buf = ByteBuffer.wrap(pcm).order(ByteOrder.LITTLE_ENDIAN)
         val count = pcm.size / 2
         if (count < 4) return
+
+        val userGain = Math.pow(10.0, clampedGainDb / 20.0)
+        if (mode == com.ravnex.clip.model.AudioProcessMode.ORIGINAL_PASSTHROUGH) {
+            val knee = 0.86
+            val ceiling = 0.96
+            val head = ceiling - knee
+            for (i in 0 until count) {
+                val scaled = (buf.getShort(i * 2) / 32768.0) * userGain
+                val absN = kotlin.math.abs(scaled)
+                val finalNorm = if (absN > knee) {
+                    val limited = knee + head * kotlin.math.tanh((absN - knee) / head)
+                    if (scaled < 0.0) -limited else limited
+                } else scaled
+                buf.putShort(i * 2, (finalNorm * 32767.0).toInt().coerceIn(-32768, 32767).toShort())
+            }
+            return
+        }
 
         var sum = 0.0
         var sumSq = 0.0
@@ -372,29 +401,40 @@ object AudioExtractor {
         val dc = sum / count
         val rms = sqrt((sumSq / count - dc * dc).coerceAtLeast(0.0))
 
-        // Noise-gated gentle makeup gain OR subtle noise-floor attenuation in clarity mode
-        val gain = when {
-            clarityDenoise && rms < 0.018 -> 0.58 // Gentle -4.7 dB room-tone hush during silence
+        val isClarity = mode == com.ravnex.clip.model.AudioProcessMode.SPEECH_CLARITY_DENOISE
+        val isBroadcast = mode == com.ravnex.clip.model.AudioProcessMode.BALANCED_BROADCAST
+
+        val autoGain = when {
+            isClarity && rms < 0.018 -> 0.58 // Gentle -4.7 dB room-tone hush during silence
+            isBroadcast && rms < 0.015 -> 0.72 // Gentle floor control without pumping
+            isBroadcast && rms >= 0.015 -> (0.158 / rms).coerceIn(0.85, 1.85) // Target ~-16 dBFS broadcast loudness
             rms in 0.025..0.15 -> (0.16 / rms).coerceIn(1.0, 1.65)
             else -> 1.0
         }
+        val totalGain = autoGain * userGain
 
-        val knee = 0.82
-        val ceiling = 0.96
+        val knee = if (isBroadcast) 0.78 else 0.82
+        val ceiling = if (isBroadcast) 0.95 else 0.96
         val head = ceiling - knee
         var hpPrevIn = 0.0
         var hpPrevOut = 0.0
-        val hpAlpha = 0.985 // Gentle ~100 Hz high-pass removing low rumble/handling thumps
+        var presencePrev = 0.0
+        val hpAlpha = if (isBroadcast) 0.990 else 0.985 // ~70 Hz (broadcast) or ~100 Hz (clarity) high-pass
 
         for (i in 0 until count) {
             val s = (buf.getShort(i * 2) / 32768.0) - dc
-            val filtered = if (clarityDenoise) {
+            val filtered = if (isClarity || isBroadcast) {
                 val y = hpAlpha * (hpPrevOut + s - hpPrevIn)
                 hpPrevIn = s
                 hpPrevOut = y
-                y
+                if (isBroadcast) {
+                    // Subtle +10% speech-presence edge lift (bounded & phase-safe)
+                    val hiDelta = y - presencePrev
+                    presencePrev = y
+                    y + hiDelta * 0.10
+                } else y
             } else s
-            val centered = filtered * gain
+            val centered = filtered * totalGain
             val absN = kotlin.math.abs(centered)
             val finalNorm = if (absN > knee) {
                 val excess = (absN - knee) / head

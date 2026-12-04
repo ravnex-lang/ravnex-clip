@@ -967,16 +967,26 @@ class AIOrchestrator(
         )
     }
 
-    /** Translates subtitle cues dynamically in batches preserving exact cue indices & timestamps (all 12 languages!). */
+    /** Translates subtitle cues dynamically in batches preserving exact cue indices, timestamps, and proper nouns (all 12 languages!). */
     fun translateSubtitles(
         cues: List<SubtitleCue>,
         targetLanguage: LanguageOption,
+        customGlossaryText: String = "",
+        ocrTerms: List<String> = emptyList(),
         onBatchProgress: (SubtitleBatchProgress) -> Unit = {}
     ): Pair<List<SubtitleCue>, AIResult> {
         if (cues.isEmpty() || targetLanguage == LanguageOption.NONE) {
             throw IllegalArgumentException("Çevrilecek altyazı veya hedef dil geçersiz.")
         }
         checkNotCancelled()
+
+        val customGlossary = com.ravnex.clip.subtitle.SubtitleContextDisambiguator.parseCustomGlossary(customGlossaryText)
+        val detectedNames = com.ravnex.clip.subtitle.SubtitleContextDisambiguator.detectLikelyProperNouns(cues)
+        val properNounNote = com.ravnex.clip.subtitle.SubtitleContextDisambiguator.buildTranslationProperNounPromptNote(
+            customGlossary = customGlossary,
+            ocrTerms = ocrTerms,
+            detectedNames = detectedNames
+        )
 
         val batches = buildDynamicCueBatches(cues, maxCuesPerBatch = 90, maxCharsPerBatch = 5_200)
         val startedMs = System.currentTimeMillis()
@@ -1003,7 +1013,8 @@ class AIOrchestrator(
             val prompt = """
                 Aşağıdaki video altyazı satırlarını doğal, akıcı, kısa ve doğru noktalama ile ${targetLanguage.labelTr} (${targetLanguage.code}) diline çevir.
                 $dialectNote
-                Satır sırasını ve "i" indekslerini kesinlikle koru; satır ekleme veya birleştirme yapma.
+                $properNounNote
+                Satır sırasını ve "i" indekslerini kesinlikle koru; satır ekleme veya birleştirme yapma; konuşulmayan yeni kelime uydurma.
                 YALNIZCA geçerli JSON dizisi döndür:
                 [{"i": 0, "tr": "Çeviri metni"}]
 

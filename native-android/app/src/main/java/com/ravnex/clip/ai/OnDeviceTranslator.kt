@@ -90,6 +90,8 @@ object OnDeviceTranslator {
         cues: List<SubtitleCue>,
         targetLanguage: LanguageOption,
         sourceLangHint: String? = null,
+        customGlossary: List<String> = emptyList(),
+        ocrTerms: List<String> = emptyList(),
         onStatus: (String) -> Unit = {}
     ): List<SubtitleCue> {
         if (cues.isEmpty() || targetLanguage == LanguageOption.NONE) return cues
@@ -106,6 +108,9 @@ object OnDeviceTranslator {
             }
         }
 
+        val detectedNames = com.ravnex.clip.subtitle.SubtitleContextDisambiguator.detectLikelyProperNouns(cues)
+        val fullContextLower = cues.joinToString(" ") { it.text }.lowercase()
+
         val options = TranslatorOptions.Builder()
             .setSourceLanguage(sourceCode)
             .setTargetLanguage(targetCode)
@@ -117,8 +122,19 @@ object OnDeviceTranslator {
             translator.downloadModelIfNeeded(DownloadConditions.Builder().build()).await()
             onStatus("Altyazılar cihaz içinde çevriliyor (${targetLanguage.nativeLabel})…")
             cues.map { cue ->
-                val rawTr = runCatching { translator.translate(cue.text).await() }.getOrElse { cue.text }
-                val finalTr = if (targetLanguage == LanguageOption.ENGLISH_GB) applyBritishSpellingFallback(rawTr) else rawTr
+                val shielded = com.ravnex.clip.subtitle.SubtitleContextDisambiguator.protectProperNounsForTranslation(
+                    text = cue.text,
+                    customGlossary = customGlossary,
+                    ocrTerms = ocrTerms,
+                    detectedNames = detectedNames,
+                    fullContextLower = fullContextLower
+                )
+                val rawTr = translator.translate(shielded.maskedText).await()
+                val restored = com.ravnex.clip.subtitle.SubtitleContextDisambiguator.restoreProtectedProperNouns(
+                    rawTr,
+                    shielded.placeholders
+                )
+                val finalTr = if (targetLanguage == LanguageOption.ENGLISH_GB) applyBritishSpellingFallback(restored) else restored
                 cue.copy(translatedText = finalTr)
             }
         } finally {

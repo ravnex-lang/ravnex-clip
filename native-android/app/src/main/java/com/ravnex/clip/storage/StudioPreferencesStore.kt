@@ -4,6 +4,8 @@ import android.content.Context
 import com.ravnex.clip.ai.AiQualityProfile
 import com.ravnex.clip.model.AudioProcessMode
 import com.ravnex.clip.model.BlurPolicy
+import com.ravnex.clip.model.ClipOrderMode
+import com.ravnex.clip.model.ClipSelectionStrategy
 import com.ravnex.clip.model.CropMode
 import com.ravnex.clip.model.DirectorEditMode
 import com.ravnex.clip.model.EnhancementConfig
@@ -18,8 +20,10 @@ import com.ravnex.clip.model.ResolutionPreset
 import com.ravnex.clip.model.SmartCropSettings
 import com.ravnex.clip.model.SplitPreference
 import com.ravnex.clip.model.TargetPlatform
+import com.ravnex.clip.model.TrackingProfile
 import com.ravnex.clip.model.VideoAspectRatio
 import com.ravnex.clip.model.VideoCodecPreference
+import com.ravnex.clip.model.VideoColorProfile
 import com.ravnex.clip.model.VideoContentType
 import com.ravnex.clip.director.GamingPanelStyle
 import com.ravnex.clip.director.LayoutPolicy
@@ -28,17 +32,15 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * V4.5 / V4.5.2 Persistent Studio Preferences Store (Section 9, §3.E):
- * Persists user's active Studio configuration (format ratios, resolution/FPS, AI Director mode,
- * layout policy incl. splitPreference, gamingWebcamPreference, gamingPanelStyle, blurPolicy,
- * manual ROI, subtitle style/preset/sizing/position, translation language, Turkish polish,
- * AI quality profile, glossary) cleanly across restarts and upgrades without ever storing API keys!
+ * V4.5 / V4.5.2 / V4.6 Persistent Studio Preferences Store (Section 9, §3.E):
+ * Persists user's active Studio configuration cleanly across restarts and upgrades (v5/v6 -> v7 lossless migration)
+ * without ever storing API keys!
  */
 object StudioPreferencesStore {
 
     private const val PREFS_NAME = "ravnex_studio_prefs_v45"
     private const val KEY_CONFIG_JSON = "export_config_json"
-    const val CURRENT_SCHEMA_VERSION = 6
+    const val CURRENT_SCHEMA_VERSION = 7
 
     fun save(context: Context, config: ExportConfig) {
         runCatching {
@@ -87,6 +89,7 @@ object StudioPreferencesStore {
         if (c.manualBitrateKbps != null) put("manualBitrateKbps", c.manualBitrateKbps)
         put("videoCodec", c.videoCodec.id)
         put("audioProcessMode", c.audioProcessMode.id)
+        put("audioGainDb", c.audioGainDb.toDouble())
         put("renderEngine", c.renderEngine.id)
         put("minDurationSec", c.minDurationSec)
         put("maxDurationSec", c.maxDurationSec)
@@ -110,6 +113,10 @@ object StudioPreferencesStore {
             if (c.cropSettings.manualRoiSourceFingerprint.isNotBlank()) {
                 put("manualRoiSourceFingerprint", c.cropSettings.manualRoiSourceFingerprint)
             }
+            put("trackingProfile", c.cropSettings.trackingProfile.id)
+            put("transitionSmoothness", c.cropSettings.transitionSmoothness.toDouble())
+            put("maxPanSpeedPerSec", c.cropSettings.maxPanSpeedPerSec.toDouble())
+            put("webcamScaleFraction", c.cropSettings.webcamScaleFraction.toDouble())
         })
         put("manualFocusX", c.manualFocusX.toDouble())
         put("manualFocusY", c.manualFocusY.toDouble())
@@ -124,10 +131,19 @@ object StudioPreferencesStore {
             .put("sharpness", c.enhancement.sharpness.toDouble())
             .put("contrast", c.enhancement.contrast.toDouble())
             .put("saturation", c.enhancement.saturation.toDouble())
-            .put("audioNormalize", c.enhancement.audioNormalize))
+            .put("audioNormalize", c.enhancement.audioNormalize)
+            .put("exposure", c.enhancement.exposure.toDouble())
+            .put("temperature", c.enhancement.temperature.toDouble())
+            .put("denoiseStrength", c.enhancement.denoiseStrength.toDouble())
+            .put("colorProfile", c.enhancement.colorProfile.id))
         put("generateSeoAndCover", c.generateSeoAndCover)
         put("allowCloudVideoUpload", c.allowCloudVideoUpload)
         if (c.customGlossaryText.isNotBlank()) put("customGlossaryText", c.customGlossaryText)
+        put("clipOrderMode", c.clipOrderMode.id)
+        put("clipSelectionStrategy", c.clipSelectionStrategy.id)
+        put("seriesPartNumberingEnabled", c.seriesPartNumberingEnabled)
+        put("burnPartBadgeOnVideo", c.burnPartBadgeOnVideo)
+        put("reviewCandidatesBeforeRender", c.reviewCandidatesBeforeRender)
     }
 
     fun fromJson(o: JSONObject): ExportConfig {
@@ -153,7 +169,11 @@ object StudioPreferencesStore {
                     ?: GamingPanelStyle.AUTO_TOP_CAM,
                 manualWebcamRoi = rectFromJson(csObj.optJSONObject("manualWebcamRoi")),
                 manualGameRoi = rectFromJson(csObj.optJSONObject("manualGameRoi")),
-                manualRoiSourceFingerprint = csObj.optString("manualRoiSourceFingerprint", "")
+                manualRoiSourceFingerprint = csObj.optString("manualRoiSourceFingerprint", ""),
+                trackingProfile = TrackingProfile.fromIdOrName(csObj.optString("trackingProfile", TrackingProfile.CLASSIC_SAFE.id)),
+                transitionSmoothness = csObj.optDouble("transitionSmoothness", 0.55).toFloat().coerceIn(0.20f, 0.95f),
+                maxPanSpeedPerSec = csObj.optDouble("maxPanSpeedPerSec", 0.36).toFloat().coerceIn(0.18f, 0.60f),
+                webcamScaleFraction = csObj.optDouble("webcamScaleFraction", 0.31).toFloat().coerceIn(0.22f, 0.42f)
             )
         } else SmartCropSettings()
 
@@ -161,10 +181,14 @@ object StudioPreferencesStore {
         val enhancement = if (enhObj != null) {
             EnhancementConfig(
                 enabled = enhObj.optBoolean("enabled", false),
-                sharpness = enhObj.optDouble("sharpness", 0.16).toFloat(),
-                contrast = enhObj.optDouble("contrast", 1.03).toFloat(),
-                saturation = enhObj.optDouble("saturation", 1.04).toFloat(),
-                audioNormalize = enhObj.optBoolean("audioNormalize", true)
+                sharpness = enhObj.optDouble("sharpness", 0.16).toFloat().coerceIn(0f, 0.6f),
+                contrast = enhObj.optDouble("contrast", 1.03).toFloat().coerceIn(0.8f, 1.35f),
+                saturation = enhObj.optDouble("saturation", 1.04).toFloat().coerceIn(0.6f, 1.45f),
+                audioNormalize = enhObj.optBoolean("audioNormalize", true),
+                exposure = enhObj.optDouble("exposure", 0.0).toFloat().coerceIn(-0.25f, 0.25f),
+                temperature = enhObj.optDouble("temperature", 0.0).toFloat().coerceIn(-0.20f, 0.20f),
+                denoiseStrength = enhObj.optDouble("denoiseStrength", 0.0).toFloat().coerceIn(0.0f, 0.35f),
+                colorProfile = VideoColorProfile.fromIdOrName(enhObj.optString("colorProfile", VideoColorProfile.ORIGINAL.id))
             )
         } else EnhancementConfig()
 
@@ -189,6 +213,7 @@ object StudioPreferencesStore {
             manualBitrateKbps = if (o.has("manualBitrateKbps") && !o.isNull("manualBitrateKbps")) o.optInt("manualBitrateKbps") else null,
             videoCodec = VideoCodecPreference.entries.firstOrNull { it.id == o.optString("videoCodec") } ?: VideoCodecPreference.H264_COMPATIBLE,
             audioProcessMode = AudioProcessMode.entries.firstOrNull { it.id == o.optString("audioProcessMode") } ?: AudioProcessMode.SPEECH_NORMALIZE_LIMITER,
+            audioGainDb = o.optDouble("audioGainDb", 0.0).toFloat().coerceIn(-6.0f, 6.0f),
             renderEngine = RenderEngineMode.entries.firstOrNull { it.id == o.optString("renderEngine") } ?: RenderEngineMode.RAVNEX_LOCAL,
             minDurationSec = minSec,
             maxDurationSec = maxSec,
@@ -208,7 +233,12 @@ object StudioPreferencesStore {
             enhancement = enhancement,
             generateSeoAndCover = o.optBoolean("generateSeoAndCover", true),
             allowCloudVideoUpload = o.optBoolean("allowCloudVideoUpload", false),
-            customGlossaryText = o.optString("customGlossaryText", "")
+            customGlossaryText = o.optString("customGlossaryText", ""),
+            clipOrderMode = ClipOrderMode.fromIdOrName(o.optString("clipOrderMode", ClipOrderMode.RECOMMENDED.id)),
+            clipSelectionStrategy = ClipSelectionStrategy.fromIdOrName(o.optString("clipSelectionStrategy", ClipSelectionStrategy.CLASSIC_BALANCED.id)),
+            seriesPartNumberingEnabled = o.optBoolean("seriesPartNumberingEnabled", false),
+            burnPartBadgeOnVideo = o.optBoolean("burnPartBadgeOnVideo", false),
+            reviewCandidatesBeforeRender = o.optBoolean("reviewCandidatesBeforeRender", false)
         )
     }
 }

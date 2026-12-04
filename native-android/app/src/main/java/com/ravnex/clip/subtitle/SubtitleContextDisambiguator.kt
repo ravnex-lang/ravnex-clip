@@ -172,4 +172,129 @@ object SubtitleContextDisambiguator {
             if (wt == w.text) w else w.copy(text = wt)
         }
     }
+
+    /** V4.6 Masked text + placeholder map for shielding proper nouns/glossary terms during translation. */
+    data class ProtectedTranslationText(
+        val maskedText: String,
+        val placeholders: Map<String, String>
+    )
+
+    private val LITERAL_ASH_ANTI_CONTEXT = setOf(
+        "volcanic", "volcano", "cigarette", "cigar", "smoke", "fire", "flame", "burnt", "burned",
+        "burning", "wood ash", "coal", "ember", "embers", "fireplace", "dust", "ashes", "gray ash",
+        "grey ash", "white ash", "ash tray", "ashtray", "yanardağ", "sigara", "ateş", "duman", "kül"
+    )
+
+    private val HUMAN_NAME_CONTEXT_BEFORE = Regex(
+        """\b(?:hey|hi|hello|yo|with|for|from|to|about|like|vs|versus|by|ask|tell|watch|meet|call|is|was|are|were|where's|that's|it's|this is|my friend|streamer|player|agent|character|named|called)\s+Ash\b"""
+    )
+
+    private val HUMAN_NAME_CONTEXT_AFTER = Regex(
+        """\bAsh(?:'s|’s)?\s+(?:said|says|told|asked|replied|thinks|knows|did|does|was|is|has|had|will|would|can|could|just|really|always|never|got|went|came|made|played|won|lost|and\s+[A-Z]|,)"""
+    )
+
+    /**
+     * V4.6 Context-aware character/person proper-noun detector (addresses real field bug: `"Ash" -> "Kül"`!).
+     * Detects capitalized `"Ash"` (and ambiguous English person/character names that collide with common nouns)
+     * ONLY when human/dialogue/gaming context is present and literal combustion/volcano context is absent!
+     */
+    fun detectLikelyProperNouns(cues: List<SubtitleCue>): List<String> {
+        if (cues.isEmpty()) return emptyList()
+        val combined = cues.joinToString(" ") { it.text }
+        val lower = combined.lowercase()
+        val detected = LinkedHashSet<String>()
+
+        if (Regex("""\bAsh(?:'s|’s)?\b""").containsMatchIn(combined)) {
+            val hasLiteralAsh = LITERAL_ASH_ANTI_CONTEXT.any { it in lower }
+            val hasHumanCue = HUMAN_NAME_CONTEXT_BEFORE.containsMatchIn(combined) ||
+                HUMAN_NAME_CONTEXT_AFTER.containsMatchIn(combined) ||
+                Regex("""(?<=[a-z,!?]\s)Ash\b""").containsMatchIn(combined) || // Mid-sentence capitalized "Ash"
+                Regex("""\bAsh\s*[,!?]""").containsMatchIn(combined) ||
+                setOf("pokemon", "pokémon", "pikachu", "apex", "overwatch", "rainbow six", "valorant", "twitch", "ketchum", "williams").any { it in lower }
+            if (hasHumanCue && !hasLiteralAsh) {
+                detected += "Ash"
+            }
+        }
+        return detected.toList()
+    }
+
+    /**
+     * Shields user custom glossary terms, OCR proper nouns, and context-verified person/character names
+     * (like `"Ash"` in dialogue, NEVER literal `"volcanic ash"`) with unambiguous tokens before offline/MT translation.
+     */
+    fun protectProperNounsForTranslation(
+        text: String,
+        customGlossary: List<String> = emptyList(),
+        ocrTerms: List<String> = emptyList(),
+        detectedNames: List<String> = emptyList(),
+        fullContextLower: String = text.lowercase()
+    ): ProtectedTranslationText {
+        if (text.isBlank()) return ProtectedTranslationText(text, emptyMap())
+        val hasLiteralAsh = LITERAL_ASH_ANTI_CONTEXT.any { it in fullContextLower }
+
+        val termsToShield = LinkedHashSet<String>()
+        customGlossary.map { it.trim() }.filter { it.length >= 2 }.forEach { termsToShield += it }
+        ocrTerms.map { it.trim() }.filter { it.length >= 2 }.forEach { termsToShield += it }
+        detectedNames.map { it.trim() }.filter { it.length >= 2 }.forEach { n ->
+            if (!n.equals("ash", ignoreCase = true) || !hasLiteralAsh) termsToShield += n
+        }
+
+        // Also check single-cue capitalized human-context "Ash" even when caller didn't pre-scan cues
+        if (!hasLiteralAsh && "Ash" !in termsToShield &&
+            (HUMAN_NAME_CONTEXT_BEFORE.containsMatchIn(text) ||
+                HUMAN_NAME_CONTEXT_AFTER.containsMatchIn(text) ||
+                Regex("""(?<=[a-z,!?]\s)Ash\b""").containsMatchIn(text))
+        ) {
+            termsToShield += "Ash"
+        }
+
+        if (termsToShield.isEmpty()) return ProtectedTranslationText(text, emptyMap())
+
+        var masked = text
+        val placeholders = LinkedHashMap<String, String>()
+        val ordered = termsToShield.sortedByDescending { it.length }
+        var tokenIdx = 0
+        for (term in ordered) {
+            // For "Ash" not explicitly in user custom glossary, match CASE-SENSITIVELY so lowercase "ash" stays translatable!
+            val isExplicitUserTerm = customGlossary.any { it.equals(term, ignoreCase = true) }
+            val pattern = if (term.equals("Ash", ignoreCase = true) && !isExplicitUserTerm) {
+                Regex("""\bAsh\b""")
+            } else {
+                Regex("""\b${Regex.escape(term)}\b""", RegexOption.IGNORE_CASE)
+            }
+            masked = pattern.replace(masked) { m ->
+                val token = "RNXNAME${tokenIdx++}Z"
+                // Preserve exact user glossary spelling if explicit, otherwise matched proper-noun casing
+                placeholders[token] = if (isExplicitUserTerm) term else m.value
+                token
+            }
+        }
+        return ProtectedTranslationText(masked, placeholders)
+    }
+
+    /** Restores shielded proper-noun placeholders cleanly after translation. */
+    fun restoreProtectedProperNouns(translatedText: String, placeholders: Map<String, String>): String {
+        if (placeholders.isEmpty() || translatedText.isBlank()) return translatedText
+        var out = translatedText
+        for ((token, original) in placeholders) {
+            out = Regex(Regex.escape(token), RegexOption.IGNORE_CASE).replace(out, Regex.escapeReplacement(original))
+        }
+        return out
+    }
+
+    /** Builds strict proper-noun & glossary preservation instructions for LLM subtitle translation prompts. */
+    fun buildTranslationProperNounPromptNote(
+        customGlossary: List<String>,
+        ocrTerms: List<String>,
+        detectedNames: List<String>
+    ): String {
+        val merged = (customGlossary + ocrTerms + detectedNames)
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .distinctBy { it.lowercase() }
+            .take(28)
+        val baseRule = "Kişi adlarını, oyun karakterlerini, kanal/marka adlarını ve kullanıcı adlarını ASLA sözlük anlamına çevirme (örneğin kişi/karakter adı olan 'Ash' -> 'Kül' YAPMA, 'Ash' olarak koru; yalnızca gerçekten ateş/sigara/volkan külü anlamındaki 'ash' kelimesini 'kül' çevir). VPN/gizlilik bağlamında 'Tor' terimini koru."
+        return if (merged.isEmpty()) baseRule
+        else "$baseRule Aynen korunacak özel terimler/isimler: ${merged.joinToString(", ")}."
+    }
 }

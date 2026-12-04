@@ -3,6 +3,7 @@ package com.ravnex.clip.storage
 import android.content.Context
 import android.util.Log
 import com.ravnex.clip.model.ClipCandidate
+import com.ravnex.clip.model.ClipOrderMode
 import com.ravnex.clip.model.ClipStatus
 import com.ravnex.clip.model.CropMode
 import com.ravnex.clip.model.CropQualityMetrics
@@ -31,15 +32,19 @@ data class JobCheckpoint(
     val platform: TargetPlatform,
     val clips: List<ClipCandidate>,
     val completed: Boolean,
-    val schemaVersion: Int = 5,
+    val schemaVersion: Int = 7,
     val stageLabel: String = "render",
     val configSnapshotJson: String? = null,
-    val updatedAtMs: Long = System.currentTimeMillis()
+    val updatedAtMs: Long = System.currentTimeMillis(),
+    val clipOrderMode: ClipOrderMode = ClipOrderMode.RECOMMENDED,
+    val orderSeed: Long = 0L,
+    val seriesPartNumberingEnabled: Boolean = false,
+    val seriesId: String? = null
 )
 
 /**
  * Pure JSON codec + atomic disk store for isolated RAVNEX Clip jobs, clip history preservation,
- * previously-selected time-range exclusion (for diverse re-generation), and safe checkpoint resume (v5).
+ * previously-selected time-range exclusion (for diverse re-generation), and safe checkpoint resume (v5/v6/v7).
  */
 object JobHistoryStore {
 
@@ -91,6 +96,7 @@ object JobHistoryStore {
                 runCatching { target.outputFile?.delete() }
                 runCatching { target.coverImageFile?.delete() }
             }
+            // V4.6 §6.A: NEVER silently renumber remaining clips' partNumber when a clip is deleted!
             val remaining = job.clips.filterNot { it.id == clipId }
             if (remaining.isEmpty()) null else job.copy(clips = remaining)
         }
@@ -129,7 +135,13 @@ object JobHistoryStore {
             .put("sourceFps", cp.sourceFps.toDouble())
             .put("platform", cp.platform.id)
             .put("completed", cp.completed)
+            .put("clipOrderMode", cp.clipOrderMode.id)
+            .put("orderSeed", cp.orderSeed)
+            .put("seriesPartNumberingEnabled", cp.seriesPartNumberingEnabled)
             .put("clips", JSONArray().apply { cp.clips.forEach { put(clipToJson(it)) } })
+        if (!cp.seriesId.isNullOrBlank()) {
+            obj.put("seriesId", cp.seriesId)
+        }
         if (!cp.configSnapshotJson.isNullOrBlank()) {
             obj.put("configSnapshotJson", cp.configSnapshotJson)
         }
@@ -172,7 +184,11 @@ object JobHistoryStore {
                 schemaVersion = o.optInt("schemaVersion", 4),
                 stageLabel = o.optString("stageLabel", "render"),
                 configSnapshotJson = o.optString("configSnapshotJson", "").ifBlank { null },
-                updatedAtMs = o.optLong("updatedAtMs", System.currentTimeMillis())
+                updatedAtMs = o.optLong("updatedAtMs", System.currentTimeMillis()),
+                clipOrderMode = ClipOrderMode.fromIdOrName(o.optString("clipOrderMode", ClipOrderMode.RECOMMENDED.id)),
+                orderSeed = o.optLong("orderSeed", 0L),
+                seriesPartNumberingEnabled = o.optBoolean("seriesPartNumberingEnabled", false),
+                seriesId = o.optString("seriesId", "").ifBlank { null }
             )
         }.getOrNull()
     }
@@ -183,17 +199,22 @@ object JobHistoryStore {
 
     // --- Pure JSON serialization helpers (JVM unit-testable) ---
 
-    fun jobRecordToJson(r: JobRecord): JSONObject = JSONObject()
-        .put("jobId", r.jobId)
-        .put("createdAtMs", r.createdAtMs)
-        .put("sourceFingerprint", r.sourceFingerprint)
-        .put("sourceDisplayName", r.sourceDisplayName)
-        .put("sourceDurationMs", r.sourceDurationMs)
-        .put("sourceResolution", r.sourceResolution)
-        .put("sourceFps", r.sourceFps.toDouble())
-        .put("platform", r.platform.id)
-        .put("completed", r.completed)
-        .put("clips", JSONArray().apply { r.clips.forEach { put(clipToJson(it)) } })
+    fun jobRecordToJson(r: JobRecord): JSONObject = JSONObject().apply {
+        put("jobId", r.jobId)
+        put("createdAtMs", r.createdAtMs)
+        put("sourceFingerprint", r.sourceFingerprint)
+        put("sourceDisplayName", r.sourceDisplayName)
+        put("sourceDurationMs", r.sourceDurationMs)
+        put("sourceResolution", r.sourceResolution)
+        put("sourceFps", r.sourceFps.toDouble())
+        put("platform", r.platform.id)
+        put("completed", r.completed)
+        put("clipOrderMode", r.clipOrderMode.id)
+        put("orderSeed", r.orderSeed)
+        put("seriesPartNumberingEnabled", r.seriesPartNumberingEnabled)
+        if (!r.seriesId.isNullOrBlank()) put("seriesId", r.seriesId)
+        put("clips", JSONArray().apply { r.clips.forEach { put(clipToJson(it)) } })
+    }
 
     fun jobRecordFromJson(o: JSONObject): JobRecord {
         val clipsArr = o.optJSONArray("clips") ?: JSONArray()
@@ -211,7 +232,11 @@ object JobHistoryStore {
             platform = TargetPlatform.entries.firstOrNull { it.id == o.optString("platform") }
                 ?: TargetPlatform.YOUTUBE_SHORTS,
             clips = clips,
-            completed = o.optBoolean("completed", true)
+            completed = o.optBoolean("completed", true),
+            clipOrderMode = ClipOrderMode.fromIdOrName(o.optString("clipOrderMode", ClipOrderMode.RECOMMENDED.id)),
+            orderSeed = o.optLong("orderSeed", 0L),
+            seriesPartNumberingEnabled = o.optBoolean("seriesPartNumberingEnabled", false),
+            seriesId = o.optString("seriesId", "").ifBlank { null }
         )
     }
 
@@ -240,6 +265,10 @@ object JobHistoryStore {
         put("coverPath", c.coverImageFile?.absolutePath ?: "")
         put("status", c.status.name)
         put("errorMessage", c.errorMessage ?: "")
+        if (c.partNumber != null) put("partNumber", c.partNumber)
+        if (!c.seriesId.isNullOrBlank()) put("seriesId", c.seriesId)
+        if (!c.customPartLabel.isNullOrBlank()) put("customPartLabel", c.customPartLabel)
+        put("burnPartBadgeOnVideo", c.burnPartBadgeOnVideo)
         put("subtitles", JSONArray().apply {
             c.subtitles.forEach { q ->
                 put(JSONObject()
@@ -446,7 +475,11 @@ object JobHistoryStore {
             exportInfo = exportInfo,
             status = effectiveStatus,
             progress = if (effectiveStatus == ClipStatus.READY) 1f else 0f,
-            errorMessage = o.optString("errorMessage").ifBlank { null }
+            errorMessage = o.optString("errorMessage").ifBlank { null },
+            partNumber = if (o.has("partNumber") && !o.isNull("partNumber")) o.optInt("partNumber").takeIf { it > 0 } else null,
+            seriesId = o.optString("seriesId", "").ifBlank { null },
+            customPartLabel = o.optString("customPartLabel", "").ifBlank { null },
+            burnPartBadgeOnVideo = o.optBoolean("burnPartBadgeOnVideo", false)
         )
     }
 

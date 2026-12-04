@@ -345,22 +345,47 @@ object SubtitleLayoutMath {
     }
 
     /**
-     * V4.5 Fixed-Size Natural Speech-Group Paginator (Turkish, Latin, Cyrillic, Arabic RTL & CJK-aware):
+     * V4.6 Strict 4-Mode Subtitle Text Resolver (§7.A — shared identically by Preview, Renderer, and JVM tests!):
+     *  - OFF (`!style.enabled`) -> empty (ZERO burned subtitle).
+     *  - ORIGINAL_ONLY -> `cue.text` only.
+     *  - TARGET_ONLY (`TRANSLATED_ONLY`) -> `cue.translatedText` ONLY (NEVER silently falls back to original language!).
+     *  - DUAL_BILINGUAL -> original + translated (deduplicates identical text when source == target!).
+     */
+    fun resolveDisplayTexts(cue: SubtitleCue, style: SubtitleStyle): Pair<String, String> {
+        if (!style.enabled) return "" to ""
+        return when (style.translationMode) {
+            TranslationDisplayMode.ORIGINAL_ONLY -> cue.text.trim() to ""
+            TranslationDisplayMode.TRANSLATED_ONLY -> cue.translatedText?.trim().orEmpty() to ""
+            TranslationDisplayMode.DUAL_BILINGUAL -> {
+                val orig = cue.text.trim()
+                val tr = cue.translatedText?.trim().orEmpty()
+                val second = if (tr.isNotEmpty() && !tr.equals(orig, ignoreCase = true)) tr else ""
+                orig to second
+            }
+        }
+    }
+
+    /**
+     * V4.5 / V4.6 Fixed-Size Natural Speech-Group Paginator (Turkish, Latin, Cyrillic, Arabic RTL & CJK-aware):
      * Splits any cue that would overflow [maxLines] lines at the chosen fixed font size into sequential
-     * natural sub-cues, strictly preserving real per-word timestamps (`hasRealWordTimestamps`)!
+     * natural sub-cues, strictly preserving real per-word timestamps (`hasRealWordTimestamps`) in original mode
+     * and paginating `translatedText` directly (with cue-level timing, never fake translated word timing) in `TRANSLATED_ONLY` mode!
      */
     fun paginateCuesByPixelWidth(
         cues: List<SubtitleCue>,
         safeWidth: Float,
         maxLines: Int = 2,
+        translationMode: TranslationDisplayMode = TranslationDisplayMode.ORIGINAL_ONLY,
         measureWidth: (String) -> Float
     ): List<SubtitleCue> {
         if (cues.isEmpty()) return emptyList()
         val limitLines = maxLines.coerceIn(1, 3)
+        val isTranslatedOnly = translationMode == TranslationDisplayMode.TRANSLATED_ONLY
         val out = mutableListOf<SubtitleCue>()
 
         for (cue in cues) {
-            val cleaned = cue.text.replace(Regex("\\s+"), " ").trim()
+            val rawSource = if (isTranslatedOnly) cue.translatedText.orEmpty() else cue.text
+            val cleaned = rawSource.replace(Regex("\\s+"), " ").trim()
             if (cleaned.isEmpty()) continue
 
             // Fast path: already fits cleanly in <= limitLines at the exact fixed font size!
@@ -379,9 +404,9 @@ object SubtitleLayoutMath {
                 out += cue
                 continue
             }
-            val timedWords: List<SubtitleWord> = if (!isCjkUnspaced && cue.words.size == rawTokens.size) {
+            val timedWords: List<SubtitleWord> = if (!isTranslatedOnly && !isCjkUnspaced && cue.words.size == rawTokens.size) {
                 cue.words
-            } else if (!isCjkUnspaced && cue.words.isNotEmpty() && cue.hasRealWordTimestamps) {
+            } else if (!isTranslatedOnly && !isCjkUnspaced && cue.words.isNotEmpty() && cue.hasRealWordTimestamps) {
                 cue.words
             } else {
                 val dur = (cue.endMs - cue.startMs).coerceAtLeast(250L)
@@ -435,7 +460,7 @@ object SubtitleLayoutMath {
                 }
             }
 
-            val trText = cue.translatedText?.trim()?.takeIf { it.isNotEmpty() }
+            val trText = if (isTranslatedOnly) null else cue.translatedText?.trim()?.takeIf { it.isNotEmpty() }
             val trIsCjk = trText != null && shouldUseCjkCharWrap(trText, trText.split(Regex("\\s+")).filter { it.isNotEmpty() })
             val trUnits = if (trText == null) emptyList() else if (trIsCjk) tokenizeCjkUnits(trText) else trText.split(Regex("\\s+")).filter { it.isNotEmpty() }
             val trJoin = if (trIsCjk) "" else " "
@@ -452,23 +477,35 @@ object SubtitleLayoutMath {
                         pEnd = (nextPageStart - 15L).coerceAtLeast(pEnd)
                     }
                 }
-                val pTranslated = if (trUnits.isNotEmpty()) {
-                    val share = ((pageWords.size.toFloat() / timedWords.size.coerceAtLeast(1)) * trUnits.size).toInt().coerceAtLeast(1)
-                    val endTr = if (pIdx == pages.lastIndex) trUnits.size else (trCursor + share).coerceAtMost(trUnits.size)
-                    val slice = if (trCursor < endTr) trUnits.subList(trCursor, endTr).joinToString(trJoin) else ""
-                    trCursor = endTr
-                    slice.ifBlank { null }
-                } else null
+                if (isTranslatedOnly) {
+                    out += SubtitleCue(
+                        startMs = pStart,
+                        endMs = pEnd.coerceAtLeast(pStart + 200L),
+                        text = cue.text,
+                        translatedText = pText,
+                        speakerLabel = cue.speakerLabel,
+                        words = emptyList(),
+                        hasRealWordTimestamps = false
+                    )
+                } else {
+                    val pTranslated = if (trUnits.isNotEmpty()) {
+                        val share = ((pageWords.size.toFloat() / timedWords.size.coerceAtLeast(1)) * trUnits.size).toInt().coerceAtLeast(1)
+                        val endTr = if (pIdx == pages.lastIndex) trUnits.size else (trCursor + share).coerceAtMost(trUnits.size)
+                        val slice = if (trCursor < endTr) trUnits.subList(trCursor, endTr).joinToString(trJoin) else ""
+                        trCursor = endTr
+                        slice.ifBlank { null }
+                    } else null
 
-                out += SubtitleCue(
-                    startMs = pStart,
-                    endMs = pEnd.coerceAtLeast(pStart + 200L),
-                    text = pText,
-                    translatedText = pTranslated,
-                    speakerLabel = cue.speakerLabel,
-                    words = if (isCjkUnspaced) emptyList() else pageWords.toList(),
-                    hasRealWordTimestamps = if (isCjkUnspaced) false else cue.hasRealWordTimestamps
-                )
+                    out += SubtitleCue(
+                        startMs = pStart,
+                        endMs = pEnd.coerceAtLeast(pStart + 200L),
+                        text = pText,
+                        translatedText = pTranslated,
+                        speakerLabel = cue.speakerLabel,
+                        words = if (isCjkUnspaced) emptyList() else pageWords.toList(),
+                        hasRealWordTimestamps = if (isCjkUnspaced) false else cue.hasRealWordTimestamps
+                    )
+                }
             }
         }
         return SubtitleParser.enforceNonOverlapping(out)
@@ -766,8 +803,41 @@ class SubtitleRenderer(var style: SubtitleStyle = SubtitleStyle()) {
         return SubtitleLayoutMath.paginateCuesByPixelWidth(
             cues = cues,
             safeWidth = safeWidth,
-            maxLines = style.maxLines.coerceIn(1, 3)
+            maxLines = style.maxLines.coerceIn(1, 3),
+            translationMode = style.translationMode
         ) { fillPaint.measureText(it) }
+    }
+
+    /**
+     * V4.6 Opt-in top-left Series Part badge overlay (ONLY called when user explicitly enables
+     * `burnPartBadgeOnVideo`; default OFF — NEVER burns unsolicited overlays or watermarks!).
+     */
+    fun drawPartBadge(canvas: Canvas, partLabel: String) {
+        val clean = partLabel.trim().take(24)
+        if (clean.isEmpty()) return
+        val w = canvas.width.toFloat()
+        val h = canvas.height.toFloat()
+        if (w <= 0f || h <= 0f) return
+        val scale = SubtitleLayoutMath.shortEdgeScale(w, h)
+        val badgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = Typeface.create("sans-serif-black", Typeface.BOLD)
+            textSize = 36f * scale
+            color = Color.WHITE
+            textAlign = Paint.Align.LEFT
+        }
+        val pillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(190, 14, 16, 26)
+        }
+        val textW = badgePaint.measureText(clean)
+        val fm = badgePaint.fontMetrics
+        val textH = fm.descent - fm.ascent
+        val padX = 20f * scale
+        val padY = 10f * scale
+        val left = w * 0.055f
+        val top = h * 0.055f
+        val rect = RectF(left, top, left + textW + padX * 2f, top + textH + padY * 2f)
+        canvas.drawRoundRect(rect, 14f * scale, 14f * scale, pillPaint)
+        canvas.drawText(clean, left + padX, top + padY - fm.ascent, badgePaint)
     }
 
     /** Returns the exact pixel font size that will be drawn for [cue] on [canvasWidth] × [canvasHeight] (testable!). */
@@ -801,7 +871,8 @@ class SubtitleRenderer(var style: SubtitleStyle = SubtitleStyle()) {
         val useWordAnim = !animOff && (style.wordHighlightAnimation ||
             style.animation == SubtitleAnimation.WORD_HIGHLIGHT ||
             style.animation == SubtitleAnimation.KARAOKE_POP) &&
-            style.translationMode != TranslationDisplayMode.TRANSLATED_ONLY
+            style.translationMode != TranslationDisplayMode.TRANSLATED_ONLY &&
+            cue.hasRealWordTimestamps
 
         val activeWordIndex = if (useWordAnim && cue.words.isNotEmpty()) {
             cue.words.indexOfFirst { clipTimeMs in it.startMs..it.endMs }
@@ -824,9 +895,10 @@ class SubtitleRenderer(var style: SubtitleStyle = SubtitleStyle()) {
     fun renderToBitmap(
         width: Int,
         height: Int,
-        cue: SubtitleCue,
+        cue: SubtitleCue?,
         clipTimeMs: Long,
-        reusableBitmap: Bitmap? = null
+        reusableBitmap: Bitmap? = null,
+        partBadgeLabel: String? = null
     ): Bitmap {
         val bmp = if (reusableBitmap != null && reusableBitmap.width == width && reusableBitmap.height == height) {
             reusableBitmap.eraseColor(Color.TRANSPARENT)
@@ -835,7 +907,8 @@ class SubtitleRenderer(var style: SubtitleStyle = SubtitleStyle()) {
             Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         }
         val canvas = Canvas(bmp)
-        drawCue(canvas, cue, clipTimeMs)
+        if (cue != null) drawCue(canvas, cue, clipTimeMs)
+        partBadgeLabel?.takeIf { it.isNotBlank() }?.let { drawPartBadge(canvas, it) }
         return bmp
     }
 
@@ -847,14 +920,8 @@ class SubtitleRenderer(var style: SubtitleStyle = SubtitleStyle()) {
         return speakerPalette[idx]
     }
 
-    private fun resolveTexts(cue: SubtitleCue): Pair<String, String> = when (style.translationMode) {
-        TranslationDisplayMode.ORIGINAL_ONLY -> cue.text.trim() to ""
-        TranslationDisplayMode.TRANSLATED_ONLY -> (cue.translatedText?.takeIf { it.isNotBlank() } ?: cue.text).trim() to ""
-        TranslationDisplayMode.DUAL_BILINGUAL -> {
-            val translated = cue.translatedText?.takeIf { it.isNotBlank() && it.trim() != cue.text.trim() }.orEmpty()
-            cue.text.trim() to translated.trim()
-        }
-    }
+    private fun resolveTexts(cue: SubtitleCue): Pair<String, String> =
+        SubtitleLayoutMath.resolveDisplayTexts(cue, style)
 
     private fun drawText(
         canvas: Canvas,

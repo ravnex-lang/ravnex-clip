@@ -108,13 +108,26 @@ object GallerySaver {
         }
     }
 
+    /**
+     * V4.6 Consistent clip base file name (§6.A):
+     * Uses `ravnex_part01_9x16` when Part numbering is enabled, otherwise preserves exact V4.5.2 `ravnex_clip_1_9x16`.
+     */
+    fun clipBaseFileName(clip: ClipCandidate): String {
+        val part = clip.partNumber
+        return if (part != null && part > 0) {
+            "ravnex_part%02d_%s".format(part, clip.aspectRatio.fileTag)
+        } else {
+            "ravnex_clip_${clip.index}_${clip.aspectRatio.fileTag}"
+        }
+    }
+
     fun saveAllToGallery(context: Context, clips: List<ClipCandidate>): Int {
         var saved = 0
         val stamp = System.currentTimeMillis()
         for (clip in clips) {
             val f = clip.outputFile ?: continue
             if (!f.exists()) continue
-            saveVideoToGallery(context, f, "ravnex_clip_${clip.index}_${clip.aspectRatio.fileTag}_${stamp}.mp4")
+            saveVideoToGallery(context, f, "${clipBaseFileName(clip)}_${stamp}.mp4")
             saved++
         }
         return saved
@@ -128,7 +141,7 @@ object GallerySaver {
             for (clip in clips) {
                 val f = clip.outputFile ?: continue
                 if (!f.exists()) continue
-                var baseName = "ravnex_clip_${clip.index}_${clip.aspectRatio.fileTag}"
+                var baseName = clipBaseFileName(clip)
                 if (!usedNames.add(baseName)) {
                     baseName = "${baseName}_${clip.id.take(6)}"
                 }
@@ -136,16 +149,29 @@ object GallerySaver {
                 FileInputStream(f).use { it.copyTo(zos, 1 shl 16) }
                 zos.closeEntry()
 
-                if (clip.subtitles.isNotEmpty()) {
-                    val srt = SubtitleParser.toSrt(clip.subtitles)
-                    zos.putNextEntry(ZipEntry("$baseName.srt"))
-                    zos.write(srt.toByteArray(Charsets.UTF_8))
-                    zos.closeEntry()
+                // V4.6 §7.A: Subtitle OFF MUST NOT auto-export subtitle sidecar files; active modes honor TranslationDisplayMode!
+                if (clip.subtitleStyle.enabled && clip.subtitles.isNotEmpty()) {
+                    val srt = SubtitleParser.toSrtForMode(
+                        cues = clip.subtitles,
+                        mode = clip.subtitleStyle.translationMode,
+                        allowOriginalFallbackOnMissingTranslation = false
+                    )
+                    if (srt.isNotBlank()) {
+                        zos.putNextEntry(ZipEntry("$baseName.srt"))
+                        zos.write(srt.toByteArray(Charsets.UTF_8))
+                        zos.closeEntry()
+                    }
 
-                    val vtt = SubtitleParser.toVtt(clip.subtitles)
-                    zos.putNextEntry(ZipEntry("$baseName.vtt"))
-                    zos.write(vtt.toByteArray(Charsets.UTF_8))
-                    zos.closeEntry()
+                    val vtt = SubtitleParser.toVttForMode(
+                        cues = clip.subtitles,
+                        mode = clip.subtitleStyle.translationMode,
+                        allowOriginalFallbackOnMissingTranslation = false
+                    )
+                    if (vtt.trim() != "WEBVTT") {
+                        zos.putNextEntry(ZipEntry("$baseName.vtt"))
+                        zos.write(vtt.toByteArray(Charsets.UTF_8))
+                        zos.closeEntry()
+                    }
                 }
                 clip.coverImageFile?.takeIf { it.exists() }?.let { cov ->
                     zos.putNextEntry(ZipEntry("${baseName}_cover.jpg"))
@@ -154,6 +180,7 @@ object GallerySaver {
                 }
                 clip.seo?.let { seo ->
                     val txt = buildString {
+                        clip.resolvedPartLabel?.let { appendLine("Bölüm: $it") }
                         appendLine("Format: ${clip.aspectRatio.labelTr} (${clip.outputWidth}×${clip.outputHeight})")
                         appendLine("Platform: ${seo.platform.labelTr}")
                         appendLine("Ana Başlık: ${seo.primaryTitle}")
@@ -176,15 +203,25 @@ object GallerySaver {
 
     fun writeClipSrt(context: Context, clip: ClipCandidate): File {
         val outDir = File(context.cacheDir, "exports").apply { mkdirs() }
-        val srtFile = File(outDir, "ravnex_clip_${clip.index}_${clip.aspectRatio.fileTag}.srt")
-        srtFile.writeText(SubtitleParser.toSrt(clip.subtitles), Charsets.UTF_8)
+        val srtFile = File(outDir, "${clipBaseFileName(clip)}.srt")
+        val content = SubtitleParser.toSrtForMode(
+            cues = clip.subtitles,
+            mode = clip.subtitleStyle.translationMode,
+            allowOriginalFallbackOnMissingTranslation = false
+        )
+        srtFile.writeText(content, Charsets.UTF_8)
         return srtFile
     }
 
     fun writeClipVtt(context: Context, clip: ClipCandidate): File {
         val outDir = File(context.cacheDir, "exports").apply { mkdirs() }
-        val vttFile = File(outDir, "ravnex_clip_${clip.index}_${clip.aspectRatio.fileTag}.vtt")
-        vttFile.writeText(SubtitleParser.toVtt(clip.subtitles), Charsets.UTF_8)
+        val vttFile = File(outDir, "${clipBaseFileName(clip)}.vtt")
+        val content = SubtitleParser.toVttForMode(
+            cues = clip.subtitles,
+            mode = clip.subtitleStyle.translationMode,
+            allowOriginalFallbackOnMissingTranslation = false
+        )
+        vttFile.writeText(content, Charsets.UTF_8)
         return vttFile
     }
 

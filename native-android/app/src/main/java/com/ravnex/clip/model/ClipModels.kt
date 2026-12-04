@@ -267,7 +267,8 @@ enum class VideoCodecPreference(val id: String, val labelTr: String, val mimeTyp
 enum class AudioProcessMode(val id: String, val labelTr: String, val descTr: String) {
     ORIGINAL_PASSTHROUGH("original", "Orijinal Ses", "Kaynak AAC ise yeniden kodlamadan doğrudan kopyalar"),
     SPEECH_NORMALIZE_LIMITER("normalize", "Dengeli + Limiter (Önerilen)", "DC-offset giderme, güvenli konuşma seviyeleme ve yumuşak tepe sınırlayıcı"),
-    SPEECH_CLARITY_DENOISE("clarity", "Konuşma Netliği + Hafif Gürültü Azaltma", "Düşük frekans uğultu filtresi + yumuşak gürültü kapısı + ses seviyeleme")
+    SPEECH_CLARITY_DENOISE("clarity", "Konuşma Netliği + Hafif Gürültü Azaltma", "Düşük frekans uğultu filtresi + yumuşak gürültü kapısı + ses seviyeleme"),
+    BALANCED_BROADCAST("broadcast", "Yayın Dengesi (Vokal + Limiter)", "Konuşma orta bandını dengeler, ani patlamaları yumuşatır ve clipping koruması uygular")
 }
 
 enum class RenderEngineMode(val id: String, val labelTr: String, val descTr: String) {
@@ -391,7 +392,90 @@ enum class InterpolationMode {
     MANUAL
 }
 
-/** V4 / V4.2 / V4.5.2 Fine Smart Crop & AI Director Tuning Controls (Sections 6, 8, 9, 13). */
+/** V4.6 Ready-to-use Director Tracking Profiles mapped onto SmartCropSettings (preserves classic V4.5.2!). */
+enum class TrackingProfile(
+    val id: String,
+    val labelTr: String,
+    val descTr: String,
+    val trackingSpeed: Float,
+    val maxAutoZoom: Float,
+    val faceSafeMargin: Float,
+    val transitionSmoothness: Float,
+    val maxPanSpeedPerSec: Float,
+    val editMode: DirectorEditMode
+) {
+    CLASSIC_SAFE(
+        "classic_safe",
+        "Klasik Kararlı (V4.5.2)",
+        "V4.5.2 doğrulanmış varsayılan ayarlar: dengeli hız, güvenli yüz payı ve düşük titreşim",
+        trackingSpeed = 1.0f, maxAutoZoom = 1.25f, faceSafeMargin = 0.36f,
+        transitionSmoothness = 0.55f, maxPanSpeedPerSec = 0.36f, editMode = DirectorEditMode.PRO_DIRECTOR
+    ),
+    CINEMA_CALM(
+        "cinema_calm",
+        "Sakin / Tripod Öncelikli",
+        "Daha geniş yüz payı, sınırlı zoom ve sakin kamera hareketi (yüz kesilmesini azaltır)",
+        trackingSpeed = 0.72f, maxAutoZoom = 1.14f, faceSafeMargin = 0.42f,
+        transitionSmoothness = 0.78f, maxPanSpeedPerSec = 0.25f, editMode = DirectorEditMode.PRO_DIRECTOR
+    ),
+    DYNAMIC_PRO(
+        "dynamic_pro",
+        "Gelişmiş Dinamik Takip",
+        "Hızlı hareketli sahneler ve dinamik konuşmacı geçişleri için çevik takip",
+        trackingSpeed = 1.25f, maxAutoZoom = 1.32f, faceSafeMargin = 0.34f,
+        transitionSmoothness = 0.42f, maxPanSpeedPerSec = 0.48f, editMode = DirectorEditMode.SPEAKER_CUT
+    ),
+    CUSTOM(
+        "custom",
+        "Özel İnce Ayar",
+        "Kullanıcının belirlediği özel hız, yumuşaklık, zoom ve kenar payı",
+        trackingSpeed = 1.0f, maxAutoZoom = 1.25f, faceSafeMargin = 0.36f,
+        transitionSmoothness = 0.55f, maxPanSpeedPerSec = 0.36f, editMode = DirectorEditMode.PRO_DIRECTOR
+    );
+
+    companion object {
+        fun fromIdOrName(value: String?): TrackingProfile =
+            entries.firstOrNull { it.id.equals(value, ignoreCase = true) || it.name.equals(value, ignoreCase = true) }
+                ?: CLASSIC_SAFE
+    }
+}
+
+/**
+ * V4.6 Output Production Ordering (§6.A) — strictly decoupled from highlight selection strategy!
+ *  - RECOMMENDED preserves existing V4.5.2 ranking order by default.
+ *  - CHRONOLOGICAL sorts selected clips strictly by real source startMs (oldest -> newest) with deterministic tie-break.
+ *  - SHUFFLED deterministically permutes quality-validated candidates using a persisted per-job seed (stable across retry/resume!).
+ */
+enum class ClipOrderMode(val id: String, val labelTr: String, val descTr: String) {
+    RECOMMENDED("recommended", "Önerilen (Potansiyel Sırası)", "Mevcut anlamlı klip seçimi ve potansiyel puanı sırası (varsayılan)"),
+    CHRONOLOGICAL("chronological", "Kronolojik (Eskiden Yeniye)", "Seçilen klipleri kaynak videodaki gerçek zaman sırasına göre dizer"),
+    SHUFFLED("shuffled", "Karışık (Rastgele Sıra)", "Seçilen kaliteli kliplerin sırasını iş başında deterministik olarak karıştırır");
+
+    companion object {
+        fun fromIdOrName(value: String?): ClipOrderMode =
+            entries.firstOrNull { it.id.equals(value, ignoreCase = true) || it.name.equals(value, ignoreCase = true) }
+                ?: RECOMMENDED
+    }
+}
+
+/**
+ * V4.6 Clip Selection Strategy (§6.A & §6.B) — extends existing classic selection without removing it!
+ */
+enum class ClipSelectionStrategy(val id: String, val labelTr: String, val descTr: String) {
+    CLASSIC_BALANCED("classic", "Klasik Dengeli (Mevcut)", "V4.5.2 çok faktörlü ses+sahne+OCR dengeli klip seçimi"),
+    CONTEXTUAL_NARRATIVE("narrative", "Bağlamsal Anlatı", "Tamamlanmış düşünce, güçlü giriş-gelişme-kapanış ve cümle bütünlüğüne öncelik"),
+    ACTION_GAMING("action_gaming", "Aksiyon / Oyun Odaklı", "Ekran olayları (OCR), görsel hareket zirveleri ve enerji patlamalarına öncelik"),
+    SPEECH_PODCAST("speech_podcast", "Konuşma / Podcast Odaklı", "Kesintisiz konuşma yoğunluğu, doğal duraklama ve konuşmacı vurgusuna öncelik"),
+    CHRONOLOGICAL_SERIES("series_contiguous", "Ardışık Bölüm Serisi (Part 1, 2, 3…)", "Kaynak videoyu cümle/olay sınırlarında çakışmasız ardışık bölümlere ayırır");
+
+    companion object {
+        fun fromIdOrName(value: String?): ClipSelectionStrategy =
+            entries.firstOrNull { it.id.equals(value, ignoreCase = true) || it.name.equals(value, ignoreCase = true) }
+                ?: CLASSIC_BALANCED
+    }
+}
+
+/** V4 / V4.2 / V4.5.2 / V4.6 Fine Smart Crop & AI Director Tuning Controls (Sections 4, 5, 6, 8, 9, 13). */
 data class SmartCropSettings(
     /** Sensitivity [0.5..1.5]: lower = calmer/wider deadband, higher = more responsive tracking. */
     val trackingSpeed: Float = 1.0f,
@@ -416,8 +500,28 @@ data class SmartCropSettings(
     /** V4.5+ Optional user-drawn manual webcam & gameplay ROI (scoped strictly to manualRoiSourceFingerprint). */
     val manualWebcamRoi: NormalizedCropRect? = null,
     val manualGameRoi: NormalizedCropRect? = null,
-    val manualRoiSourceFingerprint: String = ""
-)
+    val manualRoiSourceFingerprint: String = "",
+    /** V4.6 Ready-made tracking profile (CLASSIC_SAFE matches exact V4.5.2 behavior). */
+    val trackingProfile: TrackingProfile = TrackingProfile.CLASSIC_SAFE,
+    /** V4.6 Camera motion smoothness [0.20..0.95] (higher = calmer One-Euro low-pass filtering; default 0.55 matches V4.5.2). */
+    val transitionSmoothness: Float = 0.55f,
+    /** V4.6 Max horizontal pan speed in normalized frame width/sec [0.18..0.60] (default 0.36 matches V4.5.2). */
+    val maxPanSpeedPerSec: Float = 0.36f,
+    /** V4.6 Adjustable webcam panel height/size ratio in gaming split/PiP [0.22..0.42] (default 0.31 matches V4.5.2). */
+    val webcamScaleFraction: Float = 0.31f
+) {
+    fun withProfile(profile: TrackingProfile): SmartCropSettings =
+        if (profile == TrackingProfile.CUSTOM) copy(trackingProfile = profile)
+        else copy(
+            trackingProfile = profile,
+            trackingSpeed = profile.trackingSpeed,
+            maxAutoZoom = profile.maxAutoZoom,
+            faceSafeMargin = profile.faceSafeMargin,
+            transitionSmoothness = profile.transitionSmoothness,
+            maxPanSpeedPerSec = profile.maxPanSpeedPerSec,
+            editMode = profile.editMode
+        )
+}
 
 data class CropKeyframe(
     val timeMs: Long,
@@ -607,6 +711,31 @@ enum class TranslationDisplayMode(val labelTr: String) {
 }
 
 /**
+ * V4.6 Unified Four Subtitle Output Modes (§7.A) — single source of truth backed directly by
+ * `(SubtitleStyle.enabled, SubtitleStyle.translationMode)` so legacy settings migrate losslessly
+ * with ZERO parallel/desyncing state!
+ */
+enum class SubtitleOutputMode(val id: String, val labelTr: String, val descTr: String) {
+    OFF("off", "Kapalı", "Videoya altyazı yakılmaz ve otomatik SRT/VTT eklenmez; transkript analizi bağımsız çalışabilir"),
+    ORIGINAL_ONLY("original", "Orijinal Dil", "Konuşulan kaynak dilin altyazısı tek başına gösterilir"),
+    TARGET_ONLY("target_only", "Yalnızca Hedef Dil", "Yalnızca seçilen hedef dilin çevirisi yakılır (kaynak satırı görünmez, ses orijinal kalır)"),
+    DUAL_BILINGUAL("dual", "Çift Dil", "Orijinal dil ve seçilen hedef dil alt alta birlikte gösterilir");
+
+    companion object {
+        fun fromStyle(enabled: Boolean, translationMode: TranslationDisplayMode): SubtitleOutputMode = when {
+            !enabled -> OFF
+            translationMode == TranslationDisplayMode.TRANSLATED_ONLY -> TARGET_ONLY
+            translationMode == TranslationDisplayMode.DUAL_BILINGUAL -> DUAL_BILINGUAL
+            else -> ORIGINAL_ONLY
+        }
+
+        fun fromIdOrName(value: String?): SubtitleOutputMode =
+            entries.firstOrNull { it.id.equals(value, ignoreCase = true) || it.name.equals(value, ignoreCase = true) }
+                ?: ORIGINAL_ONLY
+    }
+}
+
+/**
  * V4.5 All 12 Mandatory Subtitle Translation Targets + NONE (Section 11):
  * Preserves legacy enum names (`ENGLISH` -> `en-US`, `TURKISH`, `GERMAN`, `FRENCH`, `SPANISH`, `ARABIC`, `RUSSIAN`)
  * while adding `ENGLISH_GB` (`en-GB`), `CHINESE_SIMPLIFIED` (`zh-CN`), `JAPANESE` (`ja-JP`), `KOREAN` (`ko-KR`), and `ITALIAN` (`it-IT`).
@@ -691,6 +820,17 @@ data class SubtitleStyle(
     val translationMode: TranslationDisplayMode = TranslationDisplayMode.ORIGINAL_ONLY,
     val customPresetName: String? = null
 ) {
+    /** Unified 4-mode projection backed directly by `(enabled, translationMode)` (zero parallel state). */
+    val outputMode: SubtitleOutputMode
+        get() = SubtitleOutputMode.fromStyle(enabled, translationMode)
+
+    fun withOutputMode(mode: SubtitleOutputMode): SubtitleStyle = when (mode) {
+        SubtitleOutputMode.OFF -> copy(enabled = false)
+        SubtitleOutputMode.ORIGINAL_ONLY -> copy(enabled = true, translationMode = TranslationDisplayMode.ORIGINAL_ONLY)
+        SubtitleOutputMode.TARGET_ONLY -> copy(enabled = true, translationMode = TranslationDisplayMode.TRANSLATED_ONLY)
+        SubtitleOutputMode.DUAL_BILINGUAL -> copy(enabled = true, translationMode = TranslationDisplayMode.DUAL_BILINGUAL)
+    }
+
     fun withPreset(newPreset: SubtitlePreset): SubtitleStyle = when (newPreset) {
         SubtitlePreset.MODERN_BOLD -> copy(
             preset = newPreset, fontFamily = SubtitleFontFamily.SANS_BLACK,
@@ -880,13 +1020,71 @@ data class SubtitleStyle(
     }
 }
 
+/** V4.6 Subtle GPU color profiles (§8); ORIGINAL leaves source pixels untouched by default! */
+enum class VideoColorProfile(
+    val id: String,
+    val labelTr: String,
+    val descTr: String,
+    val exposure: Float,
+    val contrast: Float,
+    val saturation: Float,
+    val sharpness: Float,
+    val temperature: Float,
+    val denoiseStrength: Float
+) {
+    ORIGINAL("original", "Orijinal (Varsayılan)", "Kaynak rengi ve dokuyu aynen korur", 0.0f, 1.0f, 1.0f, 0.0f, 0.0f, 0.0f),
+    CLEAN_BOOST("clean_boost", "Temiz Netlik", "Hafif kontrast, netlik ve doğal canlılık (cilt tonu korumalı)", 0.02f, 1.05f, 1.06f, 0.16f, 0.0f, 0.08f),
+    WARM_CINEMA("warm_cinema", "Sıcak Sinematik", "Hafif sıcak renk tonu ve dengeli kontrast", 0.01f, 1.06f, 1.05f, 0.12f, 0.08f, 0.06f),
+    COOL_CRISP("cool_crisp", "Serin Keskin", "Teknoloji/eğitim videoları için temiz serin ton ve netlik", 0.02f, 1.05f, 1.03f, 0.18f, -0.07f, 0.05f),
+    GAMING_VIVID("gaming_vivid", "Oyun Canlı", "Oyun kayıtları için kontrollü doygunluk ve kenar netliği", 0.02f, 1.07f, 1.12f, 0.20f, 0.0f, 0.0f),
+    CUSTOM("custom", "Özel İnce Ayar", "Kullanıcının belirlediği pozlama, kontrast, doygunluk, sıcaklık ve netlik", 0.0f, 1.03f, 1.04f, 0.16f, 0.0f, 0.0f);
+
+    companion object {
+        fun fromIdOrName(value: String?): VideoColorProfile =
+            entries.firstOrNull { it.id.equals(value, ignoreCase = true) || it.name.equals(value, ignoreCase = true) }
+                ?: ORIGINAL
+    }
+}
+
 data class EnhancementConfig(
     val enabled: Boolean = false,
     val sharpness: Float = 0.16f,
     val contrast: Float = 1.03f,
     val saturation: Float = 1.04f,
-    val audioNormalize: Boolean = true
-)
+    val audioNormalize: Boolean = true,
+    /** V4.6 Controlled exposure lift [-0.25..+0.25] (default 0.0 = neutral). */
+    val exposure: Float = 0.0f,
+    /** V4.6 Warm(+)/Cool(-) white-balance shift [-0.20..+0.20] (default 0.0 = neutral). */
+    val temperature: Float = 0.0f,
+    /** V4.6 Edge-preserving light spatial denoise [0.0..0.35] (default 0.0 = off). */
+    val denoiseStrength: Float = 0.0f,
+    /** V4.6 Selected color profile preset (ORIGINAL disables tint/boost). */
+    val colorProfile: VideoColorProfile = VideoColorProfile.ORIGINAL
+) {
+    fun withColorProfile(profile: VideoColorProfile): EnhancementConfig = when (profile) {
+        VideoColorProfile.ORIGINAL -> copy(
+            enabled = false,
+            colorProfile = profile,
+            exposure = 0.0f,
+            contrast = 1.0f,
+            saturation = 1.0f,
+            sharpness = 0.0f,
+            temperature = 0.0f,
+            denoiseStrength = 0.0f
+        )
+        VideoColorProfile.CUSTOM -> copy(enabled = true, colorProfile = profile)
+        else -> copy(
+            enabled = true,
+            colorProfile = profile,
+            exposure = profile.exposure,
+            contrast = profile.contrast,
+            saturation = profile.saturation,
+            sharpness = profile.sharpness,
+            temperature = profile.temperature,
+            denoiseStrength = profile.denoiseStrength
+        )
+    }
+}
 
 data class VideoMetadata(
     val uri: Uri,
@@ -999,9 +1197,21 @@ data class ClipCandidate(
     val exportInfo: ExportedVideoInfo? = null,
     val status: ClipStatus = ClipStatus.PENDING,
     val progress: Float = 0f,
-    val errorMessage: String? = null
+    val errorMessage: String? = null,
+    /** V4.6 Optional logical Part number (1, 2, 3...) when series Part numbering is enabled; NEVER silently renumbered on delete/fail! */
+    val partNumber: Int? = null,
+    /** V4.6 Source-scoped series identifier so different source videos never mix Part sequences. */
+    val seriesId: String? = null,
+    /** V4.6 Optional user-editable Part label (e.g. "Bölüm 1", "Part 1"); defaults to "Part $partNumber" when partNumber != null. */
+    val customPartLabel: String? = null,
+    /** V4.6 Opt-in video badge burning ("PART 1") — default OFF so no forced watermark/overlay ever appears! */
+    val burnPartBadgeOnVideo: Boolean = false
 ) {
     val durationMs: Long get() = (endMs - startMs).coerceAtLeast(0L)
+
+    /** Effective human-readable Part label if series Part numbering is active on this clip. */
+    val resolvedPartLabel: String?
+        get() = customPartLabel?.takeIf { it.isNotBlank() } ?: partNumber?.let { "Part $it" }
 }
 
 data class AiUsageEvent(
@@ -1024,7 +1234,12 @@ data class JobRecord(
     val sourceFps: Float,
     val platform: TargetPlatform,
     val clips: List<ClipCandidate>,
-    val completed: Boolean
+    val completed: Boolean,
+    /** V4.6 Persisted output ordering metadata (preserves deterministic shuffle & Part series across restarts). */
+    val clipOrderMode: ClipOrderMode = ClipOrderMode.RECOMMENDED,
+    val orderSeed: Long = 0L,
+    val seriesPartNumberingEnabled: Boolean = false,
+    val seriesId: String? = null
 )
 
 data class ExportConfig(
@@ -1042,6 +1257,8 @@ data class ExportConfig(
     val manualBitrateKbps: Int? = null,
     val videoCodec: VideoCodecPreference = VideoCodecPreference.H264_COMPATIBLE,
     val audioProcessMode: AudioProcessMode = AudioProcessMode.SPEECH_NORMALIZE_LIMITER,
+    /** V4.6 Optional fine audio output gain in dB [-6.0..+6.0] (default 0.0 = unity). */
+    val audioGainDb: Float = 0.0f,
     val renderEngine: RenderEngineMode = RenderEngineMode.RAVNEX_LOCAL,
     val minDurationSec: Int = 10,
     val maxDurationSec: Int = 60,
@@ -1063,8 +1280,22 @@ data class ExportConfig(
     /** V4.5+ Explicit opt-in for sending short candidate video clips to Gemini Video Understanding API. */
     val allowCloudVideoUpload: Boolean = false,
     /** V4.5+ Optional user glossary terms (comma/newline separated) for Tor/Thor & proper-noun subtitle accuracy. */
-    val customGlossaryText: String = ""
+    val customGlossaryText: String = "",
+    /** V4.6 Output ordering mode (default RECOMMENDED preserves exact V4.5.2 behavior). */
+    val clipOrderMode: ClipOrderMode = ClipOrderMode.RECOMMENDED,
+    /** V4.6 Clip selection strategy (default CLASSIC_BALANCED preserves exact V4.5.2 behavior). */
+    val clipSelectionStrategy: ClipSelectionStrategy = ClipSelectionStrategy.CLASSIC_BALANCED,
+    /** V4.6 Optional Part 1 / Part 2 / Part 3 series numbering (default OFF). */
+    val seriesPartNumberingEnabled: Boolean = false,
+    /** V4.6 Optional Part badge burned onto video top-left (default OFF — never forced). */
+    val burnPartBadgeOnVideo: Boolean = false,
+    /** V4.6 Optional candidate review before GPU render (default OFF — 1-tap instant production preserved). */
+    val reviewCandidatesBeforeRender: Boolean = false
 ) {
     val primaryAspectRatio: VideoAspectRatio
         get() = outputAspectRatios.firstOrNull() ?: VideoAspectRatio.VERTICAL_9_16
+
+    /** Unified 4-mode subtitle output projection backed directly by `subtitleStyle`. */
+    val subtitleOutputMode: SubtitleOutputMode
+        get() = subtitleStyle.outputMode
 }
