@@ -773,7 +773,10 @@ object ClipPipelineController {
                         subtitleStyle = effectiveSubStyle,
                         contentType = effectiveContentType,
                         allowOutOfRangeShortSource = allowOutOfRangeShortSource,
-                        precomputedShotIndex = reusableShotIndex
+                        precomputedShotIndex = reusableShotIndex,
+                        visualPreAnalysis = visualPreAnalysis,
+                        allowCloudVideoUpload = cfg.allowCloudVideoUpload,
+                        workDir = appCtx.cacheDir
                     ) { msg -> updatePhase(appCtx, jobSeq, msg, 0.23f, stageDetail = msg) }
                     sharedAudio = outcome.audioAnalysis
                     outcome.sourceShotIndex?.let { cachedShotIndex = it }
@@ -806,19 +809,32 @@ object ClipPipelineController {
                     runWarnings += "Kaynak süre/hariç tutma koşulları nedeniyle istenen ${cfg.clipCount} yerine ${baseHighlights.size} benzersiz klip seçilebildi (zorla tekrar doldurulmadı)."
                 }
 
-                // Step 3 (V4.5 Fast Clip-Scoped Polish & Translation):
+                // Step 3 (V4.5.2 Fast Clip-Scoped Context Disambiguation, Optional AI Polish & Translation):
                 // Only process cues overlapping selected clips (e.g., ~90 cues -> 1-2 fast calls instead of 922 cues -> 24 stalls!)
-                if (globalCues.isNotEmpty() && (
-                        (cfg.polishTurkishSubtitlesWithAi && (cfg.speechLanguage == "auto" || cfg.speechLanguage == "tr")) ||
-                            cfg.translateTo != LanguageOption.NONE
-                        )
-                ) {
+                // ALWAYS run offline SubtitleContextDisambiguator (e.g. VPN/Tor protection + user/OCR glossary) even when AI polish is OFF!
+                if (globalCues.isNotEmpty() && baseHighlights.isNotEmpty()) {
                     val selectedIndices = globalCues.indices.filter { idx ->
                         val q = globalCues[idx]
                         baseHighlights.any { clip -> q.endMs > clip.startMs && q.startMs < clip.endMs }
                     }
                     if (selectedIndices.isNotEmpty()) {
+                        val customGlossary = com.ravnex.clip.subtitle.SubtitleContextDisambiguator
+                            .parseCustomGlossary(cfg.customGlossaryText)
+                        val ocrTerms = visualPreAnalysis?.classification?.ocrSummary?.glossaryTerms.orEmpty()
                         var scopedCues = selectedIndices.map { globalCues[it] }
+                        var cuesModified = false
+
+                        val (disambigCues, disambigFixes) = com.ravnex.clip.subtitle.SubtitleContextDisambiguator
+                            .disambiguateCues(
+                                cues = scopedCues,
+                                customGlossary = customGlossary,
+                                ocrContextTerms = ocrTerms
+                            )
+                        if (disambigFixes > 0) {
+                            scopedCues = disambigCues
+                            cuesModified = true
+                            trInfo = "${trInfo.orEmpty()} · Bağlam terim koruması: $disambigFixes düzeltme".trim(' ', '·')
+                        }
 
                         if (cfg.polishTurkishSubtitlesWithAi && (cfg.speechLanguage == "auto" || cfg.speechLanguage == "tr")) {
                             updatePhase(
@@ -833,7 +849,9 @@ object ClipPipelineController {
                                 cues = scopedCues,
                                 checkpointDir = asrCheckpointDir,
                                 cacheKey = polishKey,
-                                maxTotalBudgetMs = 45_000L
+                                maxTotalBudgetMs = 45_000L,
+                                customGlossaryText = cfg.customGlossaryText,
+                                ocrTerms = ocrTerms
                             ) { prog ->
                                 val frac = prog.completedBatches.toFloat() / prog.totalBatches.coerceAtLeast(1)
                                 val elapsedSec = (prog.elapsedMs / 1000L).coerceAtLeast(0L)
@@ -841,7 +859,12 @@ object ClipPipelineController {
                                 updatePhase(appCtx, jobSeq, "Türkçe imla kontrolü (${prog.completedBatches}/${prog.totalBatches})…", 0.25f + frac * 0.025f, stageDetail = detail)
                             }
                             scopedCues = com.ravnex.clip.subtitle.SubtitleContextDisambiguator
-                                .disambiguateCues(polishOut.cues).first
+                                .disambiguateCues(
+                                    cues = polishOut.cues,
+                                    customGlossary = customGlossary,
+                                    ocrContextTerms = ocrTerms
+                                ).first
+                            cuesModified = true
                             polishOut.result?.let { pr ->
                                 trInfo = "${trInfo.orEmpty()} · İmla: ${pr.provider.displayName} (${polishOut.polishedBatchCount}/${polishOut.totalBatchCount} paket)".trim(' ', '·')
                             }
@@ -859,29 +882,32 @@ object ClipPipelineController {
                             scopedCues = translateCuesResilient(scopedCues, cfg.translateTo, cfg.speechLanguage, orchestrator) { st ->
                                 updatePhase(appCtx, jobSeq, st, 0.285f, stageDetail = st)
                             }
+                            cuesModified = true
                             if (effectiveSubStyle.translationMode == TranslationDisplayMode.ORIGINAL_ONLY) {
                                 effectiveSubStyle = effectiveSubStyle.copy(translationMode = TranslationDisplayMode.DUAL_BILINGUAL)
                             }
                         }
 
-                        // Merge updated clip-scoped cues back into globalCues & re-slice every highlight safely!
-                        val mergedGlobal = globalCues.toMutableList()
-                        selectedIndices.forEachIndexed { localIdx, globalIdx ->
-                            if (localIdx < scopedCues.size) mergedGlobal[globalIdx] = scopedCues[localIdx]
-                        }
-                        globalCues = SubtitleParser.enforceNonOverlapping(mergedGlobal)
-                        baseHighlights = baseHighlights.map { h ->
-                            h.copy(
-                                subtitles = SubtitleParser.sliceForClip(globalCues, h.startMs, h.endMs),
-                                subtitleStyle = effectiveSubStyle
-                            )
-                        }
-                        updateIfCurrent(jobSeq) {
-                            it.copy(
-                                globalSubtitles = globalCues,
-                                globalSubtitlesFingerprint = src.fingerprint,
-                                transcriptionInfo = trInfo
-                            )
+                        if (cuesModified) {
+                            // Merge updated clip-scoped cues back into globalCues & re-slice every highlight safely!
+                            val mergedGlobal = globalCues.toMutableList()
+                            selectedIndices.forEachIndexed { localIdx, globalIdx ->
+                                if (localIdx < scopedCues.size) mergedGlobal[globalIdx] = scopedCues[localIdx]
+                            }
+                            globalCues = SubtitleParser.enforceNonOverlapping(mergedGlobal)
+                            baseHighlights = baseHighlights.map { h ->
+                                h.copy(
+                                    subtitles = SubtitleParser.sliceForClip(globalCues, h.startMs, h.endMs),
+                                    subtitleStyle = effectiveSubStyle
+                                )
+                            }
+                            updateIfCurrent(jobSeq) {
+                                it.copy(
+                                    globalSubtitles = globalCues,
+                                    globalSubtitlesFingerprint = src.fingerprint,
+                                    transcriptionInfo = trInfo
+                                )
+                            }
                         }
                     }
                 }

@@ -132,6 +132,25 @@ data class AiHighlightProposal(
     val hookType: String = ""
 )
 
+/** One compact MP4 segment (or a whole small file + offsets) sent to a Gemini video-capable model. */
+data class VideoSegmentInput(
+    val file: File,
+    val mimeType: String = "video/mp4",
+    val startOffsetSec: Double? = null,
+    val endOffsetSec: Double? = null,
+    val fps: Double? = null,
+    val label: String = ""
+)
+
+/** Honest audit of a Gemini video call: transport used + every uploaded and deleted Files API resource. */
+data class VideoCompletionResult(
+    val ai: AIResult,
+    val transport: String,
+    val totalBytes: Long,
+    val uploadedFileNames: List<String>,
+    val deletedFileNames: List<String>
+)
+
 class AllProvidersFailedException(val errors: List<String>) :
     Exception("Hiçbir uygun AI sağlayıcısı yanıt veremedi:\n" + errors.joinToString("\n"))
 
@@ -766,12 +785,18 @@ class AIOrchestrator(
         cacheKey: String? = null,
         maxTotalBudgetMs: Long = 45_000L,
         maxConcurrency: Int = 2,
+        customGlossaryText: String = "",
+        ocrTerms: List<String> = emptyList(),
         onBatchProgress: (SubtitleBatchProgress) -> Unit = {}
     ): SubtitlePolishOutcome {
         if (cues.isEmpty() || !hasAnyProviderFor(Task.SUBTITLE_POLISH)) {
             return SubtitlePolishOutcome(cues, null, 0, 0, skippedReason = "İmla sağlayıcısı yok")
         }
         checkNotCancelled()
+        val glossaryNote = com.ravnex.clip.subtitle.SubtitleContextDisambiguator.buildPromptGlossaryNote(
+            com.ravnex.clip.subtitle.SubtitleContextDisambiguator.parseCustomGlossary(customGlossaryText),
+            ocrTerms
+        )
 
         val batches = buildDynamicCueBatches(cues, maxCuesPerBatch = 110, maxCharsPerBatch = 6_200)
         val totalBatches = batches.size
@@ -829,17 +854,20 @@ class AIOrchestrator(
             for (idx in range) {
                 payloadArr.put(JSONObject().put("i", idx).put("t", cues[idx].text))
             }
+            val contextBlock = if (glossaryNote.isNotBlank()) {
+                "\n- Bağlama göre terim seçimi yap (ör. VPN/gizlilik bağlamında \"Tor\", asla \"Thor\").\n- $glossaryNote"
+            } else ""
             val prompt = """
                 Aşağıdaki Türkçe video altyazı satırlarında YALNIZCA açık yazım, Türkçe harf (ç, ğ, ı, İ, ö, ş, ü), özel isim ve noktalama hatalarını düzelt.
                 KESİN KURALLAR:
                 - Konuşulmayan yeni kelime veya cümle KESİNLİKLE ekleme; anlamı veya dili değiştirme.
-                - Satır sırasını ve "i" indekslerini birebir koru.
+                - Satır sırasını ve "i" indekslerini birebir koru.{{RAVNEX_CTX}}
                 - YALNIZCA geçerli JSON dizisi döndür:
                 [{"i": 0, "t": "Düzeltilmiş metin"}]
 
                 Girdi:
                 $payloadArr
-            """.trimIndent()
+            """.trimIndent().replace("{{RAVNEX_CTX}}", contextBlock)
 
             try {
                 val res = complete(Task.SUBTITLE_POLISH, prompt)
@@ -1135,6 +1163,220 @@ class AIOrchestrator(
             val contentParts = candidates.getJSONObject(0)
                 .getJSONObject("content")
                 .getJSONArray("parts")
+            val sb = StringBuilder()
+            for (i in 0 until contentParts.length()) {
+                val t = contentParts.optJSONObject(i)?.optString("text").orEmpty()
+                if (t.isNotEmpty()) sb.append(t)
+            }
+            sb.toString()
+        }
+    }
+
+    /**
+     * V4.5+ Gemini native VIDEO input (§7 multimodal clip selection). STRICTLY opt-in:
+     * throws unless [userConsentedCloudVideoUpload] is true (`ExportConfig.allowCloudVideoUpload`).
+     *  - total <= [inlineLimitBytes] (18 MB): inline base64 `inlineData` parts.
+     *  - otherwise: resumable Gemini Files API upload (start → upload,finalize) → poll until `state == ACTIVE`
+     *    → `generateContent` with `fileData` + `videoMetadata {startOffset,endOffset,fps}` → guaranteed
+     *    `DELETE /files/{name}` in `finally` (also on failure/cancellation).
+     * Only live-catalog models with genuine video capability (`ModelCatalogParser.inferCapabilities`) are used.
+     */
+    fun completeWithVideo(
+        prompt: String,
+        segments: List<VideoSegmentInput>,
+        userConsentedCloudVideoUpload: Boolean,
+        inlineLimitBytes: Long = 18L * 1024L * 1024L,
+        maxTotalUploadBytes: Long = 1_500L * 1024L * 1024L,
+        activePollTimeoutMs: Long = 180_000L,
+        activePollIntervalMs: Long = 2_000L,
+        profileOverride: AiQualityProfile? = null
+    ): VideoCompletionResult {
+        require(userConsentedCloudVideoUpload) { "Buluta video yükleme izni verilmedi (varsayılan KAPALI)." }
+        require(segments.isNotEmpty()) { "Video segmenti yok." }
+        checkNotCancelled()
+        if (!isProviderPermitted(Provider.GEMINI)) {
+            throw AllProvidersFailedException(listOf("Gemini Video Input için etkin Gemini anahtarı yok."))
+        }
+        val totalBytes = segments.sumOf { it.file.length() }
+        if (totalBytes <= 0L || totalBytes > maxTotalUploadBytes) {
+            throw AllProvidersFailedException(listOf("Video segment boyutu sınır dışında (${totalBytes / (1024 * 1024)} MB)."))
+        }
+        val base = resolveBaseUrl(Provider.GEMINI)
+        val key = keyProvider(Provider.GEMINI)!!
+        val profile = profileOverride ?: qualityProfileProvider()
+        val pinned = preferredModelProvider(Provider.GEMINI)
+            ?.takeIf { ModelCatalogParser.inferCapabilities(Provider.GEMINI, it).supportsVideo }
+        val models = (listOfNotNull(pinned) + catalog.videoModels(Provider.GEMINI, key, base, profile)).distinct()
+        if (models.isEmpty()) {
+            throw AllProvidersFailedException(listOf("Canlı Gemini kataloğunda video destekli model bulunamadı."))
+        }
+
+        val useInline = totalBytes <= inlineLimitBytes
+        val uploaded = mutableListOf<Pair<String, String>>() // (files/name, uri)
+        val deleted = mutableListOf<String>()
+        val errors = mutableListOf<String>()
+        try {
+            if (!useInline) {
+                for ((i, seg) in segments.withIndex()) {
+                    checkNotCancelled()
+                    onStatus("Gemini Files API: video segmenti yükleniyor (${i + 1}/${segments.size})…")
+                    val (name, uri) = geminiFilesUpload(base, key, seg)
+                    uploaded += name to uri
+                    geminiWaitActive(base, key, name, activePollTimeoutMs, activePollIntervalMs)
+                }
+            }
+            for (model in models.take(3)) {
+                checkNotCancelled()
+                onStatus("Gemini Video Input · $model (${if (useInline) "inline" else "Files API"})…")
+                try {
+                    val text = executeWithTransientRetry(Provider.GEMINI, model) {
+                        callGeminiWithVideo(base, key, model, prompt, segments, if (useInline) null else uploaded.map { it.second })
+                    }
+                    if (text.isBlank()) throw ApiException(Provider.GEMINI, 502, "Boş model yanıtı")
+                    recordUsage(Task.VISION, Provider.GEMINI, model, true, "OK video ${if (useInline) "inline" else "files_api"}")
+                    return VideoCompletionResult(
+                        ai = AIResult(text = text, provider = Provider.GEMINI, model = model, qualityProfile = profile),
+                        transport = if (useInline) "inline" else "files_api",
+                        totalBytes = totalBytes,
+                        uploadedFileNames = uploaded.map { it.first },
+                        deletedFileNames = deleted // filled in finally; caller sees final list via same reference
+                    )
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: ApiException) {
+                    val safe = ModelCatalogParser.redactSecrets(e.message.orEmpty())
+                    recordUsage(Task.VISION, Provider.GEMINI, model, false, safe.take(120))
+                    errors += safe
+                    if (e.code in listOf(401, 402, 403)) break
+                }
+            }
+            throw AllProvidersFailedException(errors.ifEmpty { listOf("Gemini Video Input yanıt vermedi.") })
+        } finally {
+            for ((name, _) in uploaded) {
+                val ok = runCatching { geminiFilesDelete(base, key, name) }.getOrDefault(false)
+                if (ok) deleted += name else Log.w(TAG, "Gemini file cleanup failed for $name (auto-expires in 48h)")
+            }
+        }
+    }
+
+    private fun geminiUploadBase(base: String): String =
+        if (base.endsWith("/v1beta")) base.removeSuffix("/v1beta") + "/upload/v1beta" else "$base/upload"
+
+    private fun geminiFilesUpload(base: String, key: String, seg: VideoSegmentInput): Pair<String, String> {
+        val size = seg.file.length()
+        val startReq = Request.Builder()
+            .url("${geminiUploadBase(base)}/files")
+            .header("x-goog-api-key", key)
+            .header("X-Goog-Upload-Protocol", "resumable")
+            .header("X-Goog-Upload-Command", "start")
+            .header("X-Goog-Upload-Header-Content-Length", size.toString())
+            .header("X-Goog-Upload-Header-Content-Type", seg.mimeType)
+            .post(JSONObject().put("file", JSONObject().put("display_name", seg.label.ifBlank { seg.file.name }.take(60)))
+                .toString().toRequestBody(JSON_MEDIA))
+            .build()
+        val uploadUrl = executeRegisteredCall(startReq) { resp ->
+            val raw = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) {
+                throw ApiException(Provider.GEMINI, resp.code, ModelCatalogParser.diagnoseHttpErrorTr(Provider.GEMINI, resp.code, raw, null))
+            }
+            resp.header("X-Goog-Upload-URL") ?: resp.header("x-goog-upload-url")
+                ?: throw ApiException(Provider.GEMINI, 502, "Files API yükleme adresi dönmedi")
+        }
+        val upReq = Request.Builder()
+            .url(uploadUrl)
+            .header("X-Goog-Upload-Offset", "0")
+            .header("X-Goog-Upload-Command", "upload, finalize")
+            .post(seg.file.asRequestBody(seg.mimeType.toMediaType()))
+            .build()
+        return executeRegisteredCall(upReq) { resp ->
+            val raw = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) {
+                throw ApiException(Provider.GEMINI, resp.code, ModelCatalogParser.diagnoseHttpErrorTr(Provider.GEMINI, resp.code, raw, null))
+            }
+            val f = JSONObject(raw).optJSONObject("file") ?: throw ApiException(Provider.GEMINI, 502, "Files API yanıtı geçersiz")
+            val name = f.optString("name")
+            val uri = f.optString("uri")
+            if (name.isBlank() || uri.isBlank()) throw ApiException(Provider.GEMINI, 502, "Files API dosya adı/uri yok")
+            name to uri
+        }
+    }
+
+    private fun geminiWaitActive(base: String, key: String, name: String, timeoutMs: Long, intervalMs: Long) {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (true) {
+            checkNotCancelled()
+            val req = Request.Builder().url("$base/$name").header("x-goog-api-key", key).get().build()
+            val state = executeRegisteredCall(req) { resp ->
+                val raw = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    throw ApiException(Provider.GEMINI, resp.code, ModelCatalogParser.diagnoseHttpErrorTr(Provider.GEMINI, resp.code, raw, null))
+                }
+                val root = JSONObject(raw)
+                (root.optJSONObject("file") ?: root).optString("state", "STATE_UNSPECIFIED")
+            }
+            when (state) {
+                "ACTIVE" -> return
+                "FAILED" -> throw ApiException(Provider.GEMINI, 422, "Gemini video işleme başarısız (state=FAILED)")
+            }
+            if (System.currentTimeMillis() >= deadline) {
+                throw ApiException(Provider.GEMINI, 504, "Gemini video işleme zaman aşımı (state=$state)")
+            }
+            sleepInterruptibly(intervalMs)
+        }
+    }
+
+    private fun geminiFilesDelete(base: String, key: String, name: String): Boolean {
+        val req = Request.Builder().url("$base/$name").header("x-goog-api-key", key).delete().build()
+        // Use the raw client (not registered) so cleanup still runs after a user cancellation.
+        return http.newCall(req).execute().use { it.isSuccessful || it.code == 404 }
+    }
+
+    private fun formatOffset(sec: Double): String = String.format(java.util.Locale.US, "%.3fs", sec.coerceAtLeast(0.0))
+
+    private fun callGeminiWithVideo(
+        base: String,
+        key: String,
+        model: String,
+        prompt: String,
+        segments: List<VideoSegmentInput>,
+        uploadedUris: List<String>?
+    ): String {
+        val parts = JSONArray()
+        segments.forEachIndexed { i, seg ->
+            val meta = JSONObject()
+            seg.startOffsetSec?.let { meta.put("startOffset", formatOffset(it)) }
+            seg.endOffsetSec?.let { meta.put("endOffset", formatOffset(it)) }
+            seg.fps?.let { meta.put("fps", it) }
+            if (seg.label.isNotBlank()) parts.put(JSONObject().put("text", seg.label))
+            val part = if (uploadedUris != null) {
+                JSONObject().put("fileData", JSONObject().put("mimeType", seg.mimeType).put("fileUri", uploadedUris[i]))
+            } else {
+                JSONObject().put("inlineData", JSONObject()
+                    .put("mimeType", seg.mimeType)
+                    .put("data", Base64.encodeToString(seg.file.readBytes(), Base64.NO_WRAP)))
+            }
+            if (meta.length() > 0) part.put("videoMetadata", meta)
+            parts.put(part)
+        }
+        parts.put(JSONObject().put("text", prompt))
+        val reqBody = JSONObject()
+            .put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", parts)))
+            .toString()
+            .toRequestBody(JSON_MEDIA)
+        val req = Request.Builder()
+            .url("$base/models/$model:generateContent")
+            .header("x-goog-api-key", key)
+            .post(reqBody)
+            .build()
+        return executeRegisteredCall(req) { resp ->
+            val raw = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) {
+                val retryAfter = resp.header("Retry-After")?.trim()?.toIntOrNull()
+                throw ApiException(Provider.GEMINI, resp.code, ModelCatalogParser.diagnoseHttpErrorTr(Provider.GEMINI, resp.code, raw, retryAfter), retryAfter)
+            }
+            val candidates = JSONObject(raw).optJSONArray("candidates")
+                ?: throw ApiException(Provider.GEMINI, 502, "Boş Gemini yanıtı")
+            val contentParts = candidates.getJSONObject(0).getJSONObject("content").getJSONArray("parts")
             val sb = StringBuilder()
             for (i in 0 until contentParts.length()) {
                 val t = contentParts.optJSONObject(i)?.optString("text").orEmpty()

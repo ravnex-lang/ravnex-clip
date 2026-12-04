@@ -1073,6 +1073,19 @@ fun StudioScreen(
                             colors = SwitchDefaults.colors(checkedTrackColor = RavnexColors.Purple)
                         )
                     }
+
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = cfg.customGlossaryText,
+                        onValueChange = { txt -> ClipPipelineController.updateConfig { it.copy(customGlossaryText = txt.take(240)) } },
+                        label = { Text("Özel Terimler / Sözlük (İsteğe Bağlı)", fontSize = 11.sp) },
+                        placeholder = { Text("Örn: Tor, VPN, Valorant, RAVNEX, POCO X8 Pro", fontSize = 11.sp) },
+                        supportingText = {
+                            Text("Çevrimdışı bağlam koruması her zaman aktiftir; buraya yazılan özel isimler bozulmaz.", fontSize = 10.sp)
+                        },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
                 }
 
                 Spacer(Modifier.height(8.dp))
@@ -1089,6 +1102,23 @@ fun StudioScreen(
                         checked = cfg.generateSeoAndCover,
                         onCheckedChange = { on -> ClipPipelineController.updateConfig { it.copy(generateSeoAndCover = on) } },
                         colors = SwitchDefaults.colors(checkedTrackColor = RavnexColors.Success)
+                    )
+                }
+
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Gemini Video Analizi (İsteğe Bağlı Bulut Yükleme)", color = RavnexColors.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                        Text("Varsayılan KAPALI. Açılırsa yalnızca aday klip segmentleri Gemini Files API ile incelenir ve işlem biter bitmez silinir.", color = RavnexColors.TextSecondary, fontSize = 11.sp)
+                    }
+                    Switch(
+                        checked = cfg.allowCloudVideoUpload,
+                        onCheckedChange = { on -> ClipPipelineController.updateConfig { it.copy(allowCloudVideoUpload = on) } },
+                        colors = SwitchDefaults.colors(checkedTrackColor = RavnexColors.Accent)
                     )
                 }
             }

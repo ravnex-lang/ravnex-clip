@@ -21,7 +21,7 @@ object SubtitleContextDisambiguator {
     private val DOMAIN_RULES = listOf(
         // Real field bug from 5222 / 5272: VPN/privacy/onion context -> "Tor", NEVER "Thor"!
         DomainRule(
-            misheardPattern = Regex("""\bThor(['’][a-zçğıöşü]+)?\b"""),
+            misheardPattern = Regex("""\bThor(['’][a-zçğıöşü]+)?\b""", RegexOption.IGNORE_CASE),
             replacement = "Tor$1",
             contextKeywords = setOf(
                 "vpn", "onion", "browser", "tarayıcı", "tarayici", "proxy", "gizlilik", "anonim",
@@ -91,11 +91,12 @@ object SubtitleContextDisambiguator {
             hasContext && !hasAntiContext
         }
 
-        // Case-insensitive exact/apostrophe glossary matching (including OCR-verified technical nouns)
+        // Longest terms first so multi-word glossary entries (e.g. "Tor Browser") match cleanly before substrings
         val combinedGlossary = (customGlossary + ocrContextTerms)
             .map { it.trim() }
             .filter { it.length >= 2 }
             .distinctBy { it.lowercase() }
+            .sortedByDescending { it.length }
 
         var correctionCount = 0
         val updated = cues.map { cue ->
@@ -107,9 +108,9 @@ object SubtitleContextDisambiguator {
                     text = replaced
                 }
             }
-            // Apply exact phonetic/casing corrections from explicit user glossary (single-word safe matching)
+            // Apply exact phonetic/casing corrections from explicit user/OCR glossary (single- & multi-word)
             for (term in combinedGlossary) {
-                if (' ' !in term && term.length >= 3) {
+                if (term.length >= 3 || (' ' !in term && term.all { it.isUpperCase() })) {
                     val escaped = Regex.escape(term)
                     val pat = Regex("""\b$escaped(['’][a-zçğıöşü]+)?\b""", RegexOption.IGNORE_CASE)
                     val replaced = pat.replace(text) { m ->
@@ -149,6 +150,14 @@ object SubtitleContextDisambiguator {
         glossary: List<String>
     ): List<SubtitleWord> {
         if (words.isEmpty()) return emptyList()
+        val updatedTokens = updatedText.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+        // Fast exact token-count match preserves multi-word glossary casing with identical timestamps!
+        if (updatedTokens.size == words.size) {
+            return words.mapIndexed { i, w ->
+                val nt = updatedTokens[i]
+                if (nt == w.text) w else w.copy(text = nt)
+            }
+        }
         return words.map { w ->
             var wt = w.text
             for (rule in activeRules) {
