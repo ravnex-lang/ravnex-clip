@@ -146,6 +146,54 @@ object WebcamOverlayDetector {
     }
 
     /**
+     * Verifies whether a previously confirmed [roi] is STILL physically present in [frames]
+     * (via persistent border edges around the ROI perimeter or skin/face presence inside it).
+     * Used to distinguish brief streamer lean-out (same shot, border still visible -> hysteresis holds)
+     * from a real hard cut or fullscreen cutscene (border gone -> reset immediately!).
+     */
+    fun verifyExistingRoiPersistence(
+        frames: List<VisualFrameSample>,
+        roi: WebcamOverlayRoi
+    ): Float {
+        if (frames.size < 2) return 0f
+        val gw = frames.first().width
+        val gh = frames.first().height
+        if (gw < 32 || gh < 18 || frames.any { it.width != gw || it.height != gh || it.rgb.size < gw * gh * 3 }) {
+            return 0f
+        }
+        val maps = buildTemporalMaps(frames)
+        val r = clampRect(roi.rect)
+        val x0 = (r.left * gw).toInt().coerceIn(0, gw - 1)
+        val x1 = ((r.left + r.width) * gw).toInt().coerceIn(x0 + 2, gw - 1)
+        val y0 = (r.top * gh).toInt().coerceIn(0, gh - 1)
+        val y1 = ((r.top + r.height) * gh).toInt().coerceIn(y0 + 2, gh - 1)
+
+        val edgeScores = mutableListOf<Float>()
+        if (x0 > 2) {
+            edgeScores += findBestVerticalEdge(maps, (x0 - 2).coerceAtLeast(2), (x0 + 2).coerceAtMost(gw - 3), y0, y1, allowFrameEdge = false, isLeft = true).second
+        }
+        if (x1 < gw - 3) {
+            edgeScores += findBestVerticalEdge(maps, (x1 - 2).coerceAtLeast(2), (x1 + 2).coerceAtMost(gw - 3), y0, y1, allowFrameEdge = false, isLeft = false).second
+        }
+        if (y0 > 2) {
+            edgeScores += findBestHorizontalEdge(maps, (y0 - 2).coerceAtLeast(2), (y0 + 2).coerceAtMost(gh - 3), x0, x1, allowFrameEdge = false, isTop = true).second
+        }
+        if (y1 < gh - 3) {
+            edgeScores += findBestHorizontalEdge(maps, (y1 - 2).coerceAtLeast(2), (y1 + 2).coerceAtMost(gh - 3), x0, x1, allowFrameEdge = false, isTop = false).second
+        }
+        val borderPersist = if (edgeScores.isNotEmpty()) edgeScores.average().toFloat() else 0f
+        val faceInsideRatio = frames.count { fr ->
+            fr.faces.any { f ->
+                f.normX in (r.left - 0.03f)..(r.left + r.width + 0.03f) &&
+                    f.normY in (r.top - 0.03f)..(r.top + r.height + 0.03f)
+            }
+        }.toFloat() / frames.size.toFloat()
+        val extMotion = maps.exteriorMotion(r)
+        val motionOk = if (extMotion >= 4.0f) 1f else 0.5f
+        return ((borderPersist * 0.65f + faceInsideRatio * 0.35f) * motionOk).coerceIn(0f, 1f)
+    }
+
+    /**
      * Detects the verified webcam container ROI across a sequence of multi-timestamp frames.
      * Returns `null` when no genuine webcam overlay is confirmed (ZERO hallucinated coordinates!).
      */
@@ -159,24 +207,26 @@ object WebcamOverlayDetector {
         val gh = frames.first().height
         val validRgb = gw >= 32 && gh >= 18 &&
             frames.all { it.width == gw && it.height == gh && it.rgb.size >= gw * gh * 3 }
+        // Require real multi-frame RGB pixels to measure border persistence & interior/exterior motion contrast!
         val maps = if (validRgb && frames.size >= 2) buildTemporalMaps(frames) else null
+        if (maps == null) return null
 
         // Step 1: Cluster stationary compact faces across time (separating real overlay streamer from moving NPCs/crowd)
         val clusters = clusterStationaryFaceCandidates(frames)
         if (clusters.isEmpty()) return null
 
-        // Podcast / multi-speaker room guard: check if >= 2 large co-equal room speakers dominate the frame
-        var coEqualLargeFaceFrames = 0
+        // Multi-person studio / couch / podcast room guard: detect >= 2 comparable human faces even at medium distance!
+        var coEqualMultiFaceFrames = 0
         for (fr in frames) {
-            val large = fr.faces.filter { it.normW >= 0.10f && it.normH >= 0.13f }
-            if (large.size >= 2) {
-                val sorted = large.sortedByDescending { it.normW * it.normH }
+            val humanFaces = fr.faces.filter { it.normW >= 0.048f && it.normH >= 0.060f }
+            if (humanFaces.size >= 2) {
+                val sorted = humanFaces.sortedByDescending { it.normW * it.normH }
                 val a0 = sorted[0].normW * sorted[0].normH
                 val a1 = sorted[1].normW * sorted[1].normH
-                if (a0 > 0f && a1 / a0 >= 0.45f) coEqualLargeFaceFrames++
+                if (a0 > 0f && a1 / a0 >= 0.42f) coEqualMultiFaceFrames++
             }
         }
-        val coEqualDuoRatio = coEqualLargeFaceFrames.toFloat() / frames.size.toFloat()
+        val coEqualMultiFaceRatio = coEqualMultiFaceFrames.toFloat() / frames.size.toFloat()
 
         var bestRoi: WebcamOverlayRoi? = null
         for (cluster in clusters) {
@@ -203,11 +253,7 @@ object WebcamOverlayDetector {
             val inTrueCenter = medX in 0.34f..0.66f && medY in 0.24f..0.72f
 
             // Step 2: Refine from inner face bbox -> true webcam container ROI + shape (rect / circle / chroma)
-            val refined = if (maps != null) {
-                refineOverlayContainer(maps, medX, medY, medW, medH, anchor)
-            } else {
-                fallbackContainerFromFace(medX, medY, medW, medH, anchor)
-            }
+            val refined = refineOverlayContainer(maps, medX, medY, medW, medH, anchor)
 
             // Hard size cap: a PiP webcam overlay cannot occupy > 28% of the total source video area
             val roiArea = refined.rect.width * refined.rect.height
@@ -216,41 +262,60 @@ object WebcamOverlayDetector {
             // Center faces require strong 4-sided closed PiP border evidence!
             if (inTrueCenter && (!refined.hasHardBorder || refined.borderPersistence < 0.58f)) continue
 
-            val extMotion = maps?.exteriorMotion(refined.rect) ?: if (explicitGamingHint) 14f else 0f
-            val intOuterContrast = maps?.interiorExteriorMotionContrast(refined.rect, medX, medY, medW, medH) ?: 0f
+            val extMotion = maps.exteriorMotion(refined.rect)
+            val intOuterContrast = maps.interiorExteriorMotionContrast(refined.rect, medX, medY, medW, medH)
+            val interiorFaceMot = maps.interiorFaceMotion(medX, medY, medW, medH)
+            val yawSpan = (cluster.samples.maxOf { it.headYawDeg } - cluster.samples.minOf { it.headYawDeg })
+            val maxLip = cluster.samples.maxOf { it.lipApertureNorm }
+            val hasRealPersonDynamics = interiorFaceMot >= 0.70f || yawSpan >= 1.2f ||
+                max(stdX, stdY) >= 0.0035f || maxLip >= 0.015f
 
-            // Reject co-equal 2-person studio podcasts unless a genuine hard PiP border + gameplay/HUD is confirmed!
-            if (coEqualDuoRatio >= 0.35f && !explicitGamingHint) {
-                if (!refined.hasHardBorder || (hudEvidenceScore < 0.30f && extMotion < 12f)) continue
+            // Reject frozen decorative mannequin / poster / statue in frame corner when no real PiP overlay border exists!
+            if (!refined.hasHardBorder && !hasRealPersonDynamics) {
+                continue
+            }
+            // Even with background picture-frame edges around a poster/mannequin, reject completely frozen decor
+            // unless BOTH strong gaming HUD AND strong exterior gameplay motion prove it's a real game broadcast!
+            if (!hasRealPersonDynamics && (hudEvidenceScore < 0.40f || extMotion < 12f)) {
+                continue
             }
 
-            // Reject calm off-center room speakers (no PiP border, no HUD, low exterior motion)
-            val hasGameplayExterior = extMotion >= 7.5f || intOuterContrast >= 0.28f
+            // Reject multi-person studio/couch/podcast rooms unless a genuine hard PiP border + HUD/gameplay is confirmed!
+            if (coEqualMultiFaceRatio >= 0.30f) {
+                val strongBorder = refined.hasHardBorder && refined.borderPersistence >= 0.60f
+                val strongGameCtx = hudEvidenceScore >= 0.30f || extMotion >= 12f
+                if (!strongBorder || !strongGameCtx) continue
+            }
+
             val hasBorderOrCircle = refined.hasHardBorder || refined.shape == OverlayMaskShape.CIRCLE_OVAL
-            if (!explicitGamingHint && !hasBorderOrCircle && hudEvidenceScore < 0.28f && !hasGameplayExterior) {
-                continue
-            }
-
-            // Reject single off-center talking head in a studio/cinema shot when no border & no HUD & low contrast
-            if (!explicitGamingHint && !hasBorderOrCircle && hudEvidenceScore < 0.22f && intOuterContrast < 0.22f) {
-                continue
+            // Borderless/chroma overlays require strong multi-signal proof (exterior gameplay motion + contrast + HUD/gaming hint)
+            if (!hasBorderOrCircle) {
+                val borderlessOk = extMotion >= 9.0f &&
+                    intOuterContrast >= 0.30f &&
+                    (hudEvidenceScore >= 0.25f || explicitGamingHint) &&
+                    coEqualMultiFaceRatio < 0.25f
+                if (!borderlessOk) continue
+            } else {
+                // Even with a border, reject calm non-gaming rooms (e.g., portrait painting or window behind speaker)
+                val hasGameplayExterior = extMotion >= 6.5f || intOuterContrast >= 0.25f || hudEvidenceScore >= 0.28f
+                if (!explicitGamingHint && !hasGameplayExterior) continue
             }
 
             // Compute calibrated confidence score [0..1]
             var conf = 0f
-            conf += (presence.coerceIn(0f, 1f) * 0.24f)
-            conf += ((1f - (max(stdX, stdY) / 0.08f).coerceIn(0f, 1f)) * 0.18f)
-            conf += (refined.borderPersistence.coerceIn(0f, 1f) * 0.26f)
+            conf += (presence.coerceIn(0f, 1f) * 0.22f)
+            conf += ((1f - (max(stdX, stdY) / 0.08f).coerceIn(0f, 1f)) * 0.16f)
+            conf += (refined.borderPersistence.coerceIn(0f, 1f) * 0.28f)
             conf += ((extMotion / 18f).coerceIn(0f, 1f) * 0.14f)
             conf += (hudEvidenceScore.coerceIn(0f, 1f) * 0.14f)
             conf += (intOuterContrast.coerceIn(0f, 1f) * 0.08f)
             if (anchor != WebcamAnchor.CUSTOM && anchor != WebcamAnchor.TOP_CENTER && anchor != WebcamAnchor.BOTTOM_CENTER) {
-                conf += 0.06f
+                conf += 0.05f
             }
-            if (explicitGamingHint) conf += 0.12f
+            if (explicitGamingHint) conf += 0.08f
             conf = conf.coerceIn(0f, 0.98f)
 
-            val minConf = if (explicitGamingHint) 0.45f else 0.54f
+            val minConf = if (explicitGamingHint) 0.50f else 0.56f
             if (conf < minConf) continue
 
             val candidate = WebcamOverlayRoi(
@@ -675,6 +740,23 @@ object WebcamOverlayDetector {
             val outAvg = (outSum / outCnt).toFloat()
             // Positive contrast when exterior gameplay moves markedly more than the webcam room backdrop!
             return ((outAvg - inAvg) / max(outAvg, 10f)).coerceIn(0f, 1f)
+        }
+
+        /** Measures temporal luma activity inside the candidate face box to distinguish living humans from frozen mannequins/posters. */
+        fun interiorFaceMotion(faceX: Float, faceY: Float, faceW: Float, faceH: Float): Float {
+            val fx0 = ((faceX - faceW * 0.50f) * gw).toInt().coerceIn(0, gw - 1)
+            val fx1 = ((faceX + faceW * 0.50f) * gw).toInt().coerceIn(fx0 + 1, gw)
+            val fy0 = ((faceY - faceH * 0.50f) * gh).toInt().coerceIn(0, gh - 1)
+            val fy1 = ((faceY + faceH * 0.50f) * gh).toInt().coerceIn(fy0 + 1, gh)
+            var sum = 0.0
+            var cnt = 0
+            for (y in fy0 until fy1) {
+                for (x in fx0 until fx1) {
+                    sum += meanMotion[y * gw + x]
+                    cnt++
+                }
+            }
+            return if (cnt > 0) (sum / cnt).toFloat() else 0f
         }
     }
 

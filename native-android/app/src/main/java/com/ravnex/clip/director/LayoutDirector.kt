@@ -213,6 +213,7 @@ object LayoutDirector {
             // 3. Sub-segment this shot ONLY on sustained real composition shifts (>= 1.05s & >= 3 frames,
             //    with bounce-back rejection so brief profile turns & passerbys NEVER cause intra-shot flicker!)
             val subSpans = segmentShotByCompositionRegime(shotObs, shot)
+            var shotPreviousWebcamRoi: WebcamOverlayRoi? = null
 
             for ((spanIdx, spanObs) in subSpans.withIndex()) {
                 val spanStartUs = if (spanIdx == 0) shot.startPtsUs else spanObs.first().ptsUs
@@ -230,10 +231,16 @@ object LayoutDirector {
                     cropSettings = cropSettings,
                     warnings = warnings,
                     rgbByPtsUs = rgbByPtsUs,
-                    layoutPolicy = layoutPolicy
+                    layoutPolicy = layoutPolicy,
+                    shot = shot,
+                    spanIdx = spanIdx,
+                    shotPreviousWebcamRoi = shotPreviousWebcamRoi
                 )
                 if (chosenEval.mode == CropMode.GAMING_FACECAM && chosenEval.webcamRoi != null) {
                     anyWebcamUsed = true
+                    shotPreviousWebcamRoi = chosenEval.webcamRoi
+                } else {
+                    shotPreviousWebcamRoi = null
                 }
 
                 val seg = LayoutSegment(
@@ -528,7 +535,11 @@ object LayoutDirector {
         contentType: VideoContentType,
         motionRatio: Float,
         explicitHint: Boolean,
-        rgbByPtsUs: Map<Long, DecodedRgbFrame>
+        rgbByPtsUs: Map<Long, DecodedRgbFrame>,
+        shot: Shot? = null,
+        spanIdx: Int = 0,
+        shotPreviousWebcamRoi: WebcamOverlayRoi? = null,
+        spanDurUs: Long = 0L
     ): WebcamOverlayRoi? {
         // 1. User per-source manual webcam ROI override (strictly scoped to matching source fingerprint!)
         val manualRect = cropSettings.manualWebcamRoi
@@ -564,7 +575,7 @@ object LayoutDirector {
             }
         }
 
-        // 2. Span-level multi-frame RGB/border/motion/face WebcamOverlayDetector (handles ALL corners, sides, inset, circle, green-screen!)
+        // 2. Span-level multi-frame RGB/border/motion/face WebcamOverlayDetector (handles ALL corners, sides, inset, circle, chroma!)
         val visualSamples = ArrayList<VisualFrameSample>(spanObs.size)
         if (rgbByPtsUs.isNotEmpty()) {
             val rgbKeys = rgbByPtsUs.keys.sorted()
@@ -596,6 +607,8 @@ object LayoutDirector {
         val hudScore = obsSet.contentClassification?.hudScore ?: 0f
         val gamingHint = explicitHint || contentType == VideoContentType.GAMING ||
             obsSet.contentClassification?.resolvedUiContentType == VideoContentType.GAMING
+        val isHardCutStart = shot != null && shot.transitionType == TransitionType.HARD_CUT && spanIdx == 0
+
         if (visualSamples.size >= 3) {
             val spanDetected = WebcamOverlayDetector.detectWebcamOverlay(
                 frames = visualSamples,
@@ -603,77 +616,92 @@ object LayoutDirector {
                 explicitGamingHint = gamingHint
             )
             if (spanDetected != null) return spanDetected
-            // If span had real RGB frames and webcam disappeared (e.g., full-screen cutscene), only reuse clip-level ROI
-            // if a face is STILL present inside the clip webcam box during this span!
+
+            // Intra-shot temporal hysteresis ONLY (STRICTLY reset at hard cuts!):
+            // If the streamer briefly leaned out of frame inside the SAME continuous shot while the
+            // webcam overlay border physically persists on screen, hold the verified ROI cleanly.
+            if (!isHardCutStart && spanIdx > 0 && shotPreviousWebcamRoi != null && spanDurUs <= 2_500_000L) {
+                val persist = WebcamOverlayDetector.verifyExistingRoiPersistence(visualSamples, shotPreviousWebcamRoi)
+                if (persist >= 0.48f) {
+                    return shotPreviousWebcamRoi.copy(reason = "${shotPreviousWebcamRoi.reason} (kısa kamera kaybı histerezisi)")
+                }
+            }
+
+            // NEVER carry over a clip-level webcam ROI across a hard cut or cutscene unless BOTH border
+            // persistence AND face presence inside the exact ROI are newly re-verified in THIS shot's pixels!
             val clipRoi = obsSet.detectedWebcamRoi
-            if (clipRoi != null) {
+            if (clipRoi != null && !isHardCutStart) {
+                val persist = WebcamOverlayDetector.verifyExistingRoiPersistence(visualSamples, clipRoi)
                 val stillPresent = spanObs.count { o ->
                     o.faces.any { f ->
                         f.normX in (clipRoi.rect.left - 0.03f)..(clipRoi.rect.left + clipRoi.rect.width + 0.03f) &&
                             f.normY in (clipRoi.rect.top - 0.03f)..(clipRoi.rect.top + clipRoi.rect.height + 0.03f)
                     }
                 }.toFloat() / spanObs.size.coerceAtLeast(1)
-                if (stillPresent >= 0.30f) return clipRoi
+                if (stillPresent >= 0.40f && persist >= 0.48f) return clipRoi
             }
             return null
         }
 
-        // 3. Pre-verified clip-level webcam ROI (when RGB frames weren't passed into span, e.g. lightweight unit tests)
+        // 3. Pre-verified clip-level webcam ROI ONLY when RGB frames weren't passed into span (e.g. lightweight tests)
+        //    and NOT across an unverified hard cut where the face vanished!
         val clipRoi = obsSet.detectedWebcamRoi
-        if (clipRoi != null) {
+        if (clipRoi != null && (clipRoi.isManualOverride || clipRoi.hasHardBorder || clipRoi.confidence >= 0.65f)) {
             val stillPresent = spanObs.count { o ->
                 o.faces.any { f ->
                     f.normX in (clipRoi.rect.left - 0.04f)..(clipRoi.rect.left + clipRoi.rect.width + 0.04f) &&
                         f.normY in (clipRoi.rect.top - 0.04f)..(clipRoi.rect.top + clipRoi.rect.height + 0.04f)
                 }
             }.toFloat() / spanObs.size.coerceAtLeast(1)
-            if (stillPresent >= 0.25f || clipRoi.isManualOverride) return clipRoi
+            if (stillPresent >= 0.40f || clipRoi.isManualOverride) return clipRoi
         }
 
-        // 4. Pure-face fallback (ONLY when RGB frames unavailable, e.g. observation-only tests) using strict corner validator
-        val strictCorner = CropTrackMath.isStrictGamingCornerWebcam(spanObs, motionRatio, contentType)
-        if (strictCorner || (explicitHint && spanObs.any { it.faces.isNotEmpty() })) {
-            val camFaces = spanObs.mapNotNull { o ->
-                o.faces.filter { f ->
-                    f.normW <= 0.22f && f.normH <= 0.38f &&
-                        (f.normX <= 0.30f || f.normX >= 0.70f || f.normY <= 0.26f || f.normY >= 0.74f)
-                }.minByOrNull { it.normW * it.normH }
-            }
-            val minRatio = if (explicitHint) 0.25f else 0.45f
-            if (camFaces.size.toFloat() / spanObs.size.coerceAtLeast(1) >= minRatio) {
-                val fx = medianOf(camFaces.map { it.normX })
-                val fy = medianOf(camFaces.map { it.normY })
-                val fw = medianOf(camFaces.map { it.normW })
-                val fh = medianOf(camFaces.map { it.normH })
-                val boxW = (fw * 2.35f).coerceIn(0.14f, 0.34f)
-                val boxH = (fh * 2.15f).coerceIn(0.16f, 0.38f)
-                val left = (fx - boxW * 0.50f).coerceIn(0f, (1f - boxW).coerceAtLeast(0f))
-                val top = (fy - boxH * 0.42f).coerceIn(0f, (1f - boxH).coerceAtLeast(0f))
-                val anchor = when {
-                    fx < 0.35f && fy < 0.40f -> WebcamAnchor.TOP_LEFT
-                    fx > 0.65f && fy < 0.40f -> WebcamAnchor.TOP_RIGHT
-                    fx < 0.35f && fy > 0.60f -> WebcamAnchor.BOTTOM_LEFT
-                    fx > 0.65f && fy > 0.60f -> WebcamAnchor.BOTTOM_RIGHT
-                    fx < 0.35f -> WebcamAnchor.LEFT_MID
-                    fx > 0.65f -> WebcamAnchor.RIGHT_MID
-                    else -> WebcamAnchor.CUSTOM
+        // 4. Observation-only fallback STRICTLY restricted to explicit GAMING mode when RGB frames are completely
+        //    absent (e.g. headless unit tests) AND ONLY a single stationary corner face exists (NEVER in AUTO,
+        //    NEVER in multi-person rooms, NEVER picking "smallest corner face" from a group!).
+        val isSingleSubjectOnly = spanObs.all { it.faces.size <= 1 }
+        if (rgbByPtsUs.isEmpty() && contentType == VideoContentType.GAMING && isSingleSubjectOnly) {
+            val strictCorner = CropTrackMath.isStrictGamingCornerWebcam(spanObs, motionRatio, contentType)
+            if (strictCorner) {
+                val camFaces = spanObs.mapNotNull { o ->
+                    o.faces.firstOrNull { f ->
+                        f.normW in 0.04f..0.22f && f.normH <= 0.34f &&
+                            (f.normX <= 0.26f || f.normX >= 0.74f) &&
+                            (f.normY <= 0.34f || f.normY >= 0.66f)
+                    }
                 }
-                return WebcamOverlayRoi(
-                    rect = NormalizedCropRect(left, top, boxW, boxH),
-                    faceCenterX = fx,
-                    faceCenterY = fy,
-                    faceW = fw,
-                    faceH = fh,
-                    shape = OverlayMaskShape.ROUNDED_RECT,
-                    anchor = anchor,
-                    confidence = if (strictCorner) 0.72f else 0.56f,
-                    hasHardBorder = false,
-                    borderPersistence = 0f,
-                    exteriorMotionScore = motionRatio * 20f,
-                    presenceRatio = camFaces.size.toFloat() / spanObs.size.coerceAtLeast(1),
-                    isManualOverride = false,
-                    reason = "Sabit köşe/kenar yüz kamerası (${anchor.id})"
-                )
+                if (camFaces.size.toFloat() / spanObs.size.coerceAtLeast(1) >= 0.55f) {
+                    val fx = medianOf(camFaces.map { it.normX })
+                    val fy = medianOf(camFaces.map { it.normY })
+                    val fw = medianOf(camFaces.map { it.normW })
+                    val fh = medianOf(camFaces.map { it.normH })
+                    val boxW = (fw * 2.35f).coerceIn(0.14f, 0.32f)
+                    val boxH = (fh * 2.15f).coerceIn(0.16f, 0.36f)
+                    val left = (fx - boxW * 0.50f).coerceIn(0f, (1f - boxW).coerceAtLeast(0f))
+                    val top = (fy - boxH * 0.42f).coerceIn(0f, (1f - boxH).coerceAtLeast(0f))
+                    val anchor = when {
+                        fx < 0.35f && fy < 0.40f -> WebcamAnchor.TOP_LEFT
+                        fx > 0.65f && fy < 0.40f -> WebcamAnchor.TOP_RIGHT
+                        fx < 0.35f && fy > 0.60f -> WebcamAnchor.BOTTOM_LEFT
+                        else -> WebcamAnchor.BOTTOM_RIGHT
+                    }
+                    return WebcamOverlayRoi(
+                        rect = NormalizedCropRect(left, top, boxW, boxH),
+                        faceCenterX = fx,
+                        faceCenterY = fy,
+                        faceW = fw,
+                        faceH = fh,
+                        shape = OverlayMaskShape.ROUNDED_RECT,
+                        anchor = anchor,
+                        confidence = 0.72f,
+                        hasHardBorder = false,
+                        borderPersistence = 0f,
+                        exteriorMotionScore = motionRatio * 20f,
+                        presenceRatio = camFaces.size.toFloat() / spanObs.size.coerceAtLeast(1),
+                        isManualOverride = false,
+                        reason = "Açık oyun modu sabit köşe kamerası (${anchor.id})"
+                    )
+                }
             }
         }
         return null
@@ -693,7 +721,10 @@ object LayoutDirector {
         cropSettings: SmartCropSettings,
         warnings: MutableList<String>,
         rgbByPtsUs: Map<Long, DecodedRgbFrame> = emptyMap(),
-        layoutPolicy: ResolvedLayoutPolicy = LayoutPolicy.resolve(cropSettings)
+        layoutPolicy: ResolvedLayoutPolicy = LayoutPolicy.resolve(cropSettings),
+        shot: Shot? = null,
+        spanIdx: Int = 0,
+        shotPreviousWebcamRoi: WebcamOverlayRoi? = null
     ): LayoutOptionEval {
         val effectiveContentType = if (contentType == VideoContentType.AUTO &&
             obsSet.contentClassification != null &&
@@ -885,7 +916,19 @@ object LayoutDirector {
             if (targetAspect >= 1.25f && cropSettings.gamingPanelStyle != GamingPanelStyle.PIP_OVERLAY) {
                 return LayoutOptionEval(CropMode.FIT, null, false, null, 1f, 0.15f, true, "Geniş oranda oyun + HUD tam görünürlük")
             }
-            val verifiedCam = resolveSpanWebcamRoi(spanObs, obsSet, cropSettings, effectiveContentType, motionRatio, explicitHint = true, rgbByPtsUs = rgbByPtsUs)
+            val verifiedCam = resolveSpanWebcamRoi(
+                spanObs = spanObs,
+                obsSet = obsSet,
+                cropSettings = cropSettings,
+                contentType = effectiveContentType,
+                motionRatio = motionRatio,
+                explicitHint = true,
+                rgbByPtsUs = rgbByPtsUs,
+                shot = shot,
+                spanIdx = spanIdx,
+                shotPreviousWebcamRoi = shotPreviousWebcamRoi,
+                spanDurUs = spanDurUs
+            )
             if (verifiedCam != null) {
                 return LayoutOptionEval(
                     mode = CropMode.GAMING_FACECAM,
@@ -921,7 +964,11 @@ object LayoutDirector {
                 contentType = effectiveContentType,
                 motionRatio = motionRatio,
                 explicitHint = false,
-                rgbByPtsUs = rgbByPtsUs
+                rgbByPtsUs = rgbByPtsUs,
+                shot = shot,
+                spanIdx = spanIdx,
+                shotPreviousWebcamRoi = shotPreviousWebcamRoi,
+                spanDurUs = spanDurUs
             )
         } else null
         val isGamingCorner = verifiedWebcamRoi != null && layoutPolicy.allowGamingWebcamPanel

@@ -947,12 +947,15 @@ object CropTrackMath {
     ): Boolean {
         if (sceneObservations.isEmpty()) return false
         val cornerPositions = mutableListOf<Pair<Float, Float>>()
-        var multiNonCornerRoomFrames = 0
+        var multiPersonRoomFrames = 0
 
         for (obs in sceneObservations) {
             val corners = obs.faces.filter { isCornerWebcamCandidate(it) }
             val nonCorners = obs.faces.filterNot { isCornerWebcamCandidate(it) }
-            if (nonCorners.size >= 2) multiNonCornerRoomFrames++
+            val comparableFaces = obs.faces.filter { it.normW >= 0.045f && it.normH >= 0.055f }
+            if (nonCorners.size >= 2 || (comparableFaces.size >= 2 && contentType != VideoContentType.GAMING)) {
+                multiPersonRoomFrames++
+            }
             if (corners.isNotEmpty() && (nonCorners.isEmpty() || contentType == VideoContentType.GAMING)) {
                 val cam = corners.minBy { it.normW * it.normH }
                 cornerPositions += cam.normX to cam.normY
@@ -961,9 +964,9 @@ object CropTrackMath {
 
         val total = sceneObservations.size.toFloat()
         val cornerRatio = cornerPositions.size / total
-        val roomGroupRatio = multiNonCornerRoomFrames / total
+        val roomGroupRatio = multiPersonRoomFrames / total
 
-        // Reject room/group scenes with >= 2 people talking in frame (unless explicitly tagged GAMING with stable cam)
+        // Reject room/group scenes with >= 2 people talking in frame (even if one sits near a corner!)
         if (contentType != VideoContentType.GAMING && roomGroupRatio >= 0.20f) return false
         if (cornerRatio < 0.48f) return false
 
@@ -974,7 +977,7 @@ object CropTrackMath {
             if (stdX > 0.055f || stdY > 0.055f) return false
         }
 
-        return contentType == VideoContentType.GAMING || motionFrameRatio >= 0.22f
+        return contentType == VideoContentType.GAMING || motionFrameRatio >= 0.32f
     }
 
     private fun isCornerWebcamCandidate(f: DetectedFaceSample): Boolean {
