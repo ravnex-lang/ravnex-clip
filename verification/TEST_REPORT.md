@@ -1,3 +1,61 @@
+# RAVNEX Clip V4.5.2 — Kişisel Üretim Kalitesi Doğrulama Raporu (4 Aralık 2026)
+
+> **Dürüst Genel Durum: `INCOMPLETE` (TEST APK Hazır — Fiziksel POCO X8 Pro & Özel Video Onayı Bekleniyor).**
+> Tüm 93/93 JVM birim testi, gerçek 40 saniyelik ONNX Runtime LR-ASD testi, `ffmpeg`/`ffprobe` 1080p 24/30/45/60 FPS & anamorfik `pasp` doğrulaması, `assembleDebug`, `assembleRelease`, `lintVitalRelease`, `aapt2`/`apksigner` ve GitHub'dan 5 parçanın yeniden indirilip SHA-256 doğrulaması **PASS** olmuştur. Ancak bu VM'de `/dev/kvm`, fiziksel POCO X8 Pro / Android 16 cihazı, kullanıcının özel saha videoları (`5586–5590`, `5621`, `5267–5272`, `5222`), canlı API anahtarları ve kalıcı `RAVNEX_KEYSTORE_*` sırları bulunmadığı için ilgili maddeler açıkça **BLOCKED** olarak işaretlenmiştir.
+
+## 1. Dal, Commit Geçmişi ve Derleme Bilgileri
+
+- **Kaynak Dal:** `feature/ravnex-clip-v4.5.2-antigravity` (taban: `9ebc09c501f5a8234e3706c7c90ec7394a65e954`, hiçbir eski dal/etiket/artifact silinmedi)
+- **Sürüm:** `applicationId = com.ravnex.clip` | `versionName = 4.5.2` | `versionCode = 48` | `minSdk = 26` | `targetSdk = 35` | `compileSdk = 36`
+- **V4.5.2 Commit Listesi:**
+  1. `27dd754` — P0 merkezi `LayoutPolicy` (Split OFF → tüm pipeline + devam ettirme + GPU renderer son koruyucu boyunca 0 çoklu panel), bağımsız `GamingWebcamPreference`, v6 şema, `AnalysisInfoPanel` kaynak değişiminde sıfırlama, `LayoutPolicyRegressionTest` (8 test).
+  2. `2a3265e` — P0 `WebcamOverlayDetector` RGB zorunluluğu, çok kişili stüdyo / donuk manken yanlış pozitif önleme, `HARD_CUT` kesin ROI sıfırlama, çekim içi histerezis, `WebcamAndContentRegressionTest` (4 test).
+  3. `0243f77` — P0 gerçek 25 Hz örtüşmeli LR-ASD ONNX pencereleri (30 sn / 750 kare sınırı kaldırıldı, `0L - Long.MIN_VALUE` taşması düzeltildi, 3 Hz seyrek dürüstlük kapısı), `ShotDetectionEngine.extract25HzFaceCropsForMultiFaceShots`, `SubjectTrackingEngine.evaluateTrackLiveness` cansız manken reddi + göz kırpan canlı dinleyici koruması, anti-zemin/lamba/kapı/kaotik gürültü kayma koruması, dürüst `"Yüz Kapsama"` ve `AnalysisInfoPanel` metrikleri, `AsdAndMannequinRegressionTest` (4 test).
+  4. `9823b4c` — OCR/hareket olaylı klip puanlama, çevrimdışı cümle sınırı yaslama, `HighlightEvidenceBuilder` 3-kare şeritler, `ModelCatalogParser.inferCapabilities`, `VideoSegmentRemuxer`, varsayılan KAPALI opt-in Gemini Video Input (`Files API` + `finally` silme), AI imla kapalıyken bile çalışan `SubtitleContextDisambiguator` (VPN/Tor + çok kelimeli özel sözlük + Marvel/Thor karşı-bağlamı), Studio UI sözlük/video-analiz kontrolleri, `ClipSelectionAndSubtitleRegressionTest` (5 test).
+
+## 2. Çalıştırılan Doğrulama Komutları ve Gerçek Çıktılar
+
+1. **Tam Derleme + 93/93 JVM Birim Testi + Vital Lint (Commit `9823b4c`):**
+   - Komut: `./gradlew :app:testDebugUnitTest :app:assembleDebug :app:assembleRelease :app:lintVitalRelease -PravnexVersionCode=48 -PravnexVersionName=4.5.2 --no-daemon`
+   - Sonuç: `BUILD SUCCESSFUL in 5m 41s`
+   - Birim Test Dökümü (`./gradlew :app:testDebugUnitTest --no-daemon --rerun-tasks`):
+     - `com.ravnex.clip.RavnexCoreUnitTest`: **72 tests (fail=0, err=0)**
+     - `com.ravnex.clip.LayoutPolicyRegressionTest`: **8 tests (fail=0, err=0)**
+     - `com.ravnex.clip.WebcamAndContentRegressionTest`: **4 tests (fail=0, err=0)**
+     - `com.ravnex.clip.AsdAndMannequinRegressionTest`: **4 tests (fail=0, err=0)** *(gerçek `assets/models/lr_asd_talkset.onnx` 1000 kare / 40 sn ONNX Runtime CPU çıkarımı 9.2 sn, 0 hata)*
+     - `com.ravnex.clip.ClipSelectionAndSubtitleRegressionTest`: **5 tests (fail=0, err=0)** *(26 stil, 12 dil, 13 `strings.xml` anahtar eşitliği, 1000 satır + `44600/44680`, Tor/VPN + sözlük, OCR/hareket ≥3 klip, CFR uyarısı)*
+     - **TOPLAM: `93/93 PASS (fail=0, err=0)`**
+2. **Gerçek MP4 / `ffmpeg` / `ffprobe` & ONNX SHA-256 Doğrulaması:**
+   - `24fps`: `1080x1920 h264/aac avg_fps=24.0 dur=2.00s size=1522260B`
+   - `30fps`: `1080x1920 h264/aac avg_fps=30.0 dur=2.00s size=1723457B`
+   - `45fps`: `1080x1920 h264/aac avg_fps=45.0 dur=2.00s size=2115665B`
+   - `60fps`: `1080x1920 h264/aac avg_fps=60.0 dur=2.00s size=2342340B`
+   - `anamorphic_pasp`: `1440x1080 SAR=4:3 DAR=16:9 pasp_box=True`
+   - `lr_asd_onnx`: `size=3367201B sha256=3279f26512a10acce439371cce6bcca21354c1ca2147a3ffc4ba22cd73f8d86b`
+3. **APK Bütünlük, İmza ve GitHub Yeniden İndirme Doğrulaması:**
+   - **Artifact Dalı:** `artifacts/v4.5.2-antigravity` — Commit SHA: `67663ad3e2eec2454e2309448d2210ddd8b5f102` *(GitHub Release yükleme ucu `uploads.github.com` proxy'den HTTP 401 döndüğü için §11 Seçenek B kullanıldı)*
+   - **APK:** `RAVNEX-Clip-V4.5.2-TEST.apk` | `177,594,842` bayt (`169.37 MiB`)
+   - **APK SHA-256:** `6b01cd9781c54f6daf99f1d48f389e4a69d15c45aab726d11448d813d0810135` *(eski V4.5.1 `fb01146f...` ile kesinlikle farklı)*
+   - **`aapt2 dump badging`:** `package: name='com.ravnex.clip' versionCode='48' versionName='4.5.2' targetSdkVersion='35' native-code: 'arm64-v8a' 'armeabi-v7a' 'x86_64'`
+   - **`apksigner verify --print-certs`:** `Verifies` (APK Signature Scheme v2), Signer #1 SHA-256: `d8bb97d34facaacdc37173fe77c135da2ee86111009ee9f8b42b5c7ed060e876` *(Cline V4.5.1 `0358c852...` sertifikasından farklı TEST sertifikası)*
+   - **GitHub'dan Yeniden İndirme + Birleştirme Testi:** `git clone --depth 1 --branch artifacts/v4.5.2-antigravity` → `cat part001..part005 > RAVNEX-Clip-V4.5.2-TEST.apk` → `sha256sum -c SHA256SUMS.txt` **6/6 OK** + `apksigner verify` PASS.
+
+## 3. V4.5.2 PASS / FAIL / BLOCKED / NOT TESTED Tablosu
+
+| Alan | Gereksinim | Durum | Kanıt / Açıklama |
+|---|---|---|---|
+| **P0 Split OFF** | `SplitPreference.DISABLED` → tüm modlar, resume ve GPU renderer katmanında 0 çoklu panel | **PASS (JVM)** | `LayoutPolicyRegressionTest` `8/8 PASS` (`27dd754`) |
+| **P0 Webcam/Oyun** | 4 köşe/yuvarlak IoU ≥ 0.70, 3 kişili stüdyo/manken 0 yanlış pozitif, `HARD_CUT` sıfırlama | **PASS (JVM)** | `WebcamAndContentRegressionTest` `4/4 PASS` (`2a3265e`) |
+| **P0 LR-ASD & Manken** | Gerçek 40 sn (1000 kare) örtüşmeli ONNX, 3 Hz sahte tekrar reddi, manken reddi, canlı dinleyici koruması, anti-zemin/lamba kayma | **PASS (JVM + Gerçek ONNX)** | `AsdAndMannequinRegressionTest` `4/4 PASS` (`0243f77`) |
+| **Klip & Altyazı** | ≥3 çakışmayan klip, OCR/hareket boost, cümle yaslama, Tor/VPN + çok kelimeli sözlük (AI imla kapalıyken bile), 1000 satır & `44600/44680`, CFR dürüstlüğü, 26 stil, 12 dil, 13 `strings.xml` | **PASS (JVM)** | `ClipSelectionAndSubtitleRegressionTest` `5/5 PASS` + `RavnexCoreUnitTest` `72/72 PASS` (`9823b4c`) |
+| **Derleme, Lint & APK** | `assembleDebug`, `assembleRelease`, `lintVitalRelease`, `aapt2`, `apksigner`, GitHub 5-parça yeniden indirme & SHA-256 | **PASS** | `93/93`, `67663ad`, `6/6 OK`, `177,594,842 B` |
+| **GitHub Release & Actions CI** | Tek dosya GitHub Release upload & Actions iş akışı | **BLOCKED** | `uploads.github.com` proxy HTTP 401; GitHub Free Actions kotası tükendi (`[skip ci]` + `artifacts/v4.5.2-antigravity` Seçenek B uygulandı) |
+| **Emülatör GPU E2E** | KVM üzerinde MediaCodec/OpenGL canlı MP4 render & Android UI testi | **BLOCKED** | VM'de `/dev/kvm` yok (V4.5.0 CI `#46240496156` önceki referans olarak korunuyor) |
+| **Fiziksel POCO X8 Pro & Özel Videolar** | POCO X8 Pro / Android 16 gerçek render, özel saha videoları (`5586–5590`, `5621`, `5267–5272`, `5222`), 2K/4K/90/120 FPS donanım testi | **BLOCKED / NOT TESTED** | Fiziksel cihaz ve özel videolar bu ortamda yok; kullanıcının kısa POCO kabul testi gerekli |
+| **Kalıcı Release İmzası** | `RAVNEX-Clip-V4.5.2-RELEASE-FINAL.apk` | **BLOCKED** | Depoda `RAVNEX_KEYSTORE_*` sırları tanımlı değil; yerel TEST anahtarıyla `RAVNEX-Clip-V4.5.2-TEST.apk` üretildi |
+
+---
+
 # RAVNEX Clip V4.5 — Major Quality, Performance & Infrastructure Doğrulama Raporu (29 Kasım 2026)
 
 ## 1. Sürüm, Dal, Koruma ve Derleme Özeti

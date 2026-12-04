@@ -1,3 +1,30 @@
+# RAVNEX Clip V4.5.2 — Kişisel Üretim Kalitesi Güncellemesi (4 Aralık 2026)
+
+Reklamsız, filigransız, bilgisayar veya zorunlu ücretli abonelik gerektirmeden Android üzerinde (**POCO X8 Pro** / Android 8–16, `arm64-v8a` / `armeabi-v7a` / `x86_64`) çalışan bağımsız Kotlin + Jetpack Compose + OpenGL ES 2.0 + MediaCodec akıllı kadraj, çok dilli altyazı ve çoklu format video üretim stüdyosu.
+
+> **Dürüst Durum Notu (`INCOMPLETE` — Fiziksel Cihaz Onayı Bekleniyor):** V4.5.2 (`feature/ravnex-clip-v4.5.2-antigravity`, `versionName = 4.5.2`, `versionCode = 48`, `applicationId = com.ravnex.clip`) tüm 93/93 JVM birim testlerinden, gerçek 40 sn LR-ASD ONNX çıkarım testinden, `lintVitalRelease` ve `apksigner verify` kontrollerinden geçti; ancak VM ortamında `/dev/kvm`, fiziksel POCO X8 Pro cihazı, kullanıcının özel test videoları ve kalıcı `RAVNEX_KEYSTORE_*` sırları bulunmadığından **nihai sürüm (FINAL)** ilan edilmemiştir; açıkça etiketli **TEST APK** olarak sunulur.
+
+## V4.5.2 Öne Çıkan Düzeltmeler (`feature/ravnex-clip-v4.5.2-antigravity`)
+
+- **P0 Merkezi `LayoutPolicy` (Bölünmüş Ekran KAPALI Garantisi):** `SplitPreference.DISABLED` seçiliyken `LayoutDirector`, `EditorialQualityGate`, `CropTrackMath`, `SmartCropEngine`, `ClipPipelineController` (devam ettirme dahil) ve `ClipRenderEngine` (son güvenlik katmanı) boyunca **sıfır** çoklu panel (`SPLIT_SCREEN` / `GAMING_FACECAM`) garantisi; bağımsız `GamingWebcamPreference` (`AUTO`/`ON`/`OFF`), v6 ayar/checkpoint şeması ve çelişki uyarısı.
+- **P0 Gerçek Webcam / Oyun Ayrımı:** `WebcamOverlayDetector` RGB olmayan uydurma ROI'yi reddeder, çok kişili stüdyo ve donuk manken/poster yanlış pozitiflerini engeller; `HARD_CUT` sonrası eski ROI kesin sıfırlanır, yalnız çekim içi histerezis korunur.
+- **P0 Gerçek 25 Hz Örtüşmeli LR-ASD ONNX & Manken/Zemin Reddi:** `LrAsdOnnxEngine` artık 750-kare (30 sn) kesmesi olmadan 75 kare / 25 örtüşme pencereleriyle 120 sn'ye kadar çalışır; 3 Hz seyrek tekrarlar asla `LR-ASD-ONNX` olarak raporlanmaz (`ShotDetectionEngine.extract25HzFaceCropsForMultiFaceShots`). `SubjectTrackingEngine` + `ActiveSpeakerEstimator` donuk manken/poster izlerini elerken göz kırpan sessiz canlı dinleyicileri korur; yüzsüz sahnelerde zemin/lamba/kapı/kaotik gürültüye kayma engellenir.
+- **Dürüst Metrikler & Klip/Altyazı İyileştirmeleri:** `ClipsScreen` `"Yüz Kapsama: %X (N/M kare)"` ve gerçek LR-ASD pencere sayısını gösterir; `AnalysisInfoPanel` yazım hataları düzeltildi. `HighlightAnalyzer` çevrimdışı OCR/hareket olay puanlaması, cümle sınırı yaslama, 3-kare aday zaman şeritleri ve varsayılan KAPALI opt-in Gemini Video Analizi (`Files API` + `finally` silme) eklendi. `SubtitleContextDisambiguator` (VPN/Tor + çok kelimeli özel sözlük koruması, Marvel/Thor karşı-bağlamlı) artık AI imla kapalıyken bile her zaman çalışır.
+
+## İndirilebilir V4.5.2 TEST APK (`artifacts/v4.5.2-antigravity`, Commit `67663ad`)
+
+- **Manifest & Checksumlar:** `https://github.com/ravnex-lang/ravnex-clip/blob/67663ad3e2eec2454e2309448d2210ddd8b5f102/MANIFEST.md`
+- **APK Boyutu:** `177,594,842` bayt (`169.37 MiB`) | **APK SHA-256:** `6b01cd9781c54f6daf99f1d48f389e4a69d15c45aab726d11448d813d0810135`
+- **İmza Sertifikası SHA-256:** `d8bb97d34facaacdc37173fe77c135da2ee86111009ee9f8b42b5c7ed060e876` *(TEST anahtarı — Cline V4.5.1 `0358c852...` sertifikasından farklıdır; güncellemeden önce uygulama içinden **Ayarlar → Yedekle / Dışa Aktar** alın)*
+- **5 Parçalı (≤40 MiB) Değişmez Commit-Sabitli İndirme Bağlantıları (`67663ad3e2eec2454e2309448d2210ddd8b5f102`):**
+  - `part001`: `https://github.com/ravnex-lang/ravnex-clip/raw/67663ad3e2eec2454e2309448d2210ddd8b5f102/RAVNEX-Clip-V4.5.2-TEST.apk.part001`
+  - `part002`: `https://github.com/ravnex-lang/ravnex-clip/raw/67663ad3e2eec2454e2309448d2210ddd8b5f102/RAVNEX-Clip-V4.5.2-TEST.apk.part002`
+  - `part003`: `https://github.com/ravnex-lang/ravnex-clip/raw/67663ad3e2eec2454e2309448d2210ddd8b5f102/RAVNEX-Clip-V4.5.2-TEST.apk.part003`
+  - `part004`: `https://github.com/ravnex-lang/ravnex-clip/raw/67663ad3e2eec2454e2309448d2210ddd8b5f102/RAVNEX-Clip-V4.5.2-TEST.apk.part004`
+  - `part005`: `https://github.com/ravnex-lang/ravnex-clip/raw/67663ad3e2eec2454e2309448d2210ddd8b5f102/RAVNEX-Clip-V4.5.2-TEST.apk.part005`
+
+---
+
 # RAVNEX Clip V4.5 — Major Quality, Performance & Infrastructure Update
 
 Reklamsız, filigransız, bilgisayar veya zorunlu ücretli abonelik gerektirmeden Android üzerinde (**POCO X8 Pro** / Android 8–16, `arm64-v8a` / `armeabi-v7a` / `x86_64`) çalışan bağımsız Kotlin + Jetpack Compose + OpenGL ES 2.0 + MediaCodec profesyonel akıllı kadraj, çok dilli altyazı ve çoklu format video üretim stüdyosu.

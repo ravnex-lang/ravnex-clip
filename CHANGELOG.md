@@ -1,0 +1,32 @@
+# CHANGELOG — RAVNEX Clip
+
+## [4.5.2] (versionCode 48) — 2026-12-04 (`feature/ravnex-clip-v4.5.2-antigravity`)
+**Kişisel Üretim Kalitesi Güncellemesi (TEST APK — fiziksel POCO X8 Pro onayı bekleniyor)**
+
+### Düzeltilen P0 Hatalar
+- **Bölünmüş Ekran KAPALI Garantisi (`27dd754`):** Merkezi `LayoutPolicy` eklendi ve `LayoutDirector`, `EditorialQualityGate`, `CropTrackMath`, `SmartCropEngine`, `ClipPipelineController` (yeni iş + yarım kalan işi devam ettirme) ve `ClipRenderEngine` (GPU çizimi öncesi son güvenlik katmanı) boyunca uygulandı. `SplitPreference.DISABLED` aktifken `SPLIT_SCREEN` veya `GAMING_FACECAM` çoklu panel üretimi imkânsız hale getirildi.
+- **Bağımsız Oyun Yüz Kamerası Tercihi & v6 Şema (`27dd754`):** `GamingWebcamPreference` (`AUTO` / `ON` / `OFF`) eklendi; `StudioPreferencesStore` v6 şemasına (v5 geriye dönük uyumlu) yükseltildi; `AnalysisInfoPanel` durumu her yeni kaynak/işte temizlenir.
+- **Gerçek Webcam / Oyun Ayrımı (`2a3265e`):** `WebcamOverlayDetector` RGB kanıtı olmadan ROI üretmeyi bıraktı; çok kişili stüdyo ve donuk manken/poster yanlış pozitifleri engellendi; `HARD_CUT` sınırlarında eski webcam ROI kesin sıfırlanır, yalnız aynı çekim içi kısa kayıplarda border kalıcılığıyla histerezis uygulanır.
+- **Gerçek 25 Hz Örtüşmeli LR-ASD ONNX & Dürüstlük Kapısı (`0243f77`):** `LrAsdOnnxEngine` 750-kare (30 sn) kırpma sınırını kaldırdı (`MAX_TRACK_FRAMES = 3000`, 75-kare pencere / 25-kare örtüşme / merkez ağırlıklı birleştirme). `buildUniform25HzTrackCropsWithStats` ile `effectiveInputFps >= 10 Hz` olmayan seyrek 3 Hz karelerde asla sahte `LR-ASD-ONNX` etiketi verilmez (`0L - Long.MIN_VALUE` taşma hatası da yakalanıp giderildi). `ShotDetectionEngine.extract25HzFaceCropsForMultiFaceShots` yalnız çok-yüzlü çekimlerde gerçek 25 Hz kırpma sağlar.
+- **Cansız Manken / Poster Reddi & Anti-Kayma (`0243f77`):** `SubjectTrackingEngine.evaluateTrackLiveness` göz kırpan sessiz canlı dinleyicileri korurken donuk manken/poster izlerini eler; `ActiveSpeakerEstimator` ve `LayoutDirector` bu izleri konuşmacı/split havuzundan çıkarır. `OBJECT_TRACK` kaotik lamba/zemin/kapı gürültüsünde sakin merkeze (`0.50, 0.44`) kilitlenir.
+- **Dürüst Metrik Etiketleri (`0243f77`):** `ClipsScreen` `"Yüz Kapsama: %X (N/M kare)"` ve gerçek çalışan LR-ASD pencere sayısını gösterir; `AnalysisInfoPanel` yazım hataları (`Konuşmacı Sayısı`, `Kanıt / Ölçüm Özeti`) düzeltildi.
+
+### Klip Seçimi & Altyazı İyileştirmeleri (`9823b4c`)
+- **OCR/Hareket Puanlı Klip Seçimi & Cümle Sınırı Yaslama:** `HighlightSelectionMath.selectOfflineHighlights` konuşmasız oyun aksiyonu (OCR zafer/eleme olayları + hareket zirvesi) puanlar ve çevrimdışı klipleri de Türkçe cümle sınırlarına yaslar.
+- **Multimodal Aday Doğrulama:** `HighlightEvidenceBuilder` 3-kare zaman şeritleri (`GİRİŞ · ORTA · FİNAL`), `ModelCatalogParser.inferCapabilities` (yalnız Gemini 2.0+ Flash/Pro için video yeteneği), `VideoSegmentRemuxer` ve varsayılan KAPALI opt-in `AIOrchestrator.completeWithVideo` (`Files API` + `finally` otomatik silme) entegre edildi.
+- **Her Zaman Aktif Bağlam & Sözlük Koruması:** `SubtitleContextDisambiguator` artık AI imla kapalıyken bile seçilen klip altyazılarında çevrimdışı çalışır; büyük/küçük harf duyarsız VPN/Tor (`Thor → Tor`, Marvel/Odin karşı-bağlam korumalı) ve çok kelimeli özel sözlük (`Tor Browser`, `POCO X8 Pro`, vb.) zaman damgası kaymadan uygulanır. Studio arayüzüne Özel Terimler / Sözlük alanı ve opt-in Gemini Video Analizi anahtarı eklendi.
+
+### Test & Derleme
+- `93/93` JVM birim testi PASS (`RavnexCoreUnitTest` 72, `LayoutPolicyRegressionTest` 8, `WebcamAndContentRegressionTest` 4, `AsdAndMannequinRegressionTest` 4 — gerçek 40 sn LR-ASD ONNX dahil, `ClipSelectionAndSubtitleRegressionTest` 5).
+- `assembleDebug`, `assembleRelease`, `lintVitalRelease`, `aapt2`, `apksigner verify` ve GitHub `artifacts/v4.5.2-antigravity` (`67663ad`) üzerinden yeniden indirme + 6/6 SHA-256 birleştirme doğrulaması PASS.
+
+---
+
+## [4.5.1] (versionCode 47) — 2026-12-03 (`feature/ravnex-clip-v4.5-plus` / Cline)
+- Gerçek Analiz Bilgileri paneli (`AnalysisInfoPanel`), `LrAsdOnnxEngine`, `OnDeviceOcrEngine`, `WebcamOverlayDetector`, `ContentClassifier`, `EditorialQualityGate`, `SubtitleContextDisambiguator` ilk entegrasyonu.
+
+## [4.5.0] (versionCode 45) — 2026-11-29 (`feature/ravnex-clip-v4.5`)
+- P0 `5_E9944F` (`44600/44680`) çökme çözümü, 12 uygulama dili / 13 `strings.xml`, 26 altyazı stili, Android 15/16 FGS `mediaProcessing`, atomik `.part → .mp4`, v5 checkpoint/yedek, 5/5 emülatör E2E doğrulaması.
+
+## [4.2.0] — [1.0.0]
+- Önceki tüm kararlı dallar ve etiketler (`feature/ravnex-clip-v4.2`, `stable/v4.1`, `stable/v4`, `stable/v3`, `stable/v2`, `stable/v1-2e9e4da`) dokunulmadan korunmaktadır.
