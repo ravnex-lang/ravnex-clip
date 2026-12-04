@@ -256,6 +256,18 @@ fun ClipsScreen(
             }
         }
 
+        // V4.6 §6.A: Explicit missing/failed Part warning (NEVER silently renumbers surviving clips!)
+        val missingParts = remember(state.clips) {
+            val activeSeriesId = state.clips.firstOrNull { !it.seriesId.isNullOrBlank() }?.seriesId
+            com.ravnex.clip.ai.ClipOrderingEngine.detectMissingPartNumbers(state.clips, seriesIdFilter = activeSeriesId)
+        }
+        if (missingParts.isNotEmpty()) {
+            SectionCard(
+                title = "⚠ Eksik Seri Bölümü Tespit Edildi",
+                subtitle = "Eksik/başarısız bölümler: ${missingParts.joinToString(", ") { "Part $it" }}. Mevcut diğer kliplerin Part numaraları bozulmadan korundu."
+            ) {}
+        }
+
         // Current Job Clips
         state.clips.forEach { clip ->
             ClipCardItem(
@@ -396,6 +408,9 @@ private fun ClipCardItem(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
+                        clip.resolvedPartLabel?.let { pLbl ->
+                            StatusPill(pLbl, RavnexColors.Purple)
+                        }
                         StatusPill(ratioLabel, RavnexColors.Accent)
                         StatusPill("${info.width}×${info.height}", RavnexColors.Success)
                         StatusPill("${"%.1f".format(info.fps)} FPS", RavnexColors.Success)
@@ -426,13 +441,16 @@ private fun ClipCardItem(
                                 )
                             }
                         }
-                        if (clip.subtitles.isNotEmpty() && clip.subtitleStyle.enabled) {
+                        if (!clip.subtitleStyle.enabled) {
+                            StatusPill("Altyazı: Kapalı", RavnexColors.TextSecondary)
+                        } else if (clip.subtitles.isNotEmpty()) {
                             val hasRealWords = clip.subtitles.any { it.hasRealWordTimestamps }
+                            val modeTag = clip.subtitleStyle.outputMode.labelTr
                             val sizeTag = if (clip.subtitleStyle.sizingMode.id == "fixed") "Sabit" else "Dinamik"
                             val subLabel = if (clip.subtitleStyle.wordHighlightAnimation) {
-                                "${clip.subtitles.size} Altyazı · $sizeTag (${if (hasRealWords) "Gerçek Kelime" else "Tahmini"})"
+                                "$modeTag (${clip.subtitles.size}) · $sizeTag (${if (hasRealWords) "Gerçek Kelime" else "Tahmini"})"
                             } else {
-                                "${clip.subtitles.size} Altyazı · $sizeTag ✓"
+                                "$modeTag (${clip.subtitles.size}) · $sizeTag ✓"
                             }
                             StatusPill(subLabel, RavnexColors.Warning)
                         }
@@ -511,13 +529,13 @@ private fun ClipCardItem(
                                             GallerySaver.saveVideoToGallery(
                                                 context,
                                                 file,
-                                                "ravnex_clip_${clip.index}_${clip.aspectRatio.fileTag}_${System.currentTimeMillis()}.mp4"
+                                                "${GallerySaver.clipBaseFileName(clip)}_${System.currentTimeMillis()}.mp4"
                                             )
                                         }.getOrNull()
                                     }
                                     if (savedUri != null) {
                                         ClipPipelineController.markClipSavedGalleryUri(context, clip.id, savedUri.toString())
-                                        ClipPipelineController.postToast("Klip ${clip.index} ($ratioLabel) Galeriye kaydedildi ✓")
+                                        ClipPipelineController.postToast("${clip.resolvedPartLabel ?: "Klip ${clip.index}"} ($ratioLabel) Galeriye kaydedildi ✓")
                                     } else {
                                         ClipPipelineController.postToast("Galeriye kaydetme başarısız.")
                                     }

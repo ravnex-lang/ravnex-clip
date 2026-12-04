@@ -107,6 +107,8 @@ fun ClipEditorDialog(
     val previewH = (clipH * previewScale).roundToInt().coerceAtLeast(180)
 
     var title by remember(clip.id) { mutableStateOf(clip.title) }
+    var customPartLabel by remember(clip.id) { mutableStateOf(clip.customPartLabel ?: clip.resolvedPartLabel ?: "") }
+    var burnPartBadge by remember(clip.id) { mutableStateOf(clip.burnPartBadgeOnVideo) }
     var startMs by remember(clip.id) { mutableLongStateOf(clip.startMs) }
     var endMs by remember(clip.id) { mutableLongStateOf(clip.endMs) }
     var cropMode by remember(clip.id) { mutableStateOf(clip.cropMode) }
@@ -160,10 +162,17 @@ fun ClipEditorDialog(
         SubtitleRenderer(subStyle).prepareCuesForCanvas(listOf(rawWithWords), previewW, previewH).firstOrNull() ?: rawWithWords
     }
 
-    val previewBitmap = remember(previewCue, subStyle, previewW, previewH) {
+    val previewBadgeLabel = if (burnPartBadge) customPartLabel.trim().ifBlank { clip.resolvedPartLabel } else null
+    val previewBitmap = remember(previewCue, subStyle, previewW, previewH, previewBadgeLabel) {
         val sampleMs = previewCue.words.getOrNull(previewCue.words.size / 2)?.let { (it.startMs + it.endMs) / 2L }
             ?: (previewCue.startMs + 250L)
-        SubtitleRenderer(subStyle).renderToBitmap(previewW, previewH, previewCue, sampleMs)
+        SubtitleRenderer(subStyle).renderToBitmap(
+            width = previewW,
+            height = previewH,
+            cue = if (subStyle.enabled) previewCue else null,
+            clipTimeMs = sampleMs,
+            partBadgeLabel = previewBadgeLabel
+        )
     }
 
     val textColorChoices = listOf(
@@ -201,7 +210,7 @@ fun ClipEditorDialog(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        "Klip ${clip.index} Düzenleyici (${clip.aspectRatio.shortLabel})",
+                        "${clip.resolvedPartLabel?.let { "$it · " } ?: ""}Klip ${clip.index} Düzenleyici (${clip.aspectRatio.shortLabel})",
                         color = RavnexColors.TextPrimary,
                         fontSize = 19.sp,
                         fontWeight = FontWeight.Bold
@@ -212,7 +221,7 @@ fun ClipEditorDialog(
             }
 
             // Title & Trim Boundaries
-            SectionCard(title = "Başlık ve Zaman Sınırları") {
+            SectionCard(title = "Başlık, Bölüm Etiketi ve Zaman Sınırları") {
                 OutlinedTextField(
                     value = title,
                     onValueChange = { title = it },
@@ -220,6 +229,24 @@ fun ClipEditorDialog(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
+                if (clip.partNumber != null || customPartLabel.isNotBlank()) {
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = customPartLabel,
+                        onValueChange = { customPartLabel = it.take(24) },
+                        label = { Text("Seri / Part Etiketi (örn: Part 1, Bölüm 1)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Part Etiketini Videoya Yak (Sol Üst)", color = RavnexColors.TextPrimary, fontSize = 12.sp)
+                        Switch(checked = burnPartBadge, onCheckedChange = { burnPartBadge = it })
+                    }
+                }
                 Spacer(Modifier.height(10.dp))
                 val maxDur = source.durationMs.coerceAtLeast(2000L).toFloat()
                 val minGapMs = minOf(2000L, source.durationMs.coerceAtLeast(500L))
@@ -331,18 +358,20 @@ fun ClipEditorDialog(
                 }
             }
 
-            // Full V4.5 Subtitle Styler + Real-Frame WYSIWYG Preview + Custom Preset Save + Cue Editor
-            SectionCard(title = "Profesyonel Altyazı Motoru V4.5 (Önizleme = Gerçek MP4)") {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("Altyazıyı Videoya Yak", color = RavnexColors.TextPrimary, fontSize = 13.sp)
-                    Switch(checked = subStyle.enabled, onCheckedChange = { subStyle = subStyle.copy(enabled = it) })
-                }
+            // Full V4.6 Subtitle Styler (4 Output Modes + Real-Frame WYSIWYG Preview + Custom Preset Save + Cue Editor)
+            SectionCard(title = "Profesyonel Altyazı Motoru V4.6 (Önizleme = Gerçek MP4)") {
+                Text("Altyazı Çıktı Modu", color = RavnexColors.TextSecondary, fontSize = 12.sp)
+                Spacer(Modifier.height(4.dp))
+                ChoiceChipRow(
+                    items = com.ravnex.clip.model.SubtitleOutputMode.entries,
+                    selected = subStyle.outputMode,
+                    label = { it.labelTr },
+                    onSelect = { mode -> subStyle = subStyle.withOutputMode(mode) }
+                )
+                Spacer(Modifier.height(3.dp))
+                Text(subStyle.outputMode.descTr, color = RavnexColors.TextSecondary, fontSize = 11.sp)
 
-                if (subStyle.enabled) {
+                if (subStyle.enabled || burnPartBadge) {
                     Spacer(Modifier.height(8.dp))
                     val previewWidthFrac = when {
                         clipAspect < 0.70f -> 0.56f
@@ -373,7 +402,9 @@ fun ClipEditorDialog(
                             modifier = Modifier.fillMaxSize()
                         )
                     }
+                }
 
+                if (subStyle.enabled) {
                     Spacer(Modifier.height(10.dp))
                     Text(com.ravnex.clip.i18n.appStr(com.ravnex.clip.R.string.sub_sizing_title), color = RavnexColors.TextSecondary, fontSize = 12.sp)
                     Spacer(Modifier.height(4.dp))
@@ -535,15 +566,8 @@ fun ClipEditorDialog(
                     }
 
                     Spacer(Modifier.height(10.dp))
-                    Text("Çift Dil / Çeviri Gösterimi", color = RavnexColors.TextSecondary, fontSize = 12.sp)
-                    ChoiceChipRow(
-                        items = TranslationDisplayMode.entries,
-                        selected = subStyle.translationMode,
-                        label = { it.labelTr },
-                        onSelect = { subStyle = subStyle.copy(translationMode = it) }
-                    )
-
-                    Spacer(Modifier.height(8.dp))
+                    Text("Hedef Çeviri Dili (Yalnızca Hedef Dil veya Çift Dil İçin)", color = RavnexColors.TextSecondary, fontSize = 12.sp)
+                    Spacer(Modifier.height(6.dp))
                     ChoiceChipRow(
                         items = LanguageOption.entries.filter { it != LanguageOption.NONE },
                         selected = targetLang,
@@ -558,7 +582,7 @@ fun ClipEditorDialog(
                             scope.launch {
                                 cues = ClipPipelineController.translateSingleClipCues(context, cues, targetLang)
                                 if (subStyle.translationMode == TranslationDisplayMode.ORIGINAL_ONLY) {
-                                    subStyle = subStyle.copy(translationMode = TranslationDisplayMode.DUAL_BILINGUAL)
+                                    subStyle = subStyle.copy(translationMode = TranslationDisplayMode.TRANSLATED_ONLY)
                                 }
                                 translating = false
                             }
@@ -677,7 +701,9 @@ fun ClipEditorDialog(
                         manualFocusY = focusY,
                         manualZoom = zoom,
                         subtitles = SubtitleParser.enforceNonOverlapping(cues),
-                        subtitleStyle = subStyle
+                        subtitleStyle = subStyle,
+                        customPartLabel = customPartLabel.trim().ifBlank { null },
+                        burnPartBadgeOnVideo = burnPartBadge
                     )
                     onApplyAndReExport(updated)
                 },

@@ -96,6 +96,17 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private val pickMultipleVideosLauncher = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (!uris.isNullOrEmpty()) {
+            uris.forEach { uri ->
+                runCatching {
+                    contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+            }
+            ClipPipelineController.enqueueSources(this, uris)
+        }
+    }
+
     private val pickBackupLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             lifecycleScope.launch {
@@ -227,6 +238,10 @@ class MainActivity : ComponentActivity() {
                                     onPickVideo = {
                                         requestNotificationPermissionIfNeeded()
                                         pickVideoLauncher.launch(arrayOf("video/*"))
+                                    },
+                                    onPickMultipleVideos = {
+                                        requestNotificationPermissionIfNeeded()
+                                        pickMultipleVideosLauncher.launch(arrayOf("video/*"))
                                     },
                                     onOpenAccounts = { activeTab = 2 },
                                     onNavigateToClips = { activeTab = 1 }
