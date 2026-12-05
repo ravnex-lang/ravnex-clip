@@ -172,7 +172,7 @@ object StudioPreferencesStore {
                 manualRoiSourceFingerprint = csObj.optString("manualRoiSourceFingerprint", ""),
                 trackingProfile = TrackingProfile.fromIdOrName(csObj.optString("trackingProfile", TrackingProfile.CLASSIC_SAFE.id)),
                 transitionSmoothness = csObj.optDouble("transitionSmoothness", 0.55).toFloat().coerceIn(0.20f, 0.95f),
-                maxPanSpeedPerSec = csObj.optDouble("maxPanSpeedPerSec", 0.36).toFloat().coerceIn(0.18f, 0.60f),
+                maxPanSpeedPerSec = csObj.optDouble("maxPanSpeedPerSec", 0.42).toFloat().coerceIn(0.18f, 0.75f),
                 webcamScaleFraction = csObj.optDouble("webcamScaleFraction", 0.31).toFloat().coerceIn(0.22f, 0.42f)
             )
         } else SmartCropSettings()

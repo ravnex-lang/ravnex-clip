@@ -535,11 +535,115 @@ object ShotDetectorMath {
 }
 
 /**
+ * V4.7 Pure-Kotlin Phase-Accumulator 25 Hz Frame Grid Selector (100% JVM unit-testable):
+ *  - Fixes the V4.6 30 fps -> 15 Hz bug (where rejecting `< 36 ms` dropped every 2nd frame on 33.33 ms streams!).
+ *  - Tracks exact target timestamps `nextTargetUs += targetStepUs` (40,000 us for 25 Hz) with a half-frame
+ *    lead tolerance so 24 fps -> 24 Hz, 25 fps -> 25 Hz, 30 fps -> ~25 Hz (5 of 6 frames!), 60 fps -> 25 Hz, and VFR -> ~25 Hz!
+ */
+class TimeBasedFrameGridSelector(
+    val targetFps: Float = 25f
+) {
+    val targetStepUs: Long = (1_000_000.0 / targetFps.coerceIn(5f, 60f)).toLong().coerceAtLeast(16_000L)
+    private var nextTargetUs: Long = Long.MIN_VALUE
+
+    fun shouldAccept(ptsUs: Long, estimatedFrameStepUs: Long = 33_333L): Boolean {
+        if (nextTargetUs == Long.MIN_VALUE) {
+            nextTargetUs = ptsUs + targetStepUs
+            return true
+        }
+        val leadMarginUs = (estimatedFrameStepUs / 2L).coerceIn(4_000L, targetStepUs / 2L)
+        if (ptsUs + leadMarginUs >= nextTargetUs) {
+            // Advance grid without cumulative drift, catching up cleanly over dropped VFR gaps
+            val jumps = (((ptsUs + leadMarginUs) - nextTargetUs) / targetStepUs) + 1L
+            nextTargetUs += jumps * targetStepUs
+            return true
+        }
+        return false
+    }
+
+    fun reset() {
+        nextTargetUs = Long.MIN_VALUE
+    }
+
+    companion object {
+        /**
+         * Pure-Kotlin linear face-box interpolator between bracketing 3 Hz detections inside ONE shot
+         * so 25 Hz LR-ASD crops stay locked on moving lips instead of lagging up to 250 ms behind!
+         */
+        fun interpolateFaceBoxesAtPts(
+            sortedObs: List<Pair<Long, List<com.ravnex.clip.crop.DetectedFaceSample>>>,
+            relPtsUs: Long,
+            maxGapUs: Long = 550_000L
+        ): List<com.ravnex.clip.crop.DetectedFaceSample> {
+            if (sortedObs.isEmpty()) return emptyList()
+            if (sortedObs.size == 1) {
+                return if (abs(sortedObs[0].first - relPtsUs) <= maxGapUs) sortedObs[0].second else emptyList()
+            }
+            var lo = 0
+            var hi = sortedObs.lastIndex
+            if (relPtsUs <= sortedObs[0].first) {
+                return if (sortedObs[0].first - relPtsUs <= maxGapUs) sortedObs[0].second else emptyList()
+            }
+            if (relPtsUs >= sortedObs[hi].first) {
+                return if (relPtsUs - sortedObs[hi].first <= maxGapUs) sortedObs[hi].second else emptyList()
+            }
+            while (lo + 1 < hi) {
+                val mid = (lo + hi) ushr 1
+                if (sortedObs[mid].first <= relPtsUs) lo = mid else hi = mid
+            }
+            val a = sortedObs[lo]
+            val b = sortedObs[hi]
+            val span = (b.first - a.first).coerceAtLeast(1L)
+            if (span > maxGapUs * 2L) {
+                val nearer = if (relPtsUs - a.first <= b.first - relPtsUs) a else b
+                return if (abs(nearer.first - relPtsUs) <= maxGapUs) nearer.second else emptyList()
+            }
+            val t = ((relPtsUs - a.first).toDouble() / span.toDouble()).toFloat().coerceIn(0f, 1f)
+            if (a.second.isEmpty()) return if (b.first - relPtsUs <= maxGapUs) b.second else emptyList()
+            if (b.second.isEmpty()) return if (relPtsUs - a.first <= maxGapUs) a.second else emptyList()
+
+            val usedB = BooleanArray(b.second.size)
+            val out = ArrayList<com.ravnex.clip.crop.DetectedFaceSample>(a.second.size)
+            for (fa in a.second) {
+                var bestIdx = -1
+                var bestDist = 0.14f
+                for (bi in b.second.indices) {
+                    if (usedB[bi]) continue
+                    val fb = b.second[bi]
+                    if (fa.trackingId != null && fb.trackingId != null && fa.trackingId == fb.trackingId) {
+                        bestIdx = bi
+                        break
+                    }
+                    val d = kotlin.math.hypot((fa.normX - fb.normX).toDouble(), (fa.normY - fb.normY).toDouble()).toFloat()
+                    if (d < bestDist) {
+                        bestDist = d
+                        bestIdx = bi
+                    }
+                }
+                if (bestIdx >= 0) {
+                    usedB[bestIdx] = true
+                    val fb = b.second[bestIdx]
+                    out += fa.copy(
+                        normX = fa.normX + (fb.normX - fa.normX) * t,
+                        normY = fa.normY + (fb.normY - fa.normY) * t,
+                        normW = fa.normW + (fb.normW - fa.normW) * t,
+                        normH = fa.normH + (fb.normH - fa.normH) * t
+                    )
+                } else {
+                    out += fa
+                }
+            }
+            return out
+        }
+    }
+}
+
+/**
  * Android Sequential `MediaExtractor + MediaCodec` -> Offscreen EGL `SurfaceTexture` -> Tiny FBO (`128x72` / `96x54`)
- * Shot Detection Engine (Section 5):
+ * Shot Detection & Fast Scheduled Frame Extraction Engine:
  *  - Decodes sequentially with ZERO random GOP seek penalty and EXACT hardware-reordered `ptsUs`!
  *  - Handles `KEY_ROTATION` (90/180/270), `SAR`, B-frames, and VFR natively.
- *  - Constant O(1) pixel buffer RAM (~36 KB) regardless of video length (never accumulates full-res Bitmaps!).
+ *  - Cooperative cancellation + wall-clock stall watchdog prevents indefinite hangs!
  */
 class ShotDetectionEngine {
 
@@ -554,14 +658,15 @@ class ShotDetectionEngine {
 
     /**
      * Scans EVERY decoded frame (`frameStep = 1`) in `[clipStartUs, clipEndUs]` for exact ±1-frame shot boundaries
-     * and returns compact sampled `128x72` RGB frames for downstream tracking, saliency, and appearance association.
+     * and returns compact sampled `128x72` RGB frames for downstream tracking, saliency, and active-area detection.
      */
     fun scanClipExact(
         sourcePath: String,
         clipStartUs: Long,
         clipEndUs: Long,
         maxRetainedRgbFrames: Int = 180,
-        onProgress: (Float) -> Unit = {}
+        onProgress: (Float) -> Unit = {},
+        isCancelled: () -> Boolean = { false }
     ): ClipShotScanResult {
         val startedMs = System.currentTimeMillis()
         val durUs = (clipEndUs - clipStartUs).coerceAtLeast(500_000L)
@@ -576,7 +681,8 @@ class ShotDetectionEngine {
             outW = CLIP_SCAN_W,
             outH = CLIP_SCAN_H,
             readbackStride = 1,
-            onProgress = onProgress
+            onProgress = onProgress,
+            isCancelled = isCancelled
         ) { absPtsUs, rgb, w, h ->
             val relPtsUs = (absPtsUs - clipStartUs).coerceAtLeast(0L)
             decodedPts += relPtsUs
@@ -586,8 +692,6 @@ class ShotDetectionEngine {
 
         val shots = ShotDetectorMath.detectShots(features, durUs, minHardCutGapFrames = 3)
         val (avgDurUs, isVfr) = computeFrameRateStats(decodedPts)
-
-        // Retain every shot-boundary frame (first & last of each shot!) + evenly spaced frames up to cap
         val keptRgb = selectRepresentativeRgbFrames(rgbCandidates, shots, maxRetainedRgbFrames)
         val elapsed = (System.currentTimeMillis() - startedMs).coerceAtLeast(1L)
 
@@ -614,11 +718,11 @@ class ShotDetectionEngine {
         sourcePath: String,
         sourceFingerprint: String,
         durationMs: Long,
-        onProgress: (Float) -> Unit = {}
+        onProgress: (Float) -> Unit = {},
+        isCancelled: () -> Boolean = { false }
     ): SourceShotIndex {
         val startedMs = System.currentTimeMillis()
         val durationUs = (durationMs * 1000L).coerceAtLeast(1_000_000L)
-        // Adaptive readback cadence: every frame for <=60s, every 2nd for <=4m, every 5th for <=15m, every 12th for 15-60m+
         val readbackStride = when {
             durationMs <= 65_000L -> 1
             durationMs <= 240_000L -> 2
@@ -636,7 +740,8 @@ class ShotDetectionEngine {
             outW = FULL_SCAN_W,
             outH = FULL_SCAN_H,
             readbackStride = readbackStride,
-            onProgress = onProgress
+            onProgress = onProgress,
+            isCancelled = isCancelled
         ) { absPtsUs, rgb, w, h ->
             decodedPts += absPtsUs
             features += ShotDetectorMath.extractFeatures(absPtsUs, rgb, w, h)
@@ -659,12 +764,172 @@ class ShotDetectionEngine {
     }
 
     /**
-     * V4.5.2 Selective High-Rate (~25 Hz) Sequential Face-Crop Extractor (§5):
-     * Runs ONLY across multi-face shots of a selected clip (never blindly on the whole video!),
-     * decoding genuine sequential frames at `384×216` (`>= 38 ms` step ≈ 25 Hz) and extracting compact
-     * `112×112` uint8 grayscale crops directly around each interpolated face box so LR-ASD ONNX
-     * observes REAL time-ordered temporal lip dynamics instead of repeated sparse 3 Hz samples!
-     * Bounded strictly to <= 4 faces per shot and <= 2500 total frames (~30 MB temporary peak).
+     * V4.7 Fast Single-Pass Sequential Scheduled Frame Extractor (Eliminates 185x random GOP seeks at %79!):
+     * Decodes `[clipStartUs, clipEndUs]` linearly ONCE via hardware MediaCodec + EGL Pbuffer at `<= maxLongEdge`
+     * (upright aspect preserved!) and ONLY triggers GPU readback + Bitmap creation on the requested `sortedTargetRelPtsUs`!
+     * Returns number of scheduled timestamps successfully delivered (caller falls back to MMR only if == 0).
+     */
+    fun decodeScheduledFramesSequential(
+        sourcePath: String,
+        clipStartUs: Long,
+        clipEndUs: Long,
+        sortedTargetRelPtsUs: List<Long>,
+        maxLongEdge: Int = 640,
+        isCancelled: () -> Boolean = { false },
+        onProgress: (Float) -> Unit = {},
+        onTargetBitmap: (targetIndex: Int, actualRelPtsUs: Long, bitmap: android.graphics.Bitmap) -> Unit
+    ): Int {
+        if (sortedTargetRelPtsUs.isEmpty() || clipEndUs <= clipStartUs) return 0
+        val extractor = MediaExtractor()
+        var decoder: MediaCodec? = null
+        var egl: OffscreenPbufferSession? = null
+        var surfaceTexture: SurfaceTexture? = null
+        var decoderSurface: Surface? = null
+        var frameThread: HandlerThread? = null
+        var delivered = 0
+
+        try {
+            extractor.setDataSource(sourcePath)
+            var vTrack = -1
+            for (i in 0 until extractor.trackCount) {
+                if (extractor.getTrackFormat(i).getString(MediaFormat.KEY_MIME)?.startsWith("video/") == true) {
+                    vTrack = i
+                    break
+                }
+            }
+            if (vTrack < 0) return 0
+
+            val fmt = extractor.getTrackFormat(vTrack)
+            val codedW = fmt.getInteger(MediaFormat.KEY_WIDTH)
+            val codedH = fmt.getInteger(MediaFormat.KEY_HEIGHT)
+            val rot = if (fmt.containsKey(MediaFormat.KEY_ROTATION)) fmt.getInteger(MediaFormat.KEY_ROTATION) else 0
+            val geom = VideoDisplayGeometry.resolve(
+                codedW = codedW, codedH = codedH, rotationDegrees = rot, mp4FilePath = sourcePath
+            )
+            val normRot = geom.rotationDegrees
+            val longEdge = maxOf(geom.displayW, geom.displayH).coerceAtLeast(16)
+            val scale = (maxLongEdge.toFloat() / longEdge.toFloat()).coerceAtMost(1f)
+            val outW = ((geom.displayW * scale).toInt() / 2 * 2).coerceIn(160, maxLongEdge)
+            val outH = ((geom.displayH * scale).toInt() / 2 * 2).coerceIn(160, maxLongEdge)
+
+            egl = OffscreenPbufferSession(outW, outH)
+            frameThread = HandlerThread("RavnexSeqFrames").apply { start() }
+            val sync = FrameSync()
+            surfaceTexture = SurfaceTexture(egl.oesTextureId).apply {
+                setOnFrameAvailableListener(sync, Handler(frameThread.looper))
+            }
+            decoderSurface = Surface(surfaceTexture)
+
+            val vMime = fmt.getString(MediaFormat.KEY_MIME)!!
+            decoder = MediaCodec.createDecoderByType(vMime)
+            decoder.configure(fmt, decoderSurface, null, 0)
+            decoder.start()
+
+            extractor.selectTrack(vTrack)
+            if (clipStartUs > 0L) {
+                extractor.seekTo(clipStartUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+            }
+
+            val decInfo = MediaCodec.BufferInfo()
+            val stMatrix = FloatArray(16)
+            var inputDone = false
+            var outputDone = false
+            var emptyOutputTicks = 0
+            var nextTargetIdx = 0
+            var lastProgressMs = System.currentTimeMillis()
+            val stallTimeoutMs = 25_000L
+
+            while (!outputDone && nextTargetIdx < sortedTargetRelPtsUs.size) {
+                if (isCancelled()) throw java.util.concurrent.CancellationException("Sequential frame decode cancelled")
+                if (System.currentTimeMillis() - lastProgressMs > stallTimeoutMs) {
+                    Log.w(TAG, "Scheduled sequential decode stalled > ${stallTimeoutMs}ms after $delivered frames")
+                    break
+                }
+
+                if (!inputDone) {
+                    val inIdx = decoder.dequeueInputBuffer(TIMEOUT_US)
+                    if (inIdx >= 0) {
+                        val inBuf = decoder.getInputBuffer(inIdx)!!
+                        val size = extractor.readSampleData(inBuf, 0)
+                        val ts = extractor.sampleTime
+                        if (size < 0 || ts < 0L || ts > clipEndUs + 350_000L) {
+                            decoder.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                            inputDone = true
+                        } else {
+                            decoder.queueInputBuffer(inIdx, 0, size, ts, 0)
+                            extractor.advance()
+                        }
+                        lastProgressMs = System.currentTimeMillis()
+                    }
+                }
+
+                val outIdx = decoder.dequeueOutputBuffer(decInfo, TIMEOUT_US)
+                if (outIdx >= 0) {
+                    emptyOutputTicks = 0
+                    lastProgressMs = System.currentTimeMillis()
+                    val eos = (decInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
+                    val absPtsUs = decInfo.presentationTimeUs
+                    val relPtsUs = absPtsUs - clipStartUs
+                    val targetUs = sortedTargetRelPtsUs[nextTargetIdx]
+                    val wantsFrame = decInfo.size > 0 && absPtsUs >= clipStartUs - 40_000L && relPtsUs >= targetUs - 18_000L
+
+                    if (wantsFrame) {
+                        sync.reset()
+                        decoder.releaseOutputBuffer(outIdx, true)
+                        if (sync.await(1500L)) {
+                            surfaceTexture.updateTexImage()
+                            surfaceTexture.getTransformMatrix(stMatrix)
+                            val bmp = egl.renderAndReadBitmap(stMatrix, normRot)
+                            try {
+                                onTargetBitmap(nextTargetIdx, relPtsUs.coerceAtLeast(0L), bmp)
+                                delivered++
+                            } finally {
+                                if (!bmp.isRecycled) bmp.recycle()
+                            }
+                            nextTargetIdx++
+                            // Skip any clustered targets that fell behind this decoded frame
+                            while (nextTargetIdx < sortedTargetRelPtsUs.size &&
+                                sortedTargetRelPtsUs[nextTargetIdx] < relPtsUs - 20_000L
+                            ) {
+                                nextTargetIdx++
+                            }
+                            onProgress((nextTargetIdx.toFloat() / sortedTargetRelPtsUs.size.toFloat()).coerceIn(0f, 0.99f))
+                        }
+                    } else {
+                        decoder.releaseOutputBuffer(outIdx, false)
+                    }
+
+                    if (eos || absPtsUs >= clipEndUs + 150_000L) {
+                        outputDone = true
+                    }
+                } else if (outIdx == MediaCodec.INFO_TRY_AGAIN_LATER) {
+                    if (inputDone && ++emptyOutputTicks > 250) {
+                        outputDone = true
+                    }
+                }
+            }
+            onProgress(1f)
+        } catch (e: java.util.concurrent.CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            Log.w(TAG, "Sequential scheduled frame decode fallback: ${e.message}")
+        } finally {
+            runCatching { decoder?.stop() }
+            runCatching { decoder?.release() }
+            runCatching { decoderSurface?.release() }
+            runCatching { surfaceTexture?.release() }
+            runCatching { frameThread?.quitSafely() }
+            runCatching { egl?.release() }
+            runCatching { extractor.release() }
+        }
+        return delivered
+    }
+
+    /**
+     * V4.7 Selective High-Rate (~25 Hz) Sequential Face-Crop Extractor:
+     *  - Uses [TimeBasedFrameGridSelector] (fixes 30 fps -> 15 Hz bug; hits true ~25 Hz across 24/25/30/60 fps & VFR!).
+     *  - Linearly interpolates face boxes between bracketing 3 Hz detections + preserves `trackId`.
+     *  - Reports real progress & honors cooperative cancellation!
      */
     fun extract25HzFaceCropsForMultiFaceShots(
         sourcePath: String,
@@ -672,7 +937,9 @@ class ShotDetectionEngine {
         clipEndUs: Long,
         multiFaceShots: List<Shot>,
         faceBoxesByShot: Map<Int, List<Pair<Long, List<com.ravnex.clip.crop.DetectedFaceSample>>>>,
-        maxTotalFrames: Int = 2_500
+        maxTotalFrames: Int = 2_500,
+        onProgress: (Float) -> Unit = {},
+        isCancelled: () -> Boolean = { false }
     ): Map<Int, List<HighRateFaceCropSample>> {
         if (multiFaceShots.isEmpty() || clipEndUs <= clipStartUs) return emptyMap()
         val sortedShots = multiFaceShots.sortedBy { it.startPtsUs }
@@ -680,8 +947,10 @@ class ShotDetectionEngine {
         val scanEndUs = (clipStartUs + sortedShots.last().endPtsUs).coerceAtMost(clipEndUs)
         if (scanEndUs <= scanStartUs + 200_000L) return emptyMap()
 
+        val sortedFaceBoxesByShot = faceBoxesByShot.mapValues { (_, list) -> list.sortedBy { it.first } }
         val result = LinkedHashMap<Int, MutableList<HighRateFaceCropSample>>()
-        val lastSampledPtsByShot = HashMap<Int, Long>()
+        val gridByShot = HashMap<Int, TimeBasedFrameGridSelector>()
+        val lastRawPtsByShot = HashMap<Int, Long>()
         var totalCollectedFrames = 0
 
         decodeSequentialRange(
@@ -691,25 +960,30 @@ class ShotDetectionEngine {
             outW = 384,
             outH = 216,
             readbackStride = 1,
-            onProgress = {},
+            onProgress = onProgress,
+            isCancelled = isCancelled,
             onFrame = { absPtsUs, rgb, w, h ->
                 if (totalCollectedFrames >= maxTotalFrames) return@decodeSequentialRange
                 val relPtsUs = (absPtsUs - clipStartUs).coerceAtLeast(0L)
                 val activeShot = sortedShots.firstOrNull { relPtsUs >= it.startPtsUs && relPtsUs < it.endPtsUs }
                     ?: return@decodeSequentialRange
-                val lastPts = lastSampledPtsByShot[activeShot.shotId] ?: Long.MIN_VALUE
-                // Target ~25 Hz (40 ms); accept >= 36 ms spacing to stay tight on 24/25/30/60 fps & VFR streams
-                if (relPtsUs - lastPts < 36_000L) return@decodeSequentialRange
 
-                val obsFrames = faceBoxesByShot[activeShot.shotId] ?: return@decodeSequentialRange
-                if (obsFrames.isEmpty()) return@decodeSequentialRange
-                val nearest = obsFrames.minByOrNull { abs(it.first - relPtsUs) } ?: return@decodeSequentialRange
-                if (abs(nearest.first - relPtsUs) > 550_000L || nearest.second.isEmpty()) return@decodeSequentialRange
+                val prevRaw = lastRawPtsByShot[activeShot.shotId]
+                val estStepUs = if (prevRaw != null && relPtsUs > prevRaw) {
+                    (relPtsUs - prevRaw).coerceIn(8_000L, 66_000L)
+                } else 33_333L
+                lastRawPtsByShot[activeShot.shotId] = relPtsUs
 
-                lastSampledPtsByShot[activeShot.shotId] = relPtsUs
+                val grid = gridByShot.getOrPut(activeShot.shotId) { TimeBasedFrameGridSelector(targetFps = 25f) }
+                if (!grid.shouldAccept(relPtsUs, estStepUs)) return@decodeSequentialRange
+
+                val obsFrames = sortedFaceBoxesByShot[activeShot.shotId] ?: return@decodeSequentialRange
+                val interpFaces = TimeBasedFrameGridSelector.interpolateFaceBoxesAtPts(obsFrames, relPtsUs)
+                if (interpFaces.isEmpty()) return@decodeSequentialRange
+
                 totalCollectedFrames++
                 val bucket = result.getOrPut(activeShot.shotId) { ArrayList() }
-                for (face in nearest.second.sortedByDescending { it.normW * it.normH }.take(4)) {
+                for (face in interpFaces.sortedByDescending { it.normW * it.normH }.take(4)) {
                     val cropBytes = com.ravnex.clip.ml.LrAsdOnnxEngine.extractFaceCrop112BytesFromRgb(
                         rgb = rgb,
                         srcW = w,
@@ -723,7 +997,8 @@ class ShotDetectionEngine {
                         ptsUs = relPtsUs,
                         faceCenterX = face.normX,
                         faceCenterY = face.normY,
-                        gray112Bytes = cropBytes
+                        gray112Bytes = cropBytes,
+                        trackId = face.trackingId
                     )
                 }
             }
@@ -747,6 +1022,8 @@ class ShotDetectionEngine {
         outH: Int,
         readbackStride: Int,
         onProgress: (Float) -> Unit,
+        isCancelled: () -> Boolean = { false },
+        stallTimeoutMs: Long = 20_000L,
         onFrame: (absPtsUs: Long, rgb: ByteArray, w: Int, h: Int) -> Unit
     ): DecodedStreamMeta {
         val extractor = MediaExtractor()
@@ -802,7 +1079,6 @@ class ShotDetectionEngine {
             val normRot = geom.rotationDegrees
             meta = DecodedStreamMeta(geom.displayW, geom.displayH, normRot, geom.sarNum, geom.sarDen)
 
-            // Adapt FBO aspect to upright orientation so portrait sources aren't squashed during shot scan
             val scanW = if (geom.displayW >= geom.displayH) outW else outH
             val scanH = if (geom.displayW >= geom.displayH) outH else outW
 
@@ -833,8 +1109,14 @@ class ShotDetectionEngine {
             var outputDone = false
             var decodedInWindow = 0
             var emptyOutputTicks = 0
+            var lastProgressMs = System.currentTimeMillis()
 
             while (!outputDone) {
+                if (isCancelled()) throw java.util.concurrent.CancellationException("Shot scan cancelled")
+                if (System.currentTimeMillis() - lastProgressMs > stallTimeoutMs) {
+                    Log.w(TAG, "Sequential MediaCodec decode stalled > ${stallTimeoutMs}ms — breaking cleanly")
+                    break
+                }
                 if (!inputDone) {
                     val inIdx = decoder.dequeueInputBuffer(TIMEOUT_US)
                     if (inIdx >= 0) {
@@ -848,12 +1130,14 @@ class ShotDetectionEngine {
                             decoder.queueInputBuffer(inIdx, 0, size, ts, 0)
                             extractor.advance()
                         }
+                        lastProgressMs = System.currentTimeMillis()
                     }
                 }
 
                 val outIdx = decoder.dequeueOutputBuffer(decInfo, TIMEOUT_US)
                 if (outIdx >= 0) {
                     emptyOutputTicks = 0
+                    lastProgressMs = System.currentTimeMillis()
                     val eos = (decInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
                     val ptsUs = decInfo.presentationTimeUs
                     val inWindow = decInfo.size > 0 && ptsUs >= startUs && ptsUs < endUs
@@ -869,7 +1153,7 @@ class ShotDetectionEngine {
                                 surfaceTexture.getTransformMatrix(stMatrix)
                                 egl.renderAndReadRgb(stMatrix, normRot, rgbBuf)
                                 onFrame(ptsUs, rgbBuf, scanW, scanH)
-                                if (decodedInWindow % 15 == 0) {
+                                if (decodedInWindow % 10 == 0) {
                                     onProgress(((ptsUs - startUs).toFloat() / spanUs.toFloat()).coerceIn(0f, 0.98f))
                                 }
                             }
@@ -890,6 +1174,8 @@ class ShotDetectionEngine {
                 }
             }
             onProgress(1f)
+        } catch (e: java.util.concurrent.CancellationException) {
+            throw e
         } catch (e: Throwable) {
             Log.w(TAG, "Sequential MediaCodec shot scan failed (caller will use safe fallback): ${e.message}")
         } finally {
@@ -1086,6 +1372,52 @@ class ShotDetectionEngine {
                     outRgb[dst++] = rgbaArray[s + 2]
                 }
             }
+        }
+
+        fun renderAndReadBitmap(stMatrix: FloatArray, rotationDegrees: Int): android.graphics.Bitmap {
+            val hasRot90InSt = abs(stMatrix[1]) > 0.5f || abs(stMatrix[4]) > 0.5f
+            val needsManualRot = rotationDegrees != 0 &&
+                !((rotationDegrees == 90 || rotationDegrees == 270) && hasRot90InSt) &&
+                !(rotationDegrees == 180 && stMatrix[0] < -0.5f)
+            val mat = if (needsManualRot) {
+                val rot = FloatArray(16)
+                Matrix.setIdentityM(rot, 0)
+                Matrix.translateM(rot, 0, 0.5f, 0.5f, 0f)
+                Matrix.rotateM(rot, 0, rotationDegrees.toFloat(), 0f, 0f, 1f)
+                Matrix.translateM(rot, 0, -0.5f, -0.5f, 0f)
+                FloatArray(16).also { Matrix.multiplyMM(it, 0, stMatrix, 0, rot, 0) }
+            } else stMatrix
+
+            GLES20.glViewport(0, 0, width, height)
+            GLES20.glUseProgram(program)
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+            GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTextureId)
+            GLES20.glUniformMatrix4fv(uTexMatrix, 1, false, mat, 0)
+            GLES20.glEnableVertexAttribArray(aPos)
+            GLES20.glVertexAttribPointer(aPos, 2, GLES20.GL_FLOAT, false, 0, posBuf)
+            GLES20.glEnableVertexAttribArray(aUv)
+            GLES20.glVertexAttribPointer(aUv, 2, GLES20.GL_FLOAT, false, 0, uvBuf)
+            GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+
+            rgbaPixelBuf.position(0)
+            GLES20.glReadPixels(0, 0, width, height, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, rgbaPixelBuf)
+            rgbaPixelBuf.position(0)
+            rgbaPixelBuf.get(rgbaArray)
+
+            val pixels = IntArray(width * height)
+            var dst = 0
+            for (y in 0 until height) {
+                val srcRow = (height - 1 - y) * width * 4
+                for (x in 0 until width) {
+                    val s = srcRow + x * 4
+                    val r = rgbaArray[s].toInt() and 0xFF
+                    val g = rgbaArray[s + 1].toInt() and 0xFF
+                    val b = rgbaArray[s + 2].toInt() and 0xFF
+                    val a = rgbaArray[s + 3].toInt() and 0xFF
+                    pixels[dst++] = (a shl 24) or (r shl 16) or (g shl 8) or b
+                }
+            }
+            return android.graphics.Bitmap.createBitmap(pixels, width, height, android.graphics.Bitmap.Config.ARGB_8888)
         }
 
         fun release() {

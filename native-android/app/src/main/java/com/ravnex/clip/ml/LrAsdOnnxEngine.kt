@@ -183,7 +183,9 @@ object LrAsdOnnxEngine {
     fun inferTrackWindow(
         pcm16kMono: ShortArray,
         faceCropsGray112: List<FloatArray>,
-        effectiveVisualFps: Float = TARGET_VIDEO_FPS.toFloat()
+        effectiveVisualFps: Float = TARGET_VIDEO_FPS.toFloat(),
+        isCancelled: () -> Boolean = { false },
+        onWindowProgress: (Int, Int) -> Unit = { _, _ -> }
     ): LrAsdTrackWindowResult? {
         if (session == null || env == null) return null
         val tCount = faceCropsGray112.size
@@ -201,12 +203,13 @@ object LrAsdOnnxEngine {
         var failed = 0
 
         for ((wIdx, winStart) in windowStarts.withIndex()) {
-            if (Thread.currentThread().isInterrupted) {
-                throw java.util.concurrent.CancellationException("LR-ASD inference cancelled by interruption")
+            if (Thread.currentThread().isInterrupted || isCancelled()) {
+                throw java.util.concurrent.CancellationException("LR-ASD inference cancelled")
             }
             val chunkT = min(WINDOW_FRAMES, tCount - winStart)
             if (chunkT < 4) continue
             attempted++
+            onWindowProgress(wIdx + 1, windowStarts.size)
 
             val audioStartSample = (winStart * samplesPerVideoFrame).coerceIn(0, pcm16kMono.size)
             val audioEndSample = ((winStart + chunkT) * samplesPerVideoFrame).coerceIn(audioStartSample, pcm16kMono.size)

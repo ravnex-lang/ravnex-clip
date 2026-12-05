@@ -312,14 +312,27 @@ object ActiveSpeakerEstimator {
                         asdBackendTag = backendTag
                     )
                 }
+                topScore >= 0.34f && secondScore >= 0.26f -> {
+                    // Genuine simultaneous speech by two visible subjects -> distinct CROSSTALK_BOTH
+                    // (allows Director to frame both together if they fit cleanly, or hold steady cleanly)
+                    results += ActiveSpeakerFrameResult(
+                        ptsUs = ptsUs,
+                        activeTrackId = top.localTrackId,
+                        certainty = SpeakerCertainty.CROSSTALK_BOTH,
+                        confidence = (0.52f + minOf(topScore, secondScore) * 0.35f).coerceIn(0.52f, 0.78f),
+                        speechScoreByTrack = scores,
+                        reason = "crosstalk_both(top=${"%.2f".format(topScore)},sec=${"%.2f".format(secondScore)})",
+                        asdBackendTag = backendTag
+                    )
+                }
                 else -> {
                     results += ActiveSpeakerFrameResult(
                         ptsUs = ptsUs,
                         activeTrackId = null,
                         certainty = SpeakerCertainty.UNCERTAIN_OFFSCREEN,
-                        confidence = 0.40f,
+                        confidence = 0.38f,
                         speechScoreByTrack = scores,
-                        reason = "crosstalk_tie(top=${"%.2f".format(topScore)},sec=${"%.2f".format(secondScore)})",
+                        reason = "ambiguous_weak_lip_sync(top=${"%.2f".format(topScore)},sec=${"%.2f".format(secondScore)})",
                         asdBackendTag = backendTag
                     )
                 }

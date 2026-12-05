@@ -64,11 +64,12 @@ object LayoutDirector {
         val windowsAttempted: Int,
         val windowsSucceeded: Int,
         val windowsFailed: Int,
-        val effectiveFps: Float
+        val effectiveFps: Float,
+        val inferenceMs: Long = 0L
     )
 
     /**
-     * Master V4.2 Director planner (100% pure Kotlin & JVM unit-testable, order-independent across aspect ratios!).
+     * Master AI Director planner (100% pure Kotlin & JVM unit-testable, order-independent across aspect ratios!).
      */
     fun planTimeline(
         obsSet: ClipObservationSet,
@@ -80,13 +81,17 @@ object LayoutDirector {
         manualFocusX: Float = 0.5f,
         manualFocusY: Float = 0.44f,
         manualZoom: Float = 1.0f,
-        rgbByPtsUs: Map<Long, DecodedRgbFrame> = emptyMap()
+        rgbByPtsUs: Map<Long, DecodedRgbFrame> = emptyMap(),
+        isCancelled: () -> Boolean = { false }
     ): DirectorPlanOutcome {
         val clipDurUs = max(obsSet.durationMs * 1000L, shots.lastOrNull()?.endPtsUs ?: 1_000_000L)
         val sortedObs = obsSet.observations.sortedBy { it.ptsUs }
         val normalizedShots = if (shots.isNotEmpty()) shots else listOf(
             Shot(0, 0L, clipDurUs, TransitionType.START, 1f, 0f, "single_shot")
         )
+        val activeRect = obsSet.activeContentRect
+        val hasBlackBars = obsSet.sourceBlackBarDetected || !SourceActiveAreaDetector.isFullFrame(activeRect)
+        val poseActiveRect: NormalizedCropRect? = if (hasBlackBars) activeRect else null
         val layoutPolicy = LayoutPolicy.resolve(cropSettings)
         val (effectiveRequestedMode, policyOverrideNotice) = LayoutPolicy.sanitizeRequestedMode(requestedMode, cropSettings)
 
@@ -97,10 +102,11 @@ object LayoutDirector {
                 ptsUs = 0L, shotId = 0, layoutId = 0, activeMode = CropMode.MANUAL,
                 centerX = manualFocusX.coerceIn(0f, 1f), centerY = manualFocusY.coerceIn(0f, 1f),
                 zoom = z, interpolation = InterpolationMode.MANUAL, confidence = 1f,
-                decisionReason = "manual_locked_framing", sharpAreaRatio = 1f
+                decisionReason = "manual_locked_framing", sharpAreaRatio = 1f,
+                activeContentRect = poseActiveRect
             )
             val seg = LayoutSegment(0, 0, 0L, clipDurUs, CropMode.MANUAL, reason = "Kullanıcı manuel kadraj kilidi")
-            val tl = CropTimeline(0L, clipDurUs, targetAspect, normalizedShots, listOf(seg), listOf(pose), "Manuel kadraj kilidi")
+            val tl = CropTimeline(0L, clipDurUs, targetAspect, normalizedShots, listOf(seg), listOf(pose), "Manuel kadraj kilidi", activeContentRect = activeRect)
             val track = tl.toCropKeyframes()
             val metrics = CropTrackMath.evaluateCropQuality(
                 resolvedMode = CropMode.MANUAL, track = track,
@@ -108,7 +114,11 @@ object LayoutDirector {
                 srcDisplayW = obsSet.srcDisplayW, srcDisplayH = obsSet.srcDisplayH,
                 speakerSwitches = 0, lowConfidenceFallbacks = 0, analysisTimeMs = obsSet.analysisTimeMs,
                 targetAspect = targetAspect, sceneCount = normalizedShots.size, modeSwitchCount = 0
-            ).copy(detectedShotCount = normalizedShots.size, directorSummaryTr = "Manuel kadraj kilidi")
+            ).copy(
+                detectedShotCount = normalizedShots.size,
+                directorSummaryTr = "Manuel kadraj kilidi",
+                sourceBlackBarDetected = hasBlackBars
+            )
             return DirectorPlanOutcome(
                 CropPlanResult(CropMode.MANUAL, track, "Manuel kadraj kilidi", metrics, timeline = tl),
                 tl
@@ -116,15 +126,18 @@ object LayoutDirector {
         }
 
         if (effectiveRequestedMode == CropMode.FIT) {
-            val sharp = computeSharpAreaRatio(obsSet.srcDisplayW, obsSet.srcDisplayH, NormalizedCropRect(0f, 0f, 1f, 1f), targetAspect)
+            val sharp = computeSharpAreaRatio(obsSet.srcDisplayW, obsSet.srcDisplayH, activeRect, targetAspect)
             val pose = CropPose(
                 ptsUs = 0L, shotId = 0, layoutId = 0, activeMode = CropMode.FIT,
-                centerX = 0.5f, centerY = 0.5f, zoom = 1f, interpolation = InterpolationMode.STEP_HOLD,
+                centerX = activeRect.left + activeRect.width * 0.5f,
+                centerY = activeRect.top + activeRect.height * 0.5f,
+                zoom = 1f, interpolation = InterpolationMode.STEP_HOLD,
                 confidence = 1f, decisionReason = if (policyOverrideNotice != null) "policy_blur_disabled_fit" else "explicit_fit",
-                sharpAreaRatio = sharp
+                sharpAreaRatio = sharp,
+                activeContentRect = poseActiveRect
             )
             val seg = LayoutSegment(0, 0, 0L, clipDurUs, CropMode.FIT, sharpAreaRatio = sharp, reason = policyOverrideNotice ?: "Tam görüntü (kırpmasız)")
-            val tl = CropTimeline(0L, clipDurUs, targetAspect, normalizedShots, listOf(seg), listOf(pose), "Tam görüntü")
+            val tl = CropTimeline(0L, clipDurUs, targetAspect, normalizedShots, listOf(seg), listOf(pose), "Tam görüntü", activeContentRect = activeRect)
             val track = tl.toCropKeyframes()
             val metrics = CropTrackMath.evaluateCropQuality(
                 resolvedMode = CropMode.FIT, track = track,
@@ -133,7 +146,12 @@ object LayoutDirector {
                 speakerSwitches = 0, lowConfidenceFallbacks = 0, analysisTimeMs = obsSet.analysisTimeMs,
                 targetAspect = targetAspect, sceneCount = normalizedShots.size, modeSwitchCount = 0,
                 fallbackWarningTr = policyOverrideNotice
-            ).copy(detectedShotCount = normalizedShots.size, avgSharpAreaRatio = sharp, directorSummaryTr = "Tam görüntü (FIT)")
+            ).copy(
+                detectedShotCount = normalizedShots.size,
+                avgSharpAreaRatio = sharp,
+                directorSummaryTr = "Tam görüntü (FIT)",
+                sourceBlackBarDetected = hasBlackBars
+            )
             return DirectorPlanOutcome(
                 CropPlanResult(
                     resolvedMode = CropMode.FIT,
@@ -157,6 +175,7 @@ object LayoutDirector {
         var totalAsdWinAttempted = 0
         var totalAsdWinSucceeded = 0
         var totalAsdWinFailed = 0
+        var totalAsdInferenceMs = 0L
         var maxAsdEffectiveFps = 0f
         var totalStaticDecorRejected = 0
         var anyWebcamUsed = false
@@ -172,16 +191,15 @@ object LayoutDirector {
         }
 
         for (shot in normalizedShots) {
+            if (isCancelled()) throw java.util.concurrent.CancellationException("Director planning cancelled")
             val shotObs = sortedObs.filter { it.ptsUs >= shot.startPtsUs && it.ptsUs < shot.endPtsUs }
             if (shotObs.isEmpty()) {
-                // Shot had no face sample points inside its range (e.g., ultra-short 0.2s cut!):
-                // NEVER inherit previous shot ROI -> emit clean centered STEP_HOLD pose at shot.startPtsUs!
                 val layoutId = nextLayoutId++
                 val fallbackMode = if (effectiveRequestedMode == CropMode.BLUR_BG && layoutPolicy.allowBlurBackground) {
                     CropMode.BLUR_BG
                 } else CropMode.OBJECT_TRACK
                 val sharp = if (fallbackMode == CropMode.BLUR_BG) {
-                    computeSharpAreaRatio(obsSet.srcDisplayW, obsSet.srcDisplayH, NormalizedCropRect(0f, 0f, 1f, 1f), targetAspect)
+                    computeSharpAreaRatio(obsSet.srcDisplayW, obsSet.srcDisplayH, activeRect, targetAspect)
                 } else 1f
                 allSegments += LayoutSegment(
                     layoutId = layoutId, shotId = shot.shotId, startPtsUs = shot.startPtsUs, endPtsUs = shot.endPtsUs,
@@ -189,8 +207,11 @@ object LayoutDirector {
                 )
                 allPoses += CropPose(
                     ptsUs = shot.startPtsUs, shotId = shot.shotId, layoutId = layoutId, activeMode = fallbackMode,
-                    centerX = 0.5f, centerY = 0.44f, zoom = 1f, interpolation = InterpolationMode.STEP_HOLD,
-                    confidence = 0.5f, decisionReason = "short_shot_safe_center", sharpAreaRatio = sharp
+                    centerX = activeRect.left + activeRect.width * 0.5f,
+                    centerY = activeRect.top + activeRect.height * 0.44f,
+                    zoom = 1f, interpolation = InterpolationMode.STEP_HOLD,
+                    confidence = 0.5f, decisionReason = "short_shot_safe_center", sharpAreaRatio = sharp,
+                    activeContentRect = poseActiveRect
                 )
                 continue
             }
@@ -205,8 +226,6 @@ object LayoutDirector {
             val staticDecorTrackIds = tracking.tracks.filter { it.isLikelyStaticDecor }.map { it.localTrackId }.toSet()
             totalStaticDecorRejected += staticDecorTrackIds.size
 
-            // Strip verified static decor (mannequins/posters/statues) from layout evaluation so they NEVER
-            // trigger split-screen, group framing, or zoom-in focus!
             val effectiveShotObs = if (staticDecorTrackIds.isEmpty()) {
                 shotObs
             } else {
@@ -225,18 +244,20 @@ object LayoutDirector {
             }
             livingObsForMetrics += effectiveShotObs
 
-            // 2. Shot-local active speaker estimation (genuine high-rate LR-ASD ONNX fusion on multi-face shots!)
+            // 2. Shot-local active speaker estimation (genuine high-rate LR-ASD ONNX fusion on active-audio multi-face shots!)
             val asdEnrichment = enrichShotWithNeuralAsdAndSpeechBand(
                 shot = shot,
                 shotObs = shotObs,
                 tracking = tracking,
                 obsSet = obsSet,
                 rgbByPtsUs = rgbByPtsUs,
-                staticDecorTrackIds = staticDecorTrackIds
+                staticDecorTrackIds = staticDecorTrackIds,
+                isCancelled = isCancelled
             )
             totalAsdWinAttempted += asdEnrichment.windowsAttempted
             totalAsdWinSucceeded += asdEnrichment.windowsSucceeded
             totalAsdWinFailed += asdEnrichment.windowsFailed
+            totalAsdInferenceMs += asdEnrichment.inferenceMs
             if (asdEnrichment.effectiveFps > maxAsdEffectiveFps) {
                 maxAsdEffectiveFps = asdEnrichment.effectiveFps
             }
@@ -252,8 +273,7 @@ object LayoutDirector {
                 editMode = cropSettings.editMode
             ).associateBy { it.ptsUs }
 
-            // 3. Sub-segment this shot ONLY on sustained real composition shifts (>= 1.05s & >= 3 frames,
-            //    with bounce-back rejection so brief profile turns & passerbys NEVER cause intra-shot flicker!)
+            // 3. Sub-segment this shot ONLY on sustained real composition shifts (>= 1.05s & >= 3 frames)
             val subSpans = segmentShotByCompositionRegime(effectiveShotObs, shot)
             var shotPreviousWebcamRoi: WebcamOverlayRoi? = null
 
@@ -333,9 +353,7 @@ object LayoutDirector {
             }
         }
 
-        // 4. Pre-render Director Plan Validator + V4.5+ EditorialQualityGate + V4.5.2 LayoutPolicy Enforcement:
-        //    suppresses isolated flicker islands, enforces strict STEP_HOLD on cuts, validates panel contracts,
-        //    and guarantees ZERO forbidden multi-panel or blur layouts!
+        // 4. Pre-render Director Plan Validator + V4.7 EditorialQualityGate (active face-coverage repair + LayoutPolicy):
         val (validatedSegments, validatedPoses) = validateAndSanitizePlan(
             shots = normalizedShots,
             segments = allSegments,
@@ -343,6 +361,7 @@ object LayoutDirector {
         )
         val anyNeuralAsdUsed = totalAsdWinSucceeded > 0
         val asdBackendTag = if (anyNeuralAsdUsed) "LR-ASD-ONNX" else "AV-Heuristic"
+        val metricsObs = if (livingObsForMetrics.isNotEmpty()) livingObsForMetrics else sortedObs
         val rawTimeline = CropTimeline(
             clipStartUs = 0L,
             clipEndUs = clipDurUs,
@@ -351,12 +370,19 @@ object LayoutDirector {
             layoutSegments = validatedSegments,
             poses = ensureMonotonicPoses(validatedPoses),
             directorSummaryTr = "",
-            asdBackendTag = asdBackendTag
+            asdBackendTag = asdBackendTag,
+            activeContentRect = activeRect
         )
         val qgReport = EditorialQualityGate.auditAndRepair(
             timeline = rawTimeline,
             hudProtectedRects = obsSet.hudProtectedRects,
-            layoutPolicy = layoutPolicy
+            layoutPolicy = layoutPolicy,
+            observations = metricsObs,
+            srcDisplayW = obsSet.srcDisplayW,
+            srcDisplayH = obsSet.srcDisplayH,
+            faceSafeMargin = cropSettings.faceSafeMargin,
+            activeContentRect = activeRect,
+            embeddedSubtitleBoxes = obsSet.embeddedSubtitleBoxes
         )
         warnings += qgReport.warnings
         val finalSegments = qgReport.timeline.layoutSegments
@@ -371,7 +397,6 @@ object LayoutDirector {
             finalSegments.sumOf { it.sharpAreaRatio.toDouble() * (it.endPtsUs - it.startPtsUs).coerceAtLeast(1L) }.toFloat() / totalDur.toFloat()
         } else 1f
 
-        val metricsObs = if (livingObsForMetrics.isNotEmpty()) livingObsForMetrics else sortedObs
         val jitterRms = computeStationaryJitterRms(finalPoses, metricsObs)
         val crossShotLeaks = auditCrossShotLeaks(finalPoses, normalizedShots)
 
@@ -382,8 +407,10 @@ object LayoutDirector {
             else if (hardCutCount > 0) append(")")
             append(" · ${dominantMode.labelTr}")
             if (modeSwitches > 0) append(" · $modeSwitches düzen geçişi")
+            if (hasBlackBars) append(" · Kaynak siyah bant ayıklandı")
             if (anyNeuralAsdUsed) append(" · LR-ASD ONNX ($totalAsdWinSucceeded/$totalAsdWinAttempted pencere)")
             if (totalStaticDecorRejected > 0) append(" · $totalStaticDecorRejected sabit dekor elendi")
+            if (qgReport.faceClipViolationsRepaired > 0) append(" · ${qgReport.faceClipViolationsRepaired} yüz taşması onarıldı")
             if (avgSharpArea < 0.98f) append(" · Net alan %${(avgSharpArea * 100).toInt()}")
         }
 
@@ -418,13 +445,19 @@ object LayoutDirector {
             staticDecorTracksRejected = totalStaticDecorRejected,
             detectedContentSummary = obsSet.contentClassification?.evidenceSummaryTr.orEmpty(),
             webcamDetected = layoutPolicy.allowGamingWebcamPanel && (anyWebcamUsed || obsSet.detectedWebcamRoi != null),
-            qualityGateRepairs = qgReport.repairsApplied.size
+            qualityGateRepairs = qgReport.repairsApplied.size,
+            framingQualityScore = qgReport.framingQualityScore,
+            faceClipViolationsRepaired = qgReport.faceClipViolationsRepaired,
+            unfitMultiSubjectIntervals = qgReport.unfitMultiSubjectIntervalsCount,
+            sourceBlackBarDetected = hasBlackBars,
+            asdInferenceMs = totalAsdInferenceMs
         )
 
         val timeline = qgReport.timeline.copy(
             poses = finalPoses,
             directorSummaryTr = summaryTr,
-            asdBackendTag = asdBackendTag
+            asdBackendTag = asdBackendTag,
+            activeContentRect = activeRect
         )
         val rawCropPlan = CropPlanResult(
             resolvedMode = dominantMode,
@@ -440,10 +473,12 @@ object LayoutDirector {
     }
 
     /**
-     * Runs genuine on-device MIT-licensed `LR-ASD` ONNX inference on multi-face shots when `LrAsdOnnxEngine`
-     * is ready AND a genuine high-rate visual sequence (`>= 10 Hz`, e.g. 25 Hz selective decode) is present!
-     * NEVER fakes 25 Hz from repeated sparse 3 Hz samples, NEVER runs on frozen static decor tracks,
-     * and ALWAYS reports exact attempted/succeeded/failed window counts transparently.
+     * Runs genuine on-device MIT-licensed `LR-ASD` ONNX inference on active-audio multi-face shots when
+     * `LrAsdOnnxEngine` is ready AND a genuine high-rate visual sequence (`>= 10 Hz`) is present.
+     * V4.7 upgrades:
+     *  - Skips CPU ONNX inference completely on silent multi-face shots (faster without losing accuracy).
+     *  - Prefers exact `sample.trackId` matching when available, else mutually exclusive nearest-track assignment
+     *    so neighboring faces NEVER cross-contaminate each other's 25 Hz face crops!
      */
     private fun enrichShotWithNeuralAsdAndSpeechBand(
         shot: Shot,
@@ -451,20 +486,24 @@ object LayoutDirector {
         tracking: SubjectTrackingEngine.ShotTrackingOutput,
         obsSet: ClipObservationSet,
         rgbByPtsUs: Map<Long, DecodedRgbFrame>,
-        staticDecorTrackIds: Set<Int>
+        staticDecorTrackIds: Set<Int>,
+        isCancelled: () -> Boolean = { false }
     ): AsdShotEnrichmentResult {
         val speechByPts = shotObs.associate { it.ptsUs to it.speechBandRatio }
         val pcm = obsSet.pcm16kMono
         val livingTracks = tracking.tracks.filterNot { it.localTrackId in staticDecorTrackIds }
         val isMultiFaceShot = livingTracks.size >= 2 && shotObs.count { it.faces.size >= 2 } >= 2
+        val activeAudioFrames = shotObs.count { it.audioRms >= 0.08f || it.speechBandRatio >= 0.18f }
+        val hasVoiceActivity = activeAudioFrames >= 2 || (shotObs.isNotEmpty() && shotObs.all { it.audioRms >= 0.08f })
 
         val neuralProbsByTrackAndPts = HashMap<Int, Map<Long, Float>>()
         var winAttempted = 0
         var winSucceeded = 0
         var winFailed = 0
         var maxEffectiveFps = 0f
+        var inferenceMs = 0L
 
-        if (isMultiFaceShot && pcm != null && pcm.isNotEmpty() && com.ravnex.clip.ml.LrAsdOnnxEngine.isReady()) {
+        if (isMultiFaceShot && hasVoiceActivity && pcm != null && pcm.isNotEmpty() && com.ravnex.clip.ml.LrAsdOnnxEngine.isReady()) {
             val sr = com.ravnex.clip.ml.MfccExtractor.SAMPLE_RATE
             val shotStartUs = shot.startPtsUs.coerceAtLeast(0L)
             val shotEndUs = shot.endPtsUs.coerceAtLeast(shotStartUs + 400_000L)
@@ -474,21 +513,46 @@ object LayoutDirector {
 
             if (endSample - startSample >= sr / 5 && (highRateSamples.isNotEmpty() || rgbByPtsUs.isNotEmpty())) {
                 val shotPcm = pcm.copyOfRange(startSample, endSample)
-                for (tr in livingTracks.sortedByDescending { it.observations.size }.take(4)) {
-                    val realTrackObs = tr.observations.filterNot { it.isCoastedOcclusion }
+                val topTracks = livingTracks.sortedByDescending { it.observations.size }.take(4)
+                val realObsByTrack = topTracks.associate { tr ->
+                    tr.localTrackId to tr.observations.filterNot { it.isCoastedOcclusion }
+                }
+
+                // Mutually exclusive assignment of high-rate samples to tracks (exact trackId first, else nearest unique track)
+                val assignedHighRateByTrack = HashMap<Int, MutableList<Pair<Long, FloatArray>>>()
+                if (highRateSamples.isNotEmpty()) {
+                    for (sample in highRateSamples) {
+                        var ownerTrackId: Int? = sample.trackId?.takeIf { it in realObsByTrack }
+                        if (ownerTrackId == null) {
+                            var bestTid: Int? = null
+                            var bestDistSq = 0.14f * 0.14f
+                            for ((tid, realObs) in realObsByTrack) {
+                                val nearest = realObs.minByOrNull { abs(it.ptsUs - sample.ptsUs) } ?: continue
+                                if (abs(nearest.ptsUs - sample.ptsUs) > 450_000L) continue
+                                val dx = sample.faceCenterX - nearest.faceCenterX
+                                val dy = sample.faceCenterY - nearest.faceCenterY
+                                val dSq = dx * dx + dy * dy
+                                if (dSq < bestDistSq) {
+                                    bestDistSq = dSq
+                                    bestTid = tid
+                                }
+                            }
+                            ownerTrackId = bestTid
+                        }
+                        if (ownerTrackId != null) {
+                            assignedHighRateByTrack.getOrPut(ownerTrackId) { ArrayList() }
+                                .add(sample.ptsUs to com.ravnex.clip.ml.LrAsdOnnxEngine.bytesToFloatCrop112(sample.gray112Bytes))
+                        }
+                    }
+                }
+
+                for (tr in topTracks) {
+                    if (isCancelled()) throw java.util.concurrent.CancellationException("ASD inference cancelled")
+                    val realTrackObs = realObsByTrack[tr.localTrackId].orEmpty()
                     if (realTrackObs.size < 2) continue
 
-                    // Prefer genuine ~25 Hz sequential face crops matched spatially to this track;
-                    // fall back to `rgbByPtsUs` only when dense high-rate RGB frames were explicitly supplied.
                     val cropsWithPts: List<Pair<Long, FloatArray>> = if (highRateSamples.isNotEmpty()) {
-                        highRateSamples.mapNotNull { sample ->
-                            val nearest = realTrackObs.minByOrNull { abs(it.ptsUs - sample.ptsUs) } ?: return@mapNotNull null
-                            if (abs(nearest.ptsUs - sample.ptsUs) > 450_000L) return@mapNotNull null
-                            val dx = sample.faceCenterX - nearest.faceCenterX
-                            val dy = sample.faceCenterY - nearest.faceCenterY
-                            if (dx * dx + dy * dy > 0.14f * 0.14f) return@mapNotNull null
-                            sample.ptsUs to com.ravnex.clip.ml.LrAsdOnnxEngine.bytesToFloatCrop112(sample.gray112Bytes)
-                        }
+                        assignedHighRateByTrack[tr.localTrackId].orEmpty()
                     } else {
                         realTrackObs.mapNotNull { ob ->
                             val rgb = rgbByPtsUs[ob.ptsUs] ?: return@mapNotNull null
@@ -506,9 +570,10 @@ object LayoutDirector {
                     if (seqStats.effectiveInputFps > maxEffectiveFps) {
                         maxEffectiveFps = seqStats.effectiveInputFps
                     }
-                    // HONESTY GATE (§5): NEVER run neural LR-ASD on sparse 3 Hz repeated stills!
+                    // HONESTY GATE: NEVER run neural LR-ASD on sparse 3 Hz repeated stills!
                     if (!seqStats.isGenuineTemporalSequence) continue
 
+                    val t0 = System.currentTimeMillis()
                     val res = try {
                         com.ravnex.clip.ml.LrAsdOnnxEngine.inferTrackWindow(
                             pcm16kMono = shotPcm,
@@ -524,6 +589,8 @@ object LayoutDirector {
                         winFailed++
                         android.util.Log.w("RavnexASD", "Neural inference failed; using AV fallback: ${e.javaClass.simpleName}")
                         null
+                    } finally {
+                        inferenceMs += (System.currentTimeMillis() - t0).coerceAtLeast(0L)
                     } ?: continue
 
                     winAttempted += res.windowsAttempted
@@ -562,7 +629,8 @@ object LayoutDirector {
             windowsAttempted = winAttempted,
             windowsSucceeded = winSucceeded,
             windowsFailed = winFailed,
-            effectiveFps = maxEffectiveFps
+            effectiveFps = maxEffectiveFps,
+            inferenceMs = inferenceMs
         )
     }
 
@@ -1241,9 +1309,14 @@ object LayoutDirector {
     }
 
     /** Rejects studio-lamp corners, floor reflections, ceiling lights, and door edges in face-free scenes. */
-    private fun isInteriorSubjectPoint(pt: Pair<Float, Float>?): Boolean {
+    private fun isInteriorSubjectPoint(
+        pt: Pair<Float, Float>?,
+        activeRect: NormalizedCropRect = NormalizedCropRect(0f, 0f, 1f, 1f)
+    ): Boolean {
         if (pt == null) return false
-        return pt.first in 0.22f..0.78f && pt.second in 0.24f..0.62f
+        val relX = (pt.first - activeRect.left) / activeRect.width.coerceAtLeast(0.1f)
+        val relY = (pt.second - activeRect.top) / activeRect.height.coerceAtLeast(0.1f)
+        return relX in 0.22f..0.78f && relY in 0.24f..0.62f
     }
 
     private data class ResolvedFaceFrame(
@@ -1262,10 +1335,11 @@ object LayoutDirector {
 
     /**
      * Generates exact frame poses for ONE layout segment `[spanStartUs, spanEndUs)` using:
+     *  - Active content area exclusion (baked-in black bars excluded from crop width/height & framing center)
      *  - Offline look-ahead initial ROI inside this SAME shot (ZERO old-shot ROI bleed!)
-     *  - Tier 1: Shot/Turn-Level Broadcast Tripod Lock (0.000 camera jitter when subject stays inside safe window!)
-     *  - Tier 2: Virtual Safe-Zone Dead-Zone Window + Velocity-Capped Calm Sled (ONLY when subject genuinely moves!)
-     *  - Strict occlusion hold + zero midpoint slam on `UNCERTAIN_OFFSCREEN`!
+     *  - Tier 1: Shot/Turn-Level Broadcast Tripod Lock (0.000 camera jitter ONLY when every real face stays safely uncut!)
+     *  - Tier 2: Profile-Tuned Predictive Lookahead + Acceleration-Limited Sled + Hard Face-Edge Safety Catch-Up!
+     *  - Distinct CROSSTALK_BOTH handling + brief dropout steady hold + zero midpoint slam on `UNCERTAIN_OFFSCREEN`!
      */
     private fun buildSpanPoses(
         shot: Shot,
@@ -1283,14 +1357,26 @@ object LayoutDirector {
     ): Triple<List<CropPose>, Int, Int> {
         val poses = ArrayList<CropPose>(spanObs.size + 1)
         val speed = cropSettings.trackingSpeed.coerceIn(0.45f, 1.6f)
+        val activeRect = obsSet.activeContentRect
+        val hasBlackBars = obsSet.sourceBlackBarDetected || !SourceActiveAreaDetector.isFullFrame(activeRect)
+        val poseActiveRect: NormalizedCropRect? = if (hasBlackBars) activeRect else null
+        val actCenterX = activeRect.left + activeRect.width * 0.5f
+        val actCenterY = activeRect.top + activeRect.height * 0.44f
+
         val srcAspect = obsSet.srcDisplayW.toFloat() / obsSet.srcDisplayH.toFloat().coerceAtLeast(1f)
-        val baseCropW = if (srcAspect > targetAspect) (targetAspect / srcAspect).coerceIn(0.08f, 1f) else 1f
-        val baseCropH = if (srcAspect > targetAspect) 1f else (srcAspect / targetAspect).coerceIn(0.08f, 1f)
+        val activeSrcAspect = (obsSet.srcDisplayW.toFloat() * activeRect.width) /
+            (obsSet.srcDisplayH.toFloat() * activeRect.height).coerceAtLeast(1f)
+        val baseCropW = if (activeSrcAspect > targetAspect) {
+            (activeRect.height * (targetAspect / srcAspect)).coerceIn(0.08f, activeRect.width)
+        } else activeRect.width
+        val baseCropH = if (activeSrcAspect > targetAspect) {
+            activeRect.height
+        } else (activeRect.width * (srcAspect / targetAspect)).coerceIn(0.08f, activeRect.height)
 
         var speakerSwitches = 0
         var lowConfFallbacks = 0
         val maxAutoZoom = cropSettings.maxAutoZoom.coerceIn(1.0f, 2.5f)
-        val fg = chosen.blurFgBox ?: NormalizedCropRect(0f, 0f, 1f, 1f)
+        val fg = chosen.blurFgBox ?: activeRect
         val persistentScreen = computePersistentScreenBox(spanObs, minPresenceRatio = 0.58f)
         val screenCenter: Pair<Float, Float>? = persistentScreen?.let {
             (it.left + it.width * 0.5f).coerceIn(0.10f, 0.90f) to (it.top + it.height * 0.5f).coerceIn(0.16f, 0.72f)
@@ -1308,11 +1394,11 @@ object LayoutDirector {
             if (primary != null) primary.frameCenterX to primary.frameCenterY
             else {
                 val f = o.faces.maxByOrNull { it.normW * it.normH }
-                if (f != null) f.normX to (f.normY + f.normH * 0.14f).coerceIn(0.18f, 0.72f) else (0.5f to 0.44f)
+                if (f != null) f.normX to (f.normY + f.normH * 0.14f).coerceIn(0.18f, 0.72f) else (actCenterX to actCenterY)
             }
         } ?: screenCenter
-            ?: spanObs.firstOrNull { isInteriorSubjectPoint(it.motionPos) }?.motionPos
-            ?: (0.5f to 0.44f)
+            ?: spanObs.firstOrNull { isInteriorSubjectPoint(it.motionPos, activeRect) }?.motionPos
+            ?: (actCenterX to actCenterY)
 
         when (chosen.mode) {
             CropMode.FIT -> {
@@ -1320,9 +1406,11 @@ object LayoutDirector {
                     val posePtsUs = if (idx == 0) spanStartUs else obs.ptsUs
                     poses += CropPose(
                         ptsUs = posePtsUs, shotId = shot.shotId, layoutId = layoutId,
-                        activeMode = CropMode.FIT, centerX = 0.5f, centerY = 0.5f, zoom = 1f,
+                        activeMode = CropMode.FIT,
+                        centerX = actCenterX, centerY = activeRect.top + activeRect.height * 0.5f, zoom = 1f,
                         interpolation = if (idx == 0) InterpolationMode.STEP_HOLD else InterpolationMode.SMOOTH,
-                        confidence = 1f, decisionReason = chosen.reason, sharpAreaRatio = chosen.sharpAreaRatio
+                        confidence = 1f, decisionReason = chosen.reason, sharpAreaRatio = chosen.sharpAreaRatio,
+                        activeContentRect = poseActiveRect
                     )
                 }
                 return Triple(poses, 0, 0)
@@ -1333,10 +1421,11 @@ object LayoutDirector {
                     val posePtsUs = if (idx == 0) spanStartUs else obs.ptsUs
                     poses += CropPose(
                         ptsUs = posePtsUs, shotId = shot.shotId, layoutId = layoutId,
-                        activeMode = CropMode.BLUR_BG, centerX = 0.5f, centerY = 0.5f, zoom = 1f,
+                        activeMode = CropMode.BLUR_BG, centerX = actCenterX, centerY = activeRect.top + activeRect.height * 0.5f, zoom = 1f,
                         fgLeft = fg.left, fgTop = fg.top, fgWidth = fg.width, fgHeight = fg.height,
                         interpolation = if (idx == 0) InterpolationMode.STEP_HOLD else InterpolationMode.SMOOTH,
-                        confidence = 1f, decisionReason = chosen.reason, sharpAreaRatio = chosen.sharpAreaRatio
+                        confidence = 1f, decisionReason = chosen.reason, sharpAreaRatio = chosen.sharpAreaRatio,
+                        activeContentRect = poseActiveRect
                     )
                 }
                 return Triple(poses, 0, 0)
@@ -1577,36 +1666,33 @@ object LayoutDirector {
                         targetY = frameScreenCenter.second
                         reliableInteriorCount++
                         interiorSamplesX += targetX
-                    } else if (isInteriorSubjectPoint(obs.motionPos)) {
+                    } else if (isInteriorSubjectPoint(obs.motionPos, activeRect)) {
                         targetX = obs.motionPos!!.first
                         targetY = obs.motionPos!!.second
                         reliableMotionCount++
                         reliableInteriorCount++
                         interiorSamplesX += targetX
-                    } else if (lastRgb != null && curRgb != null && reliableMotionCount > 0 && isInteriorSubjectPoint(patchX to patchY)) {
+                    } else if (lastRgb != null && curRgb != null && reliableMotionCount > 0 && isInteriorSubjectPoint(patchX to patchY, activeRect)) {
                         val (nx, ny, conf) = SubjectTrackingEngine.estimatePatchDisplacement(lastRgb, curRgb, patchX, patchY)
-                        if (conf >= 0.58f && isInteriorSubjectPoint(nx to ny)) {
+                        if (conf >= 0.58f && isInteriorSubjectPoint(nx to ny, activeRect)) {
                             targetX = nx
                             targetY = ny
                             reliableMotionCount++
                             reliableInteriorCount++
                             interiorSamplesX += targetX
                         }
-                    } else if (obs.saliencyPos != null &&
-                        obs.saliencyPos.first in 0.30f..0.70f &&
-                        obs.saliencyPos.second in 0.28f..0.56f
-                    ) {
+                    } else if (obs.saliencyPos != null && isInteriorSubjectPoint(obs.saliencyPos, activeRect)) {
                         // Weak central saliency only softly anchors center — never chases peripheral lamps/doors/floor!
-                        targetX = obs.saliencyPos.first * 0.45f + 0.50f * 0.55f
-                        targetY = obs.saliencyPos.second * 0.45f + 0.44f * 0.55f
+                        targetX = obs.saliencyPos.first * 0.45f + actCenterX * 0.55f
+                        targetY = obs.saliencyPos.second * 0.45f + actCenterY * 0.55f
                     }
                     if (targetX != null && targetY != null) {
                         patchX = targetX
                         patchY = targetY
                     } else {
                         // Anti-lamp/floor/door guard: smoothly hold calm compositional center instead of drifting to edge noise!
-                        patchX = patchX * 0.72f + 0.50f * 0.28f
-                        patchY = patchY * 0.72f + 0.44f * 0.28f
+                        patchX = patchX * 0.72f + actCenterX * 0.28f
+                        patchY = patchY * 0.72f + actCenterY * 0.28f
                     }
                     lastRgb = curRgb
                     rawPts += Triple(posePtsUs, patchX, patchY)
@@ -1621,8 +1707,8 @@ object LayoutDirector {
                 val isCoherentMotion = reliableMotionCount.toFloat() / spanObs.size.coerceAtLeast(1) >= 0.35f &&
                     avgStepJumpX <= 0.14f
                 val hasReliableSignal = screenCenter != null || isCoherentMotion
-                val medX = if (screenCenter != null) screenCenter.first else if (hasReliableSignal) medianOf(rawPts.map { it.second }) else 0.50f
-                val medY = if (screenCenter != null) screenCenter.second else if (hasReliableSignal) medianOf(rawPts.map { it.third }) else 0.44f
+                val medX = if (screenCenter != null) screenCenter.first else if (hasReliableSignal) medianOf(rawPts.map { it.second }) else actCenterX
+                val medY = if (screenCenter != null) screenCenter.second else if (hasReliableSignal) medianOf(rawPts.map { it.third }) else actCenterY
                 val p90Dx = percentileOf(rawPts.map { abs(it.second - medX) }, 0.90f)
                 val p90Dy = percentileOf(rawPts.map { abs(it.third - medY) }, 0.90f)
                 val tripodLock = screenCenter != null || !hasReliableSignal ||
@@ -1646,11 +1732,11 @@ object LayoutDirector {
                         fx = tgtX; fy = tgtY
                     } else {
                         val dtSec = ((pt.first - prevPtsUs).coerceAtLeast(33_000L) / 1_000_000.0).toFloat()
-                        val maxStep = (0.30f * speed).coerceIn(0.18f, 0.48f) * dtSec
-                        tgtX = pullDeadZone(tgtX, pt.second, 0.046f)
-                        tgtY = pullDeadZone(tgtY, pt.third, 0.054f)
-                        fx = clampDelta(prevX, fOX.filter(tgtX, tSec), maxStep).coerceIn(0f, 1f)
-                        fy = clampDelta(prevY, fOY.filter(tgtY, tSec), maxStep).coerceIn(0f, 1f)
+                        val maxStep = (0.34f * speed).coerceIn(0.18f, 0.56f) * dtSec
+                        tgtX = pullDeadZone(tgtX, pt.second, 0.044f)
+                        tgtY = pullDeadZone(tgtY, pt.third, 0.052f)
+                        fx = clampDelta(prevX, fOX.filter(tgtX, tSec), maxStep).coerceIn(activeRect.left, activeRect.left + activeRect.width)
+                        fy = clampDelta(prevY, fOY.filter(tgtY, tSec), maxStep).coerceIn(activeRect.top, activeRect.top + activeRect.height)
                     }
                     prevX = fx; prevY = fy; prevPtsUs = pt.first
                     val reasonLabel = when {
@@ -1666,20 +1752,25 @@ object LayoutDirector {
                         interpolation = if (idx == 0) InterpolationMode.STEP_HOLD else InterpolationMode.SMOOTH,
                         confidence = if (screenCenter != null) 0.88f else if (isCoherentMotion && spanObs[idx].motionPos != null) 0.78f else 0.55f,
                         decisionReason = reasonLabel,
-                        sharpAreaRatio = 1f
+                        sharpAreaRatio = 1f,
+                        activeContentRect = poseActiveRect
                     )
                 }
                 return Triple(poses, 0, 0)
             }
 
             else -> {
-                // FACE_TRACK: Pass 1 resolves per-frame targets & splits cleanly on editorial speaker cuts.
-                // Pass 2 applies Shot/Turn-Level Broadcast Tripod Lock OR Virtual Safe-Zone Dead-Zone Sled!
+                // FACE_TRACK: Pass 1 resolves per-frame targets, dropout hysteresis, CROSSTALK_BOTH, and speaker cuts.
+                // Pass 2 applies Face-Edge-Verified Tripod Lock OR Predictive Lookahead + Acceleration-Limited Sled
+                // with Hard Face-Edge Catch-Up Guarantee!
                 var lastReliableX = lookAheadFocus.first
                 var lastReliableY = lookAheadFocus.second
                 var lastFaceW = lookAheadObs?.faces?.maxByOrNull { it.normW * it.normH }?.normW ?: 0f
                 var lastFaceH = lookAheadObs?.faces?.maxByOrNull { it.normW * it.normH }?.normH ?: 0f
                 var lastConfirmedTrackId: Int? = null
+                var lastConfirmedPtsUs = spanStartUs
+                var pendingAdoptTrackId: Int? = null
+                var pendingAdoptCount = 0
                 var virtualLayoutOffset = 0
 
                 val resolvedFrames = ArrayList<ResolvedFaceFrame>(spanObs.size)
@@ -1701,20 +1792,55 @@ object LayoutDirector {
 
                     if (chosen.useGroupSingleFrame && obs.faces.size >= 2) {
                         val prom = obs.faces.filter { it.normW >= 0.045f && it.normH >= 0.055f }.ifEmpty { obs.faces }
-                        val minX = prom.minOf { it.normX - it.normW * 0.55f }.coerceAtLeast(0f)
-                        val maxX = prom.maxOf { it.normX + it.normW * 0.55f }.coerceAtMost(1f)
-                        val minY = prom.minOf { it.normY - it.normH * 0.55f }.coerceAtLeast(0f)
-                        val maxY = prom.maxOf { it.normY + it.normH * 0.55f }.coerceAtMost(1f)
-                        rawX = ((minX + maxX) / 2f).coerceIn(0.12f, 0.88f)
-                        rawY = ((minY + maxY) / 2f).coerceIn(0.18f, 0.70f)
+                        val minX = prom.minOf { it.normX - it.normW * 0.55f }.coerceAtLeast(activeRect.left)
+                        val maxX = prom.maxOf { it.normX + it.normW * 0.55f }.coerceAtMost(activeRect.left + activeRect.width)
+                        val minY = prom.minOf { it.normY - it.normH * 0.55f }.coerceAtLeast(activeRect.top)
+                        val maxY = prom.maxOf { it.normY + it.normH * 0.55f }.coerceAtMost(activeRect.top + activeRect.height)
+                        rawX = ((minX + maxX) / 2f).coerceIn(0.10f, 0.90f)
+                        rawY = ((minY + maxY) / 2f).coerceIn(0.16f, 0.72f)
                         fw = (maxX - minX).coerceAtMost(0.70f)
                         fh = (maxY - minY).coerceAtMost(0.70f)
                         conf = 0.92f
                         isReal = true
                         lastReliableX = rawX; lastReliableY = rawY; lastFaceW = fw; lastFaceH = fh
+                        lastConfirmedPtsUs = posePtsUs
+                    } else if (ed?.certainty == SpeakerCertainty.CROSSTALK_BOTH && trackedNow.size >= 2) {
+                        // V4.7 Distinct Simultaneous Multi-Speaker Handling:
+                        // If top 2 active speakers fit cleanly inside one crop width, frame BOTH; else hold current speaker!
+                        val realLiving = trackedNow.filterNot { it.isCoastedOcclusion }
+                            .sortedByDescending { it.faceW * it.faceH }.take(2)
+                        val spanL = realLiving.minOfOrNull { it.faceCenterX - it.faceW * 0.58f } ?: 0f
+                        val spanR = realLiving.maxOfOrNull { it.faceCenterX + it.faceW * 0.58f } ?: 1f
+                        if (realLiving.size == 2 && (spanR - spanL) <= baseCropW * 0.94f) {
+                            val spanT = realLiving.minOf { it.faceCenterY - it.faceH * 0.55f }
+                            val spanB = realLiving.maxOf { it.faceCenterY + it.faceH * 0.55f }
+                            rawX = ((spanL + spanR) * 0.5f).coerceIn(0.10f, 0.90f)
+                            rawY = ((spanT + spanB) * 0.5f).coerceIn(0.16f, 0.72f)
+                            fw = (spanR - spanL).coerceAtMost(baseCropW * 0.92f)
+                            fh = (spanB - spanT).coerceAtMost(baseCropH * 0.85f)
+                            conf = 0.78f; isReal = true
+                            lastReliableX = rawX; lastReliableY = rawY; lastFaceW = fw; lastFaceH = fh
+                            lastConfirmedPtsUs = posePtsUs
+                            reason = "crosstalk_group_both"
+                        } else {
+                            val holdSubj = lastConfirmedTrackId?.let { tid -> trackedNow.firstOrNull { it.localTrackId == tid } }
+                                ?: ed.targetTrackId?.let { tid -> trackedNow.firstOrNull { it.localTrackId == tid } }
+                                ?: trackedNow.minByOrNull { abs(it.frameCenterX - lastReliableX) }
+                            if (holdSubj != null && !holdSubj.isCoastedOcclusion) {
+                                rawX = holdSubj.frameCenterX; rawY = holdSubj.frameCenterY
+                                fw = holdSubj.faceW; fh = holdSubj.faceH
+                                conf = 0.70f; isReal = true
+                                lastConfirmedTrackId = holdSubj.localTrackId
+                                lastReliableX = rawX; lastReliableY = rawY; lastFaceW = fw; lastFaceH = fh
+                                lastConfirmedPtsUs = posePtsUs
+                            } else {
+                                rawX = lastReliableX; rawY = lastReliableY; fw = lastFaceW; fh = lastFaceH
+                                conf = 0.55f; isReal = false
+                            }
+                            reason = "crosstalk_steady_hold"
+                        }
                     } else if (ed?.certainty == SpeakerCertainty.UNCERTAIN_OFFSCREEN && trackedNow.size >= 2) {
-                        // CRITICAL FIX: NEVER slam to the empty midpoint between two far-apart speakers!
-                        // Hold the previously confirmed speaker steadily (or closest prominent face to current focus).
+                        // NEVER slam to empty wall midpoint between two far-apart speakers!
                         lowConfFallbacks++
                         val holdSubj = lastConfirmedTrackId?.let { tid -> trackedNow.firstOrNull { it.localTrackId == tid } }
                             ?: ed.targetTrackId?.let { tid -> trackedNow.firstOrNull { it.localTrackId == tid } }
@@ -1725,24 +1851,56 @@ object LayoutDirector {
                             conf = 0.62f; isReal = true
                             lastConfirmedTrackId = holdSubj.localTrackId
                             lastReliableX = rawX; lastReliableY = rawY; lastFaceW = fw; lastFaceH = fh
+                            lastConfirmedPtsUs = posePtsUs
                         } else {
                             rawX = lastReliableX; rawY = lastReliableY; fw = lastFaceW; fh = lastFaceH
                             conf = 0.50f; isReal = false
                         }
                         reason = "uncertain_speaker_steady_hold"
                     } else {
-                        val targetSubj = ed?.targetTrackId?.let { tid ->
-                            trackedNow.firstOrNull { it.localTrackId == tid }
-                        } ?: lastConfirmedTrackId?.let { tid ->
-                            trackedNow.firstOrNull { it.localTrackId == tid }
-                        } ?: trackedNow.maxByOrNull { it.faceW * it.faceH }
+                        val editorialSubj = ed?.targetTrackId?.let { tid -> trackedNow.firstOrNull { it.localTrackId == tid } }
+                        val priorSubj = lastConfirmedTrackId?.let { tid -> trackedNow.firstOrNull { it.localTrackId == tid } }
+                        val dominantSubj = trackedNow.filterNot { it.isCoastedOcclusion }.maxByOrNull { it.faceW * it.faceH }
+                            ?: trackedNow.maxByOrNull { it.faceW * it.faceH }
+
+                        // V4.7 Dropout & Background-Face Guard:
+                        // If our confirmed track briefly disappeared (< 900ms) and only a noticeably smaller/distant
+                        // background face appears for 1 frame, hold steady instead of snapping to the background!
+                        val lostUs = (posePtsUs - lastConfirmedPtsUs).coerceAtLeast(0L)
+                        val targetSubj: SubjectObservation? = when {
+                            editorialSubj != null -> {
+                                pendingAdoptTrackId = null; pendingAdoptCount = 0
+                                editorialSubj
+                            }
+                            priorSubj != null -> {
+                                pendingAdoptTrackId = null; pendingAdoptCount = 0
+                                priorSubj
+                            }
+                            dominantSubj != null && lastConfirmedTrackId != null && lostUs < 900_000L -> {
+                                val priorArea = (lastFaceW * lastFaceH).coerceAtLeast(0.002f)
+                                val domArea = dominantSubj.faceW * dominantSubj.faceH
+                                val isProminentOrClose = domArea >= priorArea * 0.72f || abs(dominantSubj.frameCenterX - lastReliableX) <= 0.20f
+                                if (isProminentOrClose) {
+                                    pendingAdoptTrackId = null; pendingAdoptCount = 0
+                                    dominantSubj
+                                } else {
+                                    if (pendingAdoptTrackId == dominantSubj.localTrackId) pendingAdoptCount++
+                                    else {
+                                        pendingAdoptTrackId = dominantSubj.localTrackId
+                                        pendingAdoptCount = 1
+                                    }
+                                    if (pendingAdoptCount >= 2) dominantSubj else null
+                                }
+                            }
+                            else -> {
+                                pendingAdoptTrackId = null; pendingAdoptCount = 0
+                                dominantSubj
+                            }
+                        }
 
                         if (targetSubj != null && !targetSubj.isCoastedOcclusion) {
                             var resolvedX = targetSubj.frameCenterX
                             var resolvedY = targetSubj.frameCenterY
-                            // V4.5+ Screen/Demo Co-Framing (preserves 5221 AND fixes panel_passerby 13->0 regression!):
-                            // Use ONLY shot-constant `persistentScreen` (NEVER frame-flickering `obs.screenBox`!) so
-                            // bright podium backdrops never trigger spurious intra-shot camera nudges.
                             val activeScreen = persistentScreen
                             if (activeScreen != null && trackedNow.size == 1 && !chosen.useGroupSingleFrame) {
                                 val margin = cropSettings.faceSafeMargin.coerceIn(0.20f, 0.55f)
@@ -1769,13 +1927,13 @@ object LayoutDirector {
                             conf = targetSubj.confidence
                             isReal = true
                             lastConfirmedTrackId = targetSubj.localTrackId
+                            lastConfirmedPtsUs = posePtsUs
                             lastReliableX = rawX; lastReliableY = rawY; lastFaceW = fw; lastFaceH = fh
                             if (isVirtualCut) reason = ed.reason
                         } else if (trackedNow.isEmpty() && staticDecorTrackIds.isNotEmpty() && lastConfirmedTrackId == null) {
-                            // ONLY frozen mannequin/poster detected -> hold calm compositional center (never zoom onto decor!)
                             lowConfFallbacks++
-                            rawX = 0.50f
-                            rawY = 0.44f
+                            rawX = actCenterX
+                            rawY = actCenterY
                             fw = 0f
                             fh = 0f
                             conf = 0.55f
@@ -1783,7 +1941,6 @@ object LayoutDirector {
                             lastReliableX = rawX; lastReliableY = rawY; lastFaceW = 0f; lastFaceH = 0f
                             reason = "static_decor_rejected_safe_wide"
                         } else if (screenCenter != null && obs.screenBox != null && trackedNow.isEmpty()) {
-                            // Speaker fully turned away or exited during a screen-demo shot -> hold cleanly on screen!
                             lowConfFallbacks++
                             rawX = screenCenter.first
                             rawY = screenCenter.second
@@ -1794,7 +1951,6 @@ object LayoutDirector {
                             lastReliableX = rawX; lastReliableY = rawY; lastFaceW = 0f; lastFaceH = 0f
                             reason = "Ekran/içerik odaklı geçiş koruması"
                         } else {
-                            // Temporary occlusion / head-turn face miss: freeze strictly at last reliable shot-local focus!
                             lowConfFallbacks++
                             rawX = lastReliableX
                             rawY = lastReliableY
@@ -1816,16 +1972,15 @@ object LayoutDirector {
                     )
                 }
 
-                // Promote confirmed instantaneous subject relocations (e.g. same-room undetected angle cut where
-                // background exposure barely changed, yet the primary subject relocates >= 0.34 frame width in 1 step
-                // and stays on the new side!) to clean STEP_HOLD virtual cuts so the camera snaps crisply instead of crawling!
+                // Promote confirmed instantaneous subject relocations (including across 1-2 brief missing frames <= 900ms!)
                 var extraRelocOffset = 0
+                var lastRealFrame: ResolvedFaceFrame? = resolvedFrames.firstOrNull { it.isRealDetection }
                 for (rIdx in 1 until resolvedFrames.size) {
                     val cur = resolvedFrames[rIdx]
-                    val prev = resolvedFrames[rIdx - 1]
-                    val dtUs = cur.ptsUs - prev.ptsUs
-                    if (cur.isRealDetection && prev.isRealDetection && !cur.isBoundary && !cur.isVirtualCut &&
-                        dtUs in 1L..550_000L && abs(cur.rawX - prev.rawX) >= 0.34f
+                    val refPrev = lastRealFrame ?: resolvedFrames[rIdx - 1]
+                    val dtUs = cur.ptsUs - refPrev.ptsUs
+                    if (cur.isRealDetection && refPrev.isRealDetection && !cur.isBoundary && !cur.isVirtualCut &&
+                        dtUs in 1L..900_000L && abs(cur.rawX - refPrev.rawX) >= 0.34f
                     ) {
                         val nextReal = resolvedFrames.drop(rIdx + 1).firstOrNull { it.isRealDetection }
                         val confirmed = nextReal == null || abs(nextReal.rawX - cur.rawX) <= 0.18f
@@ -1836,12 +1991,14 @@ object LayoutDirector {
                                 layoutId = cur.layoutId + extraRelocOffset,
                                 reason = "same_room_angle_reframe_cut"
                             )
+                            lastRealFrame = resolvedFrames[rIdx]
                             continue
                         }
                     }
                     if (extraRelocOffset > 0) {
                         resolvedFrames[rIdx] = cur.copy(layoutId = cur.layoutId + extraRelocOffset)
                     }
+                    if (cur.isRealDetection) lastRealFrame = resolvedFrames[rIdx]
                 }
 
                 // Split resolvedFrames into contiguous per-turn chunks (each hard cut / editorial speaker cut resets!)
@@ -1854,6 +2011,24 @@ object LayoutDirector {
                     }
                 }
 
+                // V4.7 Profile-Tuned Dynamics (genuinely differentiates CALM vs KARARLI vs DINAMIK!)
+                val profile = cropSettings.trackingProfile
+                val tripodScale = when (profile) {
+                    com.ravnex.clip.model.TrackingProfile.CINEMA_CALM -> 1.12f
+                    com.ravnex.clip.model.TrackingProfile.DYNAMIC_PRO -> 0.78f
+                    else -> 1.00f
+                }
+                val lookaheadSec = when (profile) {
+                    com.ravnex.clip.model.TrackingProfile.CINEMA_CALM -> 0.08f
+                    com.ravnex.clip.model.TrackingProfile.DYNAMIC_PRO -> 0.24f
+                    else -> 0.16f
+                }
+                val maxAccelPerSec2 = when (profile) {
+                    com.ravnex.clip.model.TrackingProfile.CINEMA_CALM -> 1.65f
+                    com.ravnex.clip.model.TrackingProfile.DYNAMIC_PRO -> 4.20f
+                    else -> 2.75f
+                } * speed
+
                 for (chunk in turnChunks) {
                     val realSamples = chunk.filter { it.isRealDetection }.ifEmpty { chunk }
                     val medX = medianOf(realSamples.map { it.rawX })
@@ -1864,33 +2039,43 @@ object LayoutDirector {
                     val margin = cropSettings.faceSafeMargin.coerceIn(0.20f, 0.55f)
                     val faceHalfW = medW * (0.50f + margin * 0.50f)
                     val faceHalfH = medH * (0.55f + margin * 0.45f)
-                    val safeSlackX = (baseCropW * 0.50f - faceHalfW - 0.022f).coerceIn(0.036f, 0.14f)
-                    val safeSlackY = (baseCropH * 0.50f - faceHalfH - 0.028f).coerceIn(0.042f, 0.14f)
+                    val safeSlackX = (baseCropW * 0.50f - faceHalfW - 0.022f).coerceIn(0.032f, 0.14f)
+                    val safeSlackY = (baseCropH * 0.50f - faceHalfH - 0.028f).coerceIn(0.040f, 0.14f)
 
                     val p90Dx = percentileOf(realSamples.map { abs(it.rawX - medX) }, 0.90f)
                     val maxDx = realSamples.maxOf { abs(it.rawX - medX) }
                     val p90Dy = percentileOf(realSamples.map { abs(it.rawY - medY) }, 0.90f)
 
-                    // Tier 1: Shot/Turn-Level Broadcast Tripod Lock!
-                    // When the speaker remains safely inside the locked crop window, keep camera 100% STATIC (0.000 jitter)!
+                    // V4.7 Strict Face-Edge Verification for Tripod Lock:
+                    // NEVER lock tripod if ANY real face sample in this turn would touch or exceed crop edge clearance!
+                    val lockedCropHalfW = baseCropW * 0.50f
+                    val anyFaceOverflowsTripod = realSamples.any { s ->
+                        val reqHalfW = s.faceW * (0.52f + margin * 0.42f) + 0.018f
+                        abs(s.rawX - medX) + reqHalfW > lockedCropHalfW
+                    }
+
+                    // Tier 1: Shot/Turn-Level Broadcast Tripod Lock (0.000 jitter when strictly safe!)
                     val tripodLock = cropSettings.editMode == DirectorEditMode.LOCKED_FRAME ||
-                        (p90Dx <= min(0.062f, safeSlackX * 0.72f) &&
-                            maxDx <= min(0.092f, safeSlackX * 0.98f) &&
-                            p90Dy <= 0.068f)
+                        (!anyFaceOverflowsTripod &&
+                            p90Dx <= min(0.062f, safeSlackX * 0.72f) * tripodScale &&
+                            maxDx <= min(0.092f, safeSlackX * 0.95f) * tripodScale &&
+                            p90Dy <= 0.068f * tripodScale)
 
-                    val smoothFactor = ((1.0f - cropSettings.transitionSmoothness.coerceIn(0.20f, 0.95f)) / 0.45f).coerceIn(0.25f, 1.85f)
-                    val deadZoneX = (safeSlackX * 0.52f / (speed * smoothFactor).coerceIn(0.65f, 1.45f)).coerceIn(0.028f, 0.072f)
-                    val deadZoneY = (safeSlackY * 0.58f / (speed * smoothFactor).coerceIn(0.65f, 1.45f)).coerceIn(0.036f, 0.088f)
-                    val baseMaxPanPerSec = (cropSettings.maxPanSpeedPerSec.coerceIn(0.18f, 0.60f) * speed).coerceIn(0.18f, 0.65f)
+                    val smoothFactor = ((1.0f - cropSettings.transitionSmoothness.coerceIn(0.20f, 0.95f)) / 0.45f).coerceIn(0.28f, 1.95f)
+                    val deadZoneX = (safeSlackX * 0.42f / (speed * smoothFactor).coerceIn(0.70f, 1.55f)).coerceIn(0.020f, 0.056f)
+                    val deadZoneY = (safeSlackY * 0.52f / (speed * smoothFactor).coerceIn(0.70f, 1.55f)).coerceIn(0.030f, 0.078f)
+                    val baseMaxPanPerSec = (cropSettings.maxPanSpeedPerSec.coerceIn(0.18f, 0.75f) * speed).coerceIn(0.20f, 0.78f)
 
-                    val filterX = OneEuroFilter1D(minCutoff = 0.24f * speed * smoothFactor, beta = 0.65f * speed * smoothFactor)
-                    val filterY = OneEuroFilter1D(minCutoff = 0.20f * speed * smoothFactor, beta = 0.50f * speed * smoothFactor)
+                    val filterX = OneEuroFilter1D(minCutoff = 0.34f * speed * smoothFactor, beta = 0.95f * speed * smoothFactor)
+                    val filterY = OneEuroFilter1D(minCutoff = 0.24f * speed * smoothFactor, beta = 0.62f * speed * smoothFactor)
 
                     val initReal = chunk.firstOrNull { it.isRealDetection } ?: chunk.first()
                     var camTargetX = if (tripodLock) medX else initReal.rawX
                     var camTargetY = if (tripodLock) medY else initReal.rawY
                     var prevX = camTargetX
                     var prevY = camTargetY
+                    var prevVelX = 0f
+                    var prevVelY = 0f
                     var prevPtsUs = chunk.first().ptsUs
                     var smoothW = medW
                     var smoothH = medH
@@ -1903,8 +2088,8 @@ object LayoutDirector {
                         val outReason: String
 
                         if (tripodLock) {
-                            fx = medX.coerceIn(0f, 1f)
-                            fy = medY.coerceIn(0f, 1f)
+                            fx = medX.coerceIn(activeRect.left, activeRect.left + activeRect.width)
+                            fy = medY.coerceIn(activeRect.top, activeRect.top + activeRect.height)
                             outW = medW
                             outH = medH
                             outReason = if (cropSettings.editMode == DirectorEditMode.LOCKED_FRAME) {
@@ -1917,8 +2102,8 @@ object LayoutDirector {
                             camTargetY = initReal.rawY
                             filterX.filter(camTargetX, tSec)
                             filterY.filter(camTargetY, tSec)
-                            fx = camTargetX.coerceIn(0f, 1f)
-                            fy = camTargetY.coerceIn(0f, 1f)
+                            fx = camTargetX.coerceIn(activeRect.left, activeRect.left + activeRect.width)
+                            fy = camTargetY.coerceIn(activeRect.top, activeRect.top + activeRect.height)
                             outW = smoothW
                             outH = smoothH
                             outReason = rf.reason
@@ -1926,26 +2111,80 @@ object LayoutDirector {
                             // Occlusion hold: strictly freeze camera until subject cleanly reappears!
                             fx = prevX
                             fy = prevY
+                            prevVelX *= 0.4f
+                            prevVelY *= 0.4f
                             outW = smoothW
                             outH = smoothH
                             outReason = rf.reason
                         } else {
                             val dtSec = ((rf.ptsUs - prevPtsUs).coerceAtLeast(33_000L) / 1_000_000.0).toFloat()
+
+                            // V4.7 Zero-Lag Intra-Shot Predictive Lookahead (strictly inside SAME turn chunk!):
+                            // Cancels One-Euro filter lag during sustained walking/leaning without adding static jitter.
+                            var aimX = rf.rawX
+                            var aimY = rf.rawY
+                            val nextReal = chunk.drop(cIdx + 1).firstOrNull { it.isRealDetection && (it.ptsUs - rf.ptsUs) <= 550_000L }
+                            val prevReal = chunk.take(cIdx).lastOrNull { it.isRealDetection && (rf.ptsUs - it.ptsUs) <= 550_000L }
+                            if (nextReal != null) {
+                                val nextDt = ((nextReal.ptsUs - rf.ptsUs).coerceAtLeast(33_000L) / 1_000_000.0).toFloat()
+                                val fwdVx = (nextReal.rawX - rf.rawX) / nextDt
+                                val consistentDir = prevReal == null ||
+                                    ((rf.rawX - prevReal.rawX) * (nextReal.rawX - rf.rawX) >= 0f) ||
+                                    abs(nextReal.rawX - rf.rawX) >= 0.045f
+                                if (consistentDir && abs(fwdVx) >= 0.06f) {
+                                    val leadDx = (fwdVx * lookaheadSec).coerceIn(-0.055f, 0.055f)
+                                    aimX = (rf.rawX + leadDx).coerceIn(activeRect.left, activeRect.left + activeRect.width)
+                                }
+                                val fwdVy = (nextReal.rawY - rf.rawY) / nextDt
+                                if (abs(fwdVy) >= 0.06f) {
+                                    val leadDy = (fwdVy * lookaheadSec * 0.65f).coerceIn(-0.035f, 0.035f)
+                                    aimY = (rf.rawY + leadDy).coerceIn(activeRect.top, activeRect.top + activeRect.height)
+                                }
+                            }
+
                             val lagX = abs(rf.rawX - prevX)
-                            // Calm 0.36/s for gentle motion; smoothly scales up to 0.65/s ONLY if subject sprints toward frame edge!
-                            val adaptivePanRate = if (lagX > 0.12f) {
-                                (baseMaxPanPerSec + (lagX - 0.12f) * 1.4f).coerceAtMost(0.68f * speed)
+                            val adaptivePanRate = if (lagX > 0.08f) {
+                                (baseMaxPanPerSec + (lagX - 0.08f) * 2.1f).coerceAtMost(0.92f * speed)
                             } else baseMaxPanPerSec
-                            val maxStep = adaptivePanRate * dtSec
-                            camTargetX = pullDeadZone(camTargetX, rf.rawX, deadZoneX)
-                            camTargetY = pullDeadZone(camTargetY, rf.rawY, deadZoneY)
+
+                            camTargetX = pullDeadZone(camTargetX, aimX, deadZoneX)
+                            camTargetY = pullDeadZone(camTargetY, aimY, deadZoneY)
                             val filtX = filterX.filter(camTargetX, tSec)
                             val filtY = filterY.filter(camTargetY, tSec)
-                            fx = clampDelta(prevX, filtX, maxStep).coerceIn(0f, 1f)
-                            fy = clampDelta(prevY, filtY, maxStep * 0.85f).coerceIn(0f, 1f)
-                            // Strongly damped face box size prevents micro zoom/margin breathing!
-                            smoothW = smoothW * 0.88f + rf.faceW * 0.12f
-                            smoothH = smoothH * 0.88f + rf.faceH * 0.12f
+
+                            // Acceleration-limited + velocity-capped smooth step
+                            val desiredVelX = ((filtX - prevX) / dtSec).coerceIn(-adaptivePanRate, adaptivePanRate)
+                            val desiredVelY = ((filtY - prevY) / dtSec).coerceIn(-adaptivePanRate * 0.85f, adaptivePanRate * 0.85f)
+                            val maxDv = maxAccelPerSec2 * dtSec
+                            var newVelX = (prevVelX + (desiredVelX - prevVelX).coerceIn(-maxDv, maxDv))
+                                .coerceIn(-adaptivePanRate, adaptivePanRate)
+                            var newVelY = (prevVelY + (desiredVelY - prevVelY).coerceIn(-maxDv, maxDv))
+                                .coerceIn(-adaptivePanRate * 0.85f, adaptivePanRate * 0.85f)
+
+                            var candX = (prevX + newVelX * dtSec).coerceIn(activeRect.left, activeRect.left + activeRect.width)
+                            var candY = (prevY + newVelY * dtSec).coerceIn(activeRect.top, activeRect.top + activeRect.height)
+
+                            // V4.7 HARD FACE-EDGE SAFETY CATCH-UP GUARANTEE:
+                            // If a fast-moving subject is about to touch/cross the crop boundary, override gentle lag
+                            // smoothly so the face NEVER leaves the 9:16 frame (fixes 6075 fast-motion slicing)!
+                            val curHalfSafeX = (rf.faceW * (0.52f + margin * 0.42f) + 0.016f).coerceAtMost(baseCropW * 0.46f)
+                            val minEdgeSafeX = rf.rawX + curHalfSafeX - baseCropW * 0.50f
+                            val maxEdgeSafeX = rf.rawX - curHalfSafeX + baseCropW * 0.50f
+                            if (minEdgeSafeX <= maxEdgeSafeX && (candX < minEdgeSafeX || candX > maxEdgeSafeX)) {
+                                val emergencyTargetX = candX.coerceIn(minEdgeSafeX, maxEdgeSafeX)
+                                val emergencyMaxStep = (0.98f * speed).coerceAtLeast(0.75f) * dtSec
+                                candX = clampDelta(prevX, emergencyTargetX, emergencyMaxStep)
+                                    .coerceIn(activeRect.left, activeRect.left + activeRect.width)
+                                newVelX = ((candX - prevX) / dtSec).coerceIn(-1.05f, 1.05f)
+                                camTargetX = rf.rawX
+                            }
+
+                            fx = candX
+                            fy = candY
+                            prevVelX = newVelX
+                            prevVelY = newVelY
+                            smoothW = smoothW * 0.86f + rf.faceW * 0.14f
+                            smoothH = smoothH * 0.86f + rf.faceH * 0.14f
                             outW = smoothW
                             outH = smoothH
                             outReason = rf.reason
@@ -1965,7 +2204,8 @@ object LayoutDirector {
                             interpolation = if (stepCut) InterpolationMode.STEP_HOLD else InterpolationMode.SMOOTH,
                             confidence = rf.conf,
                             decisionReason = outReason,
-                            sharpAreaRatio = 1f
+                            sharpAreaRatio = 1f,
+                            activeContentRect = poseActiveRect
                         )
                     }
                 }
@@ -1978,7 +2218,7 @@ object LayoutDirector {
      * Pre-Render Director Plan Validator & Sanitizer:
      *  1. Eliminates isolated short (< 1.05s) `BLUR_BG` / `SPLIT_SCREEN` flicker islands inside the same shot.
      *  2. Audits and guarantees strict `STEP_HOLD` at every shot cut and layout change (0 cross-shot pan leaks).
-     *  3. Clamps any anomalous unmotivated intra-shot smooth jump (> 0.55/s) so stray detections never whip camera.
+     *  3. Clamps any anomalous unmotivated intra-shot smooth jump (> 0.92/s) while preserving genuine fast-subject catch-up.
      */
     fun validateAndSanitizePlan(
         shots: List<Shot>,
@@ -2018,7 +2258,7 @@ object LayoutDirector {
         }
 
         // Pass 2: Repair poses for replaced flicker segments, enforce strict STEP_HOLD on boundaries,
-        // and clamp any unmotivated intra-shot smooth camera spike!
+        // and clamp any anomalous unmotivated intra-shot smooth camera spike!
         val outPoses = ArrayList<CropPose>(poses.size)
         for ((idx, rawPose) in poses.withIndex()) {
             var p = rawPose
@@ -2046,7 +2286,7 @@ object LayoutDirector {
                     }
                 } else if (p.interpolation == InterpolationMode.SMOOTH) {
                     val dtSec = ((p.ptsUs - prev.ptsUs).coerceAtLeast(33_000L) / 1_000_000.0).toFloat()
-                    val maxSmoothJump = max(0.18f, 0.55f * dtSec)
+                    val maxSmoothJump = max(0.20f, 0.92f * dtSec)
                     if (abs(p.centerX - prev.centerX) > maxSmoothJump || abs(p.centerY - prev.centerY) > maxSmoothJump) {
                         p = p.copy(
                             centerX = clampDelta(prev.centerX, p.centerX, maxSmoothJump).coerceIn(0f, 1f),

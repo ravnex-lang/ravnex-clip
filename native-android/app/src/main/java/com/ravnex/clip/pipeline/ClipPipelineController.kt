@@ -98,21 +98,29 @@ data class PipelineState(
     val asdBackendUsed: String? = null,
     val analysisEvidenceSummary: String? = null,
     val detectedSpeakerCount: Int = 0,
-    /** V4.6 Optional candidate review before GPU encode (empty unless reviewCandidatesBeforeRender is enabled). */
+    /** Optional candidate review before GPU encode (empty unless reviewCandidatesBeforeRender is enabled). */
     val pendingReviewCandidates: List<ClipCandidate> = emptyList(),
-    /** V4.6 Sequential multi-source queue (1 source / 1 GPU render at a time, fault-isolated). */
+    /** Sequential multi-source queue (1 source / 1 GPU render at a time, fault-isolated). */
     val sourceQueue: List<SourceQueueItem> = emptyList(),
-    val isQueueRunning: Boolean = false
+    val isQueueRunning: Boolean = false,
+    /** V4.7 Transparent live stage telemetry (eliminates stuck %23 / %79 perception!). */
+    val activeStageName: String? = null,
+    val isIndeterminateStage: Boolean = false,
+    val lastFrameTelemetry: String? = null,
+    val queueStatusLabel: String? = null,
+    val stageTimingsSummary: String? = null,
+    val fallbackReason: String? = null
 )
 
 /**
- * V4.5 / V4.6 Multi-Format Application-Scoped Pipeline Orchestrator:
+ * V4.7 Multi-Format Application-Scoped Pipeline Orchestrator:
  *  - Atomic sequence-guarded concurrency isolation + low-storage preflight check
- *  - 4-Mode Subtitle Output (OFF / ORIGINAL / TARGET_ONLY / DUAL) + proper-noun protection
- *  - Production Ordering (RECOMMENDED / CHRONOLOGICAL / SHUFFLED), Chronological Series & Part 1/2/3
+ *  - Monotonic real-stage progress tracking + indeterminate external-wait telemetry + bounded source-scoped caches
+ *  - 4-Mode Subtitle Output (OFF / ORIGINAL / TARGET_ONLY / DUAL) + embedded source subtitle overlap avoidance
+ *  - Production Ordering (RECOMMENDED / CHRONOLOGICAL / SHUFFLED), Chronological Series & customizable Part badge
  *  - Optional Candidate Review before GPU render + Sequential Multi-Source Queue (fault-isolated)
  *  - Real HTTP + Render cancellation, Android 15/16 FGS onTimeout safe checkpoint pause, per-clip retry
- *  - Persistent StudioPreferencesStore v7 + Checkpoint resume + redacted DiagnosticLogStore
+ *  - Persistent StudioPreferencesStore + Checkpoint resume + redacted DiagnosticLogStore
  */
 object ClipPipelineController {
 
@@ -152,6 +160,9 @@ object ClipPipelineController {
     private var lastPendingCustomLabel: String? = null
     @Volatile
     private var cachedShotIndex: SourceShotIndex? = null
+    @Volatile
+    private var cachedAudioAnalysis: Pair<String, AudioAnalysisResult>? = null
+    private val observationCache = BoundedClipObservationCache(maxEntries = 8)
     @Volatile
     private var pendingReviewSession: PendingReviewSession? = null
 
@@ -626,6 +637,10 @@ object ClipPipelineController {
                 if (!sameSource && cachedShotIndex?.sourceFingerprint != meta.fingerprint) {
                     cachedShotIndex = null
                 }
+                if (cachedAudioAnalysis?.first != meta.fingerprint) {
+                    cachedAudioAnalysis = null
+                }
+                observationCache.invalidateIfDifferentSource(meta.fingerprint)
 
                 _state.update { s ->
                     s.copy(
@@ -1085,6 +1100,7 @@ object ClipPipelineController {
                     }
                 } else {
                     val analyzer = HighlightAnalyzer(orchestrator)
+                    val reusableAudio = cachedAudioAnalysis?.takeIf { it.first == src.fingerprint }?.second
                     val outcome = analyzer.analyzeAndSelectWithAudio(
                         jobId = jobId,
                         sourcePath = src.localFilePath,
@@ -1107,9 +1123,31 @@ object ClipPipelineController {
                         visualPreAnalysis = visualPreAnalysis,
                         allowCloudVideoUpload = cfg.allowCloudVideoUpload,
                         workDir = appCtx.cacheDir,
-                        selectionStrategy = cfg.clipSelectionStrategy
-                    ) { msg -> updatePhase(appCtx, jobSeq, msg, 0.23f, stageDetail = msg) }
+                        selectionStrategy = cfg.clipSelectionStrategy,
+                        precomputedAudio = reusableAudio,
+                        isCancelled = { !isCurrentJob(jobSeq) },
+                        onProgress = { frac, detail, indet ->
+                            val mapped = (0.22f + frac.coerceIn(0f, 1f) * 0.15f).coerceIn(0.22f, 0.37f)
+                            val stageName = when {
+                                frac < 0.26f -> PipelineStage.AUDIO_ENERGY.labelTr
+                                frac < 0.58f -> PipelineStage.SHOT_INDEX.labelTr
+                                else -> PipelineStage.HIGHLIGHT_SELECTION.labelTr
+                            }
+                            updatePhase(
+                                appCtx,
+                                jobSeq,
+                                detail.ifBlank { stageName },
+                                mapped,
+                                stageDetail = detail,
+                                activeStageName = stageName,
+                                isIndeterminate = indet
+                            )
+                        }
+                    ) { msg ->
+                        updateIfCurrent(jobSeq) { it.copy(phaseMessage = msg, stageDetail = msg) }
+                    }
                     sharedAudio = outcome.audioAnalysis
+                    outcome.audioAnalysis?.let { cachedAudioAnalysis = src.fingerprint to it }
                     outcome.sourceShotIndex?.let { cachedShotIndex = it }
                     outcome.clips
                 }
@@ -1713,28 +1751,27 @@ object ClipPipelineController {
         }
         persistCp(false, "render_start")
 
-        // Read-only source observations scoped strictly to this render loop (shared across 9:16/4:5/1:1 for identical clip range,
-        // independent of layout policy so layout preference changes invalidate plans WITHOUT re-running ASR or face scan!)
-        val sharedObservationsByRange = HashMap<String, com.ravnex.clip.crop.ClipObservationSet>()
-
         for (i in updatedClips.indices) {
             val clip = updatedClips[i]
             // Skip clips already rendered during a previous checkpointed run!
             if (clip.status == ClipStatus.READY && clip.outputFile?.exists() == true) {
                 continue
             }
-            val baseProgress = 0.30f + (i.toFloat() / totalClips) * 0.60f
-            val clipSpan = 0.60f / totalClips
+            val baseProgress = 0.42f + (i.toFloat() / totalClips) * 0.50f
+            val clipSpan = 0.50f / totalClips
 
             try {
                 val clipTargetAspect = clip.outputWidth.toFloat() / clip.outputHeight.toFloat().coerceAtLeast(1f)
                 updatedClips[i] = clip.copy(status = ClipStatus.TRACKING, progress = 0.05f, errorMessage = null)
-                updateIfCurrent(jobSeq) { it.copy(clips = updatedClips.toList()) }
+                updateIfCurrent(jobSeq) { it.copy(clips = updatedClips.toList(), lastFrameTelemetry = null) }
                 updatePhase(
                     appCtx,
                     jobSeq,
                     "Çıktı ${i + 1}/$totalClips (${clip.aspectRatio.shortLabel}): Sahne bazlı akıllı kadraj analizi…",
-                    baseProgress
+                    baseProgress,
+                    stageDetail = "Sahne & yüz analizi hazırlanıyor…",
+                    activeStageName = "Klip ${i + 1}/$totalClips · Kadraj Analizi",
+                    isIndeterminate = false
                 )
 
                 val (effectiveClipMode, _) = com.ravnex.clip.director.LayoutPolicy.sanitizeRequestedMode(clip.cropMode, cfg.cropSettings)
@@ -1742,24 +1779,49 @@ object ClipPipelineController {
                     effectiveClipMode != com.ravnex.clip.model.CropMode.BLUR_BG &&
                     effectiveClipMode != com.ravnex.clip.model.CropMode.MANUAL &&
                     !cfg.cropSettings.lockManualFraming
-                val rangeKey = "${clip.startMs}_${clip.endMs}_${effectiveClipMode != com.ravnex.clip.model.CropMode.OBJECT_TRACK}"
+                val enableFace = effectiveClipMode != com.ravnex.clip.model.CropMode.OBJECT_TRACK
                 val reusableShots = cachedShotIndex?.takeIf { it.sourceFingerprint == src.fingerprint }
                 val cachedObs = if (needsVisualScan) {
-                    sharedObservationsByRange[rangeKey] ?: cropEngine.extractClipObservations(
-                        sourcePath = src.localFilePath,
-                        startMs = clip.startMs,
-                        endMs = clip.endMs,
-                        enableFaceDetection = effectiveClipMode != com.ravnex.clip.model.CropMode.OBJECT_TRACK,
-                        audioRmsEnvelope = sharedAudio?.rmsEnvelope,
-                        audioWindowMs = sharedAudio?.windowMs ?: 250,
-                        precomputedSourceShotIndex = reusableShots
-                    ) { p ->
-                        val cp = 0.05f + p * 0.18f
-                        updatedClips[i] = updatedClips[i].copy(progress = cp)
-                        updateIfCurrent(jobSeq) { it.copy(clips = updatedClips.toList(), overallProgress = baseProgress + cp * clipSpan) }
-                    }.also { sharedObservationsByRange[rangeKey] = it }
+                    observationCache.get(src.fingerprint, clip.startMs, clip.endMs, enableFace)
+                        ?: cropEngine.extractClipObservations(
+                            sourcePath = src.localFilePath,
+                            startMs = clip.startMs,
+                            endMs = clip.endMs,
+                            enableFaceDetection = enableFace,
+                            audioRmsEnvelope = sharedAudio?.rmsEnvelope,
+                            audioWindowMs = sharedAudio?.windowMs ?: 250,
+                            precomputedSourceShotIndex = reusableShots,
+                            onProgress = { p ->
+                                val cp = 0.05f + p * 0.25f
+                                updatedClips[i] = updatedClips[i].copy(progress = cp)
+                                val ov = (baseProgress + cp * clipSpan).coerceIn(0f, 0.92f)
+                                updateIfCurrent(jobSeq) { s ->
+                                    s.copy(
+                                        clips = updatedClips.toList(),
+                                        overallProgress = maxOf(s.overallProgress, ov)
+                                    )
+                                }
+                            },
+                            isCancelled = { !isCurrentJob(jobSeq) },
+                            onStageDetail = { detail ->
+                                updateIfCurrent(jobSeq) { s ->
+                                    s.copy(
+                                        activeStageName = "Klip ${i + 1}/$totalClips · Kadraj Analizi",
+                                        stageDetail = detail,
+                                        isIndeterminateStage = false
+                                    )
+                                }
+                            }
+                        ).also { observationCache.put(src.fingerprint, clip.startMs, clip.endMs, enableFace, it) }
                 } else null
 
+                updateIfCurrent(jobSeq) { s ->
+                    s.copy(
+                        activeStageName = "Klip ${i + 1}/$totalClips · Yönetmen Planlaması",
+                        stageDetail = "Kadraj zaman çizelgesi ve kalite denetimi hesaplanıyor…",
+                        isIndeterminateStage = false
+                    )
+                }
                 val plan = cropEngine.analyzeCropPlan(
                     sourcePath = src.localFilePath,
                     startMs = clip.startMs,
@@ -1776,14 +1838,33 @@ object ClipPipelineController {
                     precomputedObservations = cachedObs,
                     precomputedSourceShotIndex = reusableShots
                 ) { p ->
-                    val cp = 0.20f + p * 0.05f
+                    val cp = 0.30f + p * 0.05f
                     updatedClips[i] = updatedClips[i].copy(progress = cp)
-                    updateIfCurrent(jobSeq) { it.copy(clips = updatedClips.toList(), overallProgress = baseProgress + cp * clipSpan) }
+                    val ov = (baseProgress + cp * clipSpan).coerceIn(0f, 0.92f)
+                    updateIfCurrent(jobSeq) { s ->
+                        s.copy(clips = updatedClips.toList(), overallProgress = maxOf(s.overallProgress, ov))
+                    }
                 }
+
+                // V4.7 Pre-render subtitle collision avoidance (gaming seams + HUD + detected embedded source subtitles!)
+                val renderSubStyle = if (plan.timeline != null && clip.subtitleStyle.enabled) {
+                    val subGate = com.ravnex.clip.director.EditorialQualityGate.auditAndRepair(
+                        timeline = plan.timeline,
+                        subtitleStyle = clip.subtitleStyle,
+                        hudProtectedRects = cachedObs?.hudProtectedRects.orEmpty(),
+                        userLockedSubtitlePosition = clip.subtitleStyle.customVerticalY != null,
+                        layoutPolicy = layoutPolicy,
+                        embeddedSubtitleBoxes = cachedObs?.embeddedSubtitleBoxes.orEmpty()
+                    )
+                    subGate.adjustedSubtitleStyle ?: clip.subtitleStyle
+                } else clip.subtitleStyle
 
                 plan.metrics.fallbackWarningTr?.let { warn ->
                     updateIfCurrent(jobSeq) { s ->
-                        s.copy(warnings = (s.warnings + "Klip ${clip.index} (${clip.aspectRatio.shortLabel}): $warn").distinct())
+                        s.copy(
+                            warnings = (s.warnings + "Klip ${clip.index} (${clip.aspectRatio.shortLabel}): $warn").distinct(),
+                            fallbackReason = warn
+                        )
                     }
                 }
 
@@ -1791,8 +1872,9 @@ object ClipPipelineController {
                     resolvedCropMode = plan.resolvedMode,
                     cropTrack = plan.track,
                     cropMetrics = plan.metrics,
+                    subtitleStyle = renderSubStyle,
                     status = ClipStatus.ENCODING,
-                    progress = 0.25f
+                    progress = 0.35f
                 )
                 val totalAsdOk = updatedClips.sumOf { it.cropMetrics?.asdWindowsSucceeded ?: 0 }
                 val totalAsdAtt = updatedClips.sumOf { it.cropMetrics?.asdWindowsAttempted ?: 0 }
@@ -1810,7 +1892,10 @@ object ClipPipelineController {
                     appCtx,
                     jobSeq,
                     "Çıktı ${i + 1}/$totalClips: ${clip.aspectRatio.shortLabel} (${clip.outputWidth}×${clip.outputHeight} · ${cfg.fps.fps} FPS · ${plan.sceneSummaryTr.take(40)}) kodlanıyor…",
-                    baseProgress + clipSpan * 0.25f
+                    baseProgress + clipSpan * 0.35f,
+                    stageDetail = "${clip.outputWidth}×${clip.outputHeight} · ${cfg.fps.fps} FPS · GPU Kodlama",
+                    activeStageName = "Klip ${i + 1}/$totalClips · GPU Kodlama",
+                    isIndeterminate = false
                 )
 
                 val outFile = File(clipsDir, "ravnex_${jobId}_clip${clip.index}_${clip.aspectRatio.fileTag}.mp4")
@@ -1839,22 +1924,36 @@ object ClipPipelineController {
                         cropTrack = plan.track,
                         cropTimeline = plan.timeline,
                         subtitles = SubtitleParser.enforceNonOverlapping(clip.subtitles),
-                        subtitleStyle = clip.subtitleStyle,
+                        subtitleStyle = renderSubStyle,
                         enhancement = cfg.enhancement,
                         allowMultiPanel = layoutPolicy.allowMultiPanel,
                         allowGamingWebcamPanel = layoutPolicy.allowGamingWebcamPanel,
                         allowBlurBackground = layoutPolicy.allowBlurBackground,
-                        partBadgeLabel = if (clip.burnPartBadgeOnVideo) clip.resolvedPartLabel else null
+                        partBadgeLabel = if (clip.burnPartBadgeOnVideo) clip.resolvedPartLabel else null,
+                        onFrameTelemetry = { renderedF, totalF, curSec ->
+                            val tel = "Kare $renderedF/$totalF · ${"%.1f".format(curSec)} sn"
+                            updateIfCurrent(jobSeq) { s ->
+                                s.copy(
+                                    lastFrameTelemetry = tel,
+                                    stageDetail = tel,
+                                    activeStageName = "Klip ${i + 1}/$totalClips · GPU Kodlama",
+                                    isIndeterminateStage = false
+                                )
+                            }
+                        }
                     )
                 ) { p ->
-                    val cp = 0.25f + p * 0.75f
+                    val cp = 0.35f + p * 0.65f
                     updatedClips[i] = updatedClips[i].copy(progress = cp)
-                    val overall = (baseProgress + cp * clipSpan).coerceIn(0f, 0.90f)
-                    updateIfCurrent(jobSeq) { it.copy(clips = updatedClips.toList(), overallProgress = overall) }
+                    val overall = (baseProgress + cp * clipSpan).coerceIn(0f, 0.92f)
+                    updateIfCurrent(jobSeq) { s ->
+                        s.copy(clips = updatedClips.toList(), overallProgress = maxOf(s.overallProgress, overall))
+                    }
                     ClipProcessingService.update(
                         appCtx,
-                        "Çıktı ${i + 1}/$totalClips (${clip.aspectRatio.shortLabel}) işleniyor (%${(overall * 100).toInt()})",
-                        (overall * 100).toInt()
+                        "Çıktı ${i + 1}/$totalClips (${clip.aspectRatio.shortLabel}) kodlanıyor (%${(overall * 100).toInt()})",
+                        (overall * 100).toInt(),
+                        subText = _state.value.lastFrameTelemetry
                     )
                 }
                 if (isCurrentJob(jobSeq)) activeRenderEngine = null
@@ -1973,6 +2072,8 @@ object ClipPipelineController {
                 val layoutPolicy = com.ravnex.clip.director.LayoutPolicy.resolve(cfg.cropSettings)
                 val editTargetAspect = safeEdited.outputWidth.toFloat() / safeEdited.outputHeight.toFloat().coerceAtLeast(1f)
                 val reusableShots = cachedShotIndex?.takeIf { it.sourceFingerprint == src.fingerprint }
+                val enableFace = safeEdited.cropMode != com.ravnex.clip.model.CropMode.OBJECT_TRACK
+                val cachedObs = observationCache.get(src.fingerprint, safeEdited.startMs, safeEdited.endMs, enableFace)
                 val plan = cropEngine.analyzeCropPlan(
                     sourcePath = src.localFilePath,
                     startMs = safeEdited.startMs,
@@ -1984,6 +2085,7 @@ object ClipPipelineController {
                     contentType = cfg.contentType,
                     targetAspect = editTargetAspect,
                     cropSettings = cfg.cropSettings,
+                    precomputedObservations = cachedObs,
                     precomputedSourceShotIndex = reusableShots
                 )
                 plan.metrics.fallbackWarningTr?.let { warn ->
@@ -2024,7 +2126,18 @@ object ClipPipelineController {
                         allowMultiPanel = layoutPolicy.allowMultiPanel,
                         allowGamingWebcamPanel = layoutPolicy.allowGamingWebcamPanel,
                         allowBlurBackground = layoutPolicy.allowBlurBackground,
-                        partBadgeLabel = if (safeEdited.burnPartBadgeOnVideo) safeEdited.resolvedPartLabel else null
+                        partBadgeLabel = if (safeEdited.burnPartBadgeOnVideo) safeEdited.resolvedPartLabel else null,
+                        onFrameTelemetry = { renderedF, totalF, curSec ->
+                            val tel = "Kare $renderedF/$totalF · ${"%.1f".format(curSec)} sn"
+                            updateIfCurrent(jobSeq) { s ->
+                                s.copy(
+                                    lastFrameTelemetry = tel,
+                                    stageDetail = tel,
+                                    activeStageName = "Yeniden Kodlama",
+                                    isIndeterminateStage = false
+                                )
+                            }
+                        }
                     )
                 ) { p ->
                     updateIfCurrent(jobSeq) { s ->
@@ -2383,7 +2496,10 @@ object ClipPipelineController {
         jobSeq: Long,
         message: String,
         progress: Float,
-        stageDetail: String? = null
+        stageDetail: String? = null,
+        activeStageName: String? = null,
+        isIndeterminate: Boolean = false,
+        fallbackReason: String? = null
     ) {
         if (!isCurrentJob(jobSeq)) return
         val started = _state.value.jobStartedAtMs
@@ -2392,13 +2508,18 @@ object ClipPipelineController {
             "${sec / 60}:${"%02d".format(sec % 60)}"
         } else null
         val sub = listOfNotNull(stageDetail, elapsedNote?.let { "Geçen: $it" }).joinToString(" · ").ifBlank { null }
-        _state.update {
-            it.copy(
+        val clamped = progress.coerceIn(0f, 1f)
+        _state.update { s ->
+            val monotonic = if (s.isBusy && clamped > 0f) maxOf(s.overallProgress, clamped) else clamped
+            s.copy(
                 phaseMessage = message,
-                overallProgress = progress,
-                stageDetail = stageDetail ?: it.stageDetail
+                overallProgress = monotonic,
+                stageDetail = stageDetail ?: s.stageDetail,
+                activeStageName = activeStageName ?: s.activeStageName,
+                isIndeterminateStage = isIndeterminate,
+                fallbackReason = fallbackReason ?: s.fallbackReason
             )
         }
-        ClipProcessingService.update(context, message, (progress * 100).toInt(), subText = sub)
+        ClipProcessingService.update(context, message, (_state.value.overallProgress * 100).toInt(), subText = sub)
     }
 }

@@ -28,15 +28,17 @@ data class OcrSceneSummary(
     val burnedSubtitleZone: MediaInspector.BurnedTextZone,
     val events: List<OcrTimelineEvent>,
     val glossaryTerms: List<String>,
-    val summaryReason: String
+    val summaryReason: String,
+    /** V4.7 Exact detected vertical band boxes of embedded source subtitles (100% on-device). */
+    val embeddedSubtitleBoxes: List<NormalizedCropRect> = emptyList()
 )
 
 /**
- * V4.5+ On-Device Offline OCR Engine powered by ML Kit Text Recognition v2 (`com.google.mlkit:text-recognition:16.0.1`).
+ * On-Device Offline OCR Engine powered by ML Kit Text Recognition v2 (`com.google.mlkit:text-recognition:16.0.1`).
  * Reuses the existing ML Kit runtime (zero extra neural engine bloat) to detect:
  *  - Gaming HUD indicators (HP, ammo, timer, FPS, K/D, minimap labels, scoreboards, victory/defeat banners)
  *  - Education/Screen/IDE slide text density & protected display boxes
- *  - Burned-in lower-third / upper-third subtitles for zero-collision subtitle placement
+ *  - Burned-in lower-third / upper-third / mid-frame subtitles for zero-collision subtitle placement
  *  - On-screen proper nouns & technical terms (e.g. "Tor", "VPN", game/character names) for context-aware subtitle polish!
  */
 object OnDeviceOcrEngine {
@@ -111,12 +113,62 @@ object OnDeviceOcrEngine {
     private val PROPER_NOUN_TOKEN_REGEX = Regex("""\b[A-ZÇĞİÖŞÜ][A-Za-zÇĞİÖŞÜçğıöşü0-9+\-]{1,22}\b|\b[A-Z0-9]{2,8}\b""")
 
     /**
+     * Pure-Kotlin helper extracting persistent centered embedded-subtitle bounding boxes across OCR frames.
+     * Distinguishes real burned-in subtitles (centered wide multi-word lines appearing across >= 35% of frames)
+     * from corner watermarks, gaming HUD numbers, or single-frame title cards.
+     */
+    fun detectEmbeddedSubtitleBand(frames: List<Pair<Long, List<OcrBoxSample>>>): List<NormalizedCropRect> {
+        if (frames.isEmpty()) return emptyList()
+        val bottomBoxes = mutableListOf<OcrBoxSample>()
+        val topBoxes = mutableListOf<OcrBoxSample>()
+        var bottomFrames = 0
+        var topFrames = 0
+
+        for ((_, boxes) in frames) {
+            var hitBottom = false
+            var hitTop = false
+            for (box in boxes) {
+                val wordCount = box.text.trim().split(Regex("\\s+")).size
+                val isCenteredWide = wordCount >= 2 && box.centerX in 0.25f..0.75f && box.width >= 0.20f && box.height <= 0.16f
+                if (!isCenteredWide) continue
+                if (box.centerY in 0.66f..0.95f) {
+                    bottomBoxes += box
+                    hitBottom = true
+                } else if (box.centerY in 0.05f..0.28f) {
+                    topBoxes += box
+                    hitTop = true
+                }
+            }
+            if (hitBottom) bottomFrames++
+            if (hitTop) topFrames++
+        }
+
+        val frameCount = frames.size.toFloat().coerceAtLeast(1f)
+        val out = mutableListOf<NormalizedCropRect>()
+        if (bottomBoxes.isNotEmpty() && bottomFrames.toFloat() / frameCount >= 0.35f) {
+            val l = bottomBoxes.minOf { it.left }.coerceIn(0f, 0.90f)
+            val t = bottomBoxes.minOf { it.top }.coerceIn(0f, 0.92f)
+            val r = bottomBoxes.maxOf { it.right }.coerceIn(l + 0.08f, 1f)
+            val b = bottomBoxes.maxOf { it.bottom }.coerceIn(t + 0.04f, 1f)
+            out += NormalizedCropRect(l, t, r - l, b - t)
+        }
+        if (topBoxes.isNotEmpty() && topFrames.toFloat() / frameCount >= 0.35f) {
+            val l = topBoxes.minOf { it.left }.coerceIn(0f, 0.90f)
+            val t = topBoxes.minOf { it.top }.coerceIn(0f, 0.92f)
+            val r = topBoxes.maxOf { it.right }.coerceIn(l + 0.08f, 1f)
+            val b = topBoxes.maxOf { it.bottom }.coerceIn(t + 0.04f, 1f)
+            out += NormalizedCropRect(l, t, r - l, b - t)
+        }
+        return out
+    }
+
+    /**
      * Evaluates multi-frame OCR observations to quantify gaming HUD probability, slide/tutorial probability,
      * HUD safe zones, burned-in subtitle bands, temporal highlight events, and on-screen proper nouns.
      */
     fun analyzeFrames(frames: List<Pair<Long, List<OcrBoxSample>>>): OcrSceneSummary {
         if (frames.isEmpty()) {
-            return OcrSceneSummary(0f, 0f, emptyList(), MediaInspector.BurnedTextZone.NONE, emptyList(), emptyList(), "OCR verisi yok")
+            return OcrSceneSummary(0f, 0f, emptyList(), MediaInspector.BurnedTextZone.NONE, emptyList(), emptyList(), "OCR verisi yok", emptyList())
         }
 
         var hudKeywordHits = 0
@@ -162,7 +214,7 @@ object OnDeviceOcrEngine {
                 // Detect burned-in lower-third / upper-third subtitles (centered wide multi-word text!)
                 val wordCount = box.text.trim().split(Regex("\\s+")).size
                 if (wordCount >= 3 && box.centerX in 0.28f..0.72f && box.width >= 0.24f) {
-                    if (box.centerY in 0.72f..0.95f) hasBottomWideLine = true
+                    if (box.centerY in 0.70f..0.95f) hasBottomWideLine = true
                     if (box.centerY in 0.05f..0.24f) hasTopWideLine = true
                 }
 
@@ -189,7 +241,6 @@ object OnDeviceOcrEngine {
             if (hasBottomWideLine) bottomSubFrames++
             if (hasTopWideLine) topSubFrames++
 
-            // Detect score/HUD numeric delta events between consecutive frames!
             val numSig = curNums.toString()
             if (prevNumericSignature.isNotEmpty() && numSig.isNotEmpty() && numSig != prevNumericSignature &&
                 abs(numSig.length - prevNumericSignature.length) <= 12
@@ -217,7 +268,6 @@ object OnDeviceOcrEngine {
         }
 
         val frameCount = frames.size.toFloat().coerceAtLeast(1f)
-        // Persistent HUD zones: edge buckets appearing in >= 35% of sampled frames
         val persistentHudRects = hudBuckets.values
             .filter { it.size.toFloat() / frameCount >= 0.35f }
             .map { group ->
@@ -240,13 +290,13 @@ object OnDeviceOcrEngine {
                 (if (avgLinesPerFrame >= 4.5f && hudScore < 0.35f) 0.38f else 0f)
             ).coerceIn(0f, 1f)
 
+        val embeddedBoxes = detectEmbeddedSubtitleBand(frames)
         val burnedZone = when {
-            bottomSubFrames.toFloat() / frameCount >= 0.40f -> MediaInspector.BurnedTextZone.BOTTOM
-            topSubFrames.toFloat() / frameCount >= 0.40f -> MediaInspector.BurnedTextZone.TOP
+            bottomSubFrames.toFloat() / frameCount >= 0.35f || embeddedBoxes.any { it.top >= 0.60f } -> MediaInspector.BurnedTextZone.BOTTOM
+            topSubFrames.toFloat() / frameCount >= 0.35f || embeddedBoxes.any { it.top + it.height <= 0.32f } -> MediaInspector.BurnedTextZone.TOP
             else -> MediaInspector.BurnedTextZone.NONE
         }
 
-        // Glossary terms appearing >= 2 times (or technical uppercase acronyms)
         val glossaryTerms = termFreq.entries
             .filter { it.value >= 2 || (it.key.length in 2..6 && it.key == it.key.uppercase() && it.key.any { ch -> ch.isLetter() }) }
             .sortedByDescending { it.value }
@@ -260,7 +310,8 @@ object OnDeviceOcrEngine {
             burnedSubtitleZone = burnedZone,
             events = events.take(40),
             glossaryTerms = glossaryTerms,
-            summaryReason = "OCR(hud=${"%.2f".format(hudScore)}, slide=${"%.2f".format(slideScore)}, events=${events.size}, terms=${glossaryTerms.size})"
+            summaryReason = "OCR(hud=${"%.2f".format(hudScore)}, slide=${"%.2f".format(slideScore)}, events=${events.size}, terms=${glossaryTerms.size})",
+            embeddedSubtitleBoxes = embeddedBoxes
         )
     }
 }

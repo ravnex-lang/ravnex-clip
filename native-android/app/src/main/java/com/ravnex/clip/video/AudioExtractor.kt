@@ -173,7 +173,9 @@ object AudioExtractor {
         applySoftLimiter: Boolean = true,
         clarityDenoise: Boolean = false,
         audioProcessMode: com.ravnex.clip.model.AudioProcessMode? = null,
-        audioGainDb: Float = 0.0f
+        audioGainDb: Float = 0.0f,
+        isCancelled: () -> Boolean = { false },
+        stallTimeoutMs: Long = 20_000L
     ): Boolean {
         val effectiveMode = audioProcessMode ?: when {
             clarityDenoise -> com.ravnex.clip.model.AudioProcessMode.SPEECH_CLARITY_DENOISE
@@ -185,6 +187,7 @@ object AudioExtractor {
         var encoder: MediaCodec? = null
         var muxer: MediaMuxer? = null
         var muxerStarted = false
+        var aborted = false
         return try {
             extractor.setDataSource(sourcePath)
             val inFmt = extractor.getTrackFormat(audioTrack)
@@ -216,11 +219,24 @@ object AudioExtractor {
             val encInfo = MediaCodec.BufferInfo()
             var inputDone = false
             var decoderDone = false
+            var encoderEosQueued = false
             var encoderDone = false
             var pcmSamplesWritten = 0L
             var lastMuxPts = -1L
+            var lastProgressMs = System.currentTimeMillis()
+            var decEmptyAfterInputTicks = 0
 
             while (!encoderDone) {
+                if (isCancelled()) {
+                    aborted = true
+                    break
+                }
+                if (System.currentTimeMillis() - lastProgressMs > stallTimeoutMs) {
+                    Log.w(TAG, "Audio AAC transcode stalled > ${stallTimeoutMs}ms — aborting cleanly")
+                    aborted = true
+                    break
+                }
+
                 if (!inputDone) {
                     val inIdx = decoder.dequeueInputBuffer(TIMEOUT_US)
                     if (inIdx >= 0) {
@@ -234,12 +250,15 @@ object AudioExtractor {
                             decoder.queueInputBuffer(inIdx, 0, size, ts, 0)
                             extractor.advance()
                         }
+                        lastProgressMs = System.currentTimeMillis()
                     }
                 }
 
                 if (!decoderDone) {
                     val outIdx = decoder.dequeueOutputBuffer(decInfo, TIMEOUT_US)
                     if (outIdx >= 0) {
+                        decEmptyAfterInputTicks = 0
+                        lastProgressMs = System.currentTimeMillis()
                         val eos = (decInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
                         val decBuf = decoder.getOutputBuffer(outIdx)
                         if (decBuf != null && decInfo.size > 0 && decInfo.presentationTimeUs >= startUs) {
@@ -251,7 +270,11 @@ object AudioExtractor {
                             applyAudioDspInPlace(monoOrStereo, mode = effectiveMode, gainDb = audioGainDb)
 
                             var pos = 0
-                            while (pos < monoOrStereo.size) {
+                            while (pos < monoOrStereo.size && !aborted) {
+                                if (isCancelled() || System.currentTimeMillis() - lastProgressMs > stallTimeoutMs) {
+                                    aborted = true
+                                    break
+                                }
                                 val encInIdx = encoder.dequeueInputBuffer(TIMEOUT_US)
                                 if (encInIdx >= 0) {
                                     val encInBuf = encoder.getInputBuffer(encInIdx)!!
@@ -262,36 +285,56 @@ object AudioExtractor {
                                     encoder.queueInputBuffer(encInIdx, 0, chunk, ptsUs, 0)
                                     pcmSamplesWritten += chunk / (2 * outChannels)
                                     pos += chunk
+                                    lastProgressMs = System.currentTimeMillis()
                                 }
-                                drainAacEncoder(encoder, encInfo, muxer, { fmt ->
+                                val drained = drainAacEncoder(encoder, encInfo, muxer, { fmt ->
                                     muxTrack = muxer.addTrack(fmt); muxer.start(); muxerStarted = true
                                 }, { muxTrack }, { muxerStarted }, { p -> lastMuxPts = p }, { lastMuxPts }, { encoderDone = true })
+                                if (drained) lastProgressMs = System.currentTimeMillis()
                             }
                         }
                         decoder.releaseOutputBuffer(outIdx, false)
                         if (eos) {
                             decoderDone = true
-                            val encInIdx = encoder.dequeueInputBuffer(50_000L)
-                            if (encInIdx >= 0) {
-                                val ptsUs = (pcmSamplesWritten * 1_000_000L) / sampleRate
-                                encoder.queueInputBuffer(encInIdx, 0, 0, ptsUs, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
-                            }
+                        }
+                    } else if (outIdx == MediaCodec.INFO_TRY_AGAIN_LATER && inputDone) {
+                        if (++decEmptyAfterInputTicks > 180) {
+                            decoderDone = true
                         }
                     }
                 }
 
-                drainAacEncoder(encoder, encInfo, muxer, { fmt ->
+                // V4.7 CRITICAL DEADLOCK FIX: Keep retrying encoder EOS queuing while draining outputs
+                // so a temporarily full AAC encoder input queue NEVER hangs at %79!
+                if (decoderDone && !encoderEosQueued && !aborted) {
+                    val encInIdx = encoder.dequeueInputBuffer(TIMEOUT_US)
+                    if (encInIdx >= 0) {
+                        val ptsUs = (pcmSamplesWritten * 1_000_000L) / sampleRate
+                        encoder.queueInputBuffer(encInIdx, 0, 0, ptsUs, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                        encoderEosQueued = true
+                        lastProgressMs = System.currentTimeMillis()
+                    }
+                }
+
+                val drained = drainAacEncoder(encoder, encInfo, muxer, { fmt ->
                     muxTrack = muxer.addTrack(fmt); muxer.start(); muxerStarted = true
                 }, { muxTrack }, { muxerStarted }, { p -> lastMuxPts = p }, { lastMuxPts }, { encoderDone = true })
+                if (drained) lastProgressMs = System.currentTimeMillis()
             }
 
             if (muxerStarted) {
-                muxer.stop()
+                runCatching { muxer.stop() }
                 muxerStarted = false
             }
-            outFile.exists() && outFile.length() > 512L
+            if (aborted) {
+                outFile.delete()
+                false
+            } else {
+                outFile.exists() && outFile.length() > 512L
+            }
         } catch (e: Exception) {
             Log.w(TAG, "Audio transcode failed: ${e.message}")
+            runCatching { outFile.delete() }
             false
         } finally {
             runCatching { decoder?.stop() }; runCatching { decoder?.release() }
@@ -312,12 +355,15 @@ object AudioExtractor {
         setLastPts: (Long) -> Unit,
         getLastPts: () -> Long,
         onEos: () -> Unit
-    ) {
+    ): Boolean {
+        var didWork = false
         while (true) {
             val outIdx = encoder.dequeueOutputBuffer(info, 0L)
             if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
                 if (!isStarted()) onFormat(encoder.outputFormat)
+                didWork = true
             } else if (outIdx >= 0) {
+                didWork = true
                 val buf = encoder.getOutputBuffer(outIdx)
                 val isConfig = (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0
                 if (!isConfig && info.size > 0 && buf != null && isStarted()) {
@@ -338,6 +384,7 @@ object AudioExtractor {
                 break
             }
         }
+        return didWork
     }
 
     private fun downmixToMono(pcm: ByteArray, channels: Int): ByteArray {
@@ -355,11 +402,7 @@ object AudioExtractor {
     }
 
     /**
-     * V4 / V4.6 Local PCM Speech-Safe Audio Cleaner, Broadcast Leveler & Soft-Knee Limiter:
-     *  - `ORIGINAL_PASSTHROUGH` with `|gainDb| < 0.05`: exact bit-identical no-op!
-     *  - `SPEECH_NORMALIZE_LIMITER`: DC removal + noise-gated speech leveling + soft-knee limiter (<= 0.96).
-     *  - `SPEECH_CLARITY_DENOISE`: DC removal + ~100 Hz HPF rumble filter + quiet room-hiss attenuation + speech leveling + limiter.
-     *  - `BALANCED_BROADCAST`: DC removal + gentle ~70 Hz HPF + smooth -16 dBFS broadcast leveling + subtle vocal clarity emphasis + tight 0.95 soft-knee limiter.
+     * Local PCM Speech-Safe Audio Cleaner, Broadcast Leveler & Soft-Knee Limiter.
      */
     internal fun applyAudioDspInPlace(
         pcm: ByteArray,
@@ -405,9 +448,9 @@ object AudioExtractor {
         val isBroadcast = mode == com.ravnex.clip.model.AudioProcessMode.BALANCED_BROADCAST
 
         val autoGain = when {
-            isClarity && rms < 0.018 -> 0.58 // Gentle -4.7 dB room-tone hush during silence
-            isBroadcast && rms < 0.015 -> 0.72 // Gentle floor control without pumping
-            isBroadcast && rms >= 0.015 -> (0.158 / rms).coerceIn(0.85, 1.85) // Target ~-16 dBFS broadcast loudness
+            isClarity && rms < 0.018 -> 0.58
+            isBroadcast && rms < 0.015 -> 0.72
+            isBroadcast && rms >= 0.015 -> (0.158 / rms).coerceIn(0.85, 1.85)
             rms in 0.025..0.15 -> (0.16 / rms).coerceIn(1.0, 1.65)
             else -> 1.0
         }
@@ -419,7 +462,7 @@ object AudioExtractor {
         var hpPrevIn = 0.0
         var hpPrevOut = 0.0
         var presencePrev = 0.0
-        val hpAlpha = if (isBroadcast) 0.990 else 0.985 // ~70 Hz (broadcast) or ~100 Hz (clarity) high-pass
+        val hpAlpha = if (isBroadcast) 0.990 else 0.985
 
         for (i in 0 until count) {
             val s = (buf.getShort(i * 2) / 32768.0) - dc
@@ -428,7 +471,6 @@ object AudioExtractor {
                 hpPrevIn = s
                 hpPrevOut = y
                 if (isBroadcast) {
-                    // Subtle +10% speech-presence edge lift (bounded & phase-safe)
                     val hiDelta = y - presencePrev
                     presencePrev = y
                     y + hiDelta * 0.10
@@ -449,11 +491,20 @@ object AudioExtractor {
 
     /**
      * Fast on-device PCM RMS envelope + pause boundary detector for offline intelligent highlight cutting.
+     * V4.7: Adds real progress reporting, cooperative cancellation, and stall watchdog!
      */
-    fun analyzeAudioEnergy(sourcePath: String, durationMs: Long, windowMs: Int = 250): AudioAnalysisResult {
+    fun analyzeAudioEnergy(
+        sourcePath: String,
+        durationMs: Long,
+        windowMs: Int = 250,
+        onProgress: (Float) -> Unit = {},
+        isCancelled: () -> Boolean = { false },
+        stallTimeoutMs: Long = 25_000L
+    ): AudioAnalysisResult {
         val totalWindows = ((durationMs / windowMs).toInt() + 1).coerceIn(1, 24_000)
         val sumSq = DoubleArray(totalWindows)
         val counts = IntArray(totalWindows)
+        val durUs = (durationMs * 1000L).coerceAtLeast(1_000L)
 
         val extractor = MediaExtractor()
         var decoder: MediaCodec? = null
@@ -466,6 +517,7 @@ object AudioExtractor {
                 }
             }
             if (audioTrack < 0) {
+                onProgress(1f)
                 return AudioAnalysisResult(windowMs, FloatArray(totalWindows), emptyList(), false)
             }
             val fmt = extractor.getTrackFormat(audioTrack)
@@ -479,11 +531,17 @@ object AudioExtractor {
             val info = MediaCodec.BufferInfo()
             var inputDone = false
             var outputDone = false
-            // Cap analysis decode iterations so huge files stay responsive (< ~3 seconds).
             var steps = 0
             val maxSteps = 200_000
+            var lastProgressMs = System.currentTimeMillis()
+            var lastReportedFrac = 0f
 
             while (!outputDone && steps < maxSteps) {
+                if (isCancelled()) throw java.util.concurrent.CancellationException("Audio energy analysis cancelled")
+                if (System.currentTimeMillis() - lastProgressMs > stallTimeoutMs) {
+                    Log.w(TAG, "Audio energy analysis stalled > ${stallTimeoutMs}ms — returning partial envelope")
+                    break
+                }
                 steps++
                 if (!inputDone) {
                     val inIdx = decoder.dequeueInputBuffer(TIMEOUT_US)
@@ -498,10 +556,12 @@ object AudioExtractor {
                             decoder.queueInputBuffer(inIdx, 0, size, ts, 0)
                             extractor.advance()
                         }
+                        lastProgressMs = System.currentTimeMillis()
                     }
                 }
                 val outIdx = decoder.dequeueOutputBuffer(info, TIMEOUT_US)
                 if (outIdx >= 0) {
+                    lastProgressMs = System.currentTimeMillis()
                     val eos = (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
                     val buf = decoder.getOutputBuffer(outIdx)
                     if (buf != null && info.size >= 2) {
@@ -511,7 +571,6 @@ object AudioExtractor {
                         val shortBuf = buf.slice().order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
                         val sampleCount = shortBuf.remaining()
                         var localSq = 0.0
-                        // Stride by 4 for 4x speed with identical RMS accuracy
                         var s = 0
                         var sampled = 0
                         while (s < sampleCount) {
@@ -522,11 +581,19 @@ object AudioExtractor {
                         }
                         sumSq[wIdx] += localSq
                         counts[wIdx] += sampled
+                        val frac = (info.presentationTimeUs.toFloat() / durUs.toFloat()).coerceIn(0f, 0.99f)
+                        if (frac - lastReportedFrac >= 0.03f) {
+                            lastReportedFrac = frac
+                            onProgress(frac)
+                        }
                     }
                     decoder.releaseOutputBuffer(outIdx, false)
                     if (eos) outputDone = true
                 }
             }
+            onProgress(1f)
+        } catch (e: java.util.concurrent.CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.w(TAG, "Audio energy analysis failed: ${e.message}")
         } finally {
@@ -548,7 +615,6 @@ object AudioExtractor {
             for (i in rms.indices) rms[i] = (rms[i] / maxRms).coerceIn(0f, 1f)
         }
 
-        // Detect natural pause/silence valleys (< 22% of peak energy) for clean speech-aware cut points.
         val pauses = mutableListOf<Long>()
         var inPause = false
         var pauseStartIdx = 0
@@ -565,15 +631,46 @@ object AudioExtractor {
     }
 
     /**
-     * V4.5+ Decodes a clip interval `[startMs..endMs]` into 16 kHz mono signed 16-bit PCM (`ShortArray`)
+     * V4.7 Pure-Kotlin exact PTS-aligned PCM window assembler (100% JVM unit-testable):
+     * Places each decoded `(ptsUs, monoSamples)` chunk into the exact sample offset relative to
+     * `[windowStartUs, windowEndUs)` — trimming pre-window samples (eliminating ±40-80ms AAC pre-roll drift!)
+     * and zero-padding late-start gaps so MFCC-13 frames align tightly with 25 Hz face crops!
+     */
+    fun alignPcmSegmentToWindow(
+        chunks: List<Pair<Long, ShortArray>>,
+        windowStartUs: Long,
+        windowEndUs: Long,
+        sampleRate: Int
+    ): ShortArray {
+        val sr = sampleRate.coerceAtLeast(8000)
+        val durUs = (windowEndUs - windowStartUs).coerceAtLeast(1_000L)
+        val totalSamples = ((durUs.toDouble() * sr) / 1_000_000.0).toInt().coerceIn(1, 16_000_000)
+        val out = ShortArray(totalSamples)
+        for ((chunkPtsUs, samples) in chunks) {
+            if (samples.isEmpty()) continue
+            val deltaUs = chunkPtsUs - windowStartUs
+            val dstStart = kotlin.math.round((deltaUs.toDouble() * sr) / 1_000_000.0).toInt()
+            val srcStart = if (dstStart < 0) -dstStart else 0
+            val writeStart = dstStart.coerceAtLeast(0)
+            if (srcStart >= samples.size || writeStart >= totalSamples) continue
+            val copyLen = minOf(samples.size - srcStart, totalSamples - writeStart)
+            if (copyLen > 0) {
+                System.arraycopy(samples, srcStart, out, writeStart, copyLen)
+            }
+        }
+        return out
+    }
+
+    /**
+     * Decodes a clip interval `[startMs..endMs]` into exact PTS-aligned 16 kHz mono signed 16-bit PCM (`ShortArray`)
      * for exact MFCC-13 extraction (`MfccExtractor`) and on-device MIT LR-ASD ONNX active speaker inference.
-     * Strictly bounded (<= 180s) and safe on any Android MediaCodec audio stream (AAC/MP3/Opus/PCM).
      */
     fun decodeIntervalTo16kMonoPcm(
         sourcePath: String,
         startMs: Long,
         endMs: Long,
-        maxDurationMs: Long = 180_000L
+        maxDurationMs: Long = 180_000L,
+        isCancelled: () -> Boolean = { false }
     ): ShortArray? {
         val safeStartMs = startMs.coerceAtLeast(0L)
         val safeEndMs = endMs.coerceAtMost(safeStartMs + maxDurationMs)
@@ -601,21 +698,21 @@ object AudioExtractor {
             var channels = if (fmt.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) fmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT) else 1
 
             extractor.selectTrack(audioTrack)
-            extractor.seekTo((startUs - 50_000L).coerceAtLeast(0L), MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+            extractor.seekTo((startUs - 80_000L).coerceAtLeast(0L), MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
 
             decoder = MediaCodec.createDecoderByType(mime)
             decoder.configure(fmt, null, null, 0)
             decoder.start()
 
-            val expectedMonoSamples = ((durMs / 1000.0) * sampleRate).toInt().coerceIn(4000, 12_000_000)
-            var monoBuf = ShortArray(expectedMonoSamples + sampleRate)
-            var monoLen = 0
+            val chunks = ArrayList<Pair<Long, ShortArray>>(256)
+            var totalDecodedSamples = 0
             val info = MediaCodec.BufferInfo()
             var inputDone = false
             var outputDone = false
             var steps = 0
 
             while (!outputDone && steps < 120_000) {
+                if (isCancelled()) throw java.util.concurrent.CancellationException("16kHz PCM decode cancelled")
                 steps++
                 if (!inputDone) {
                     val inIdx = decoder.dequeueInputBuffer(TIMEOUT_US)
@@ -640,34 +737,35 @@ object AudioExtractor {
                 } else if (outIdx >= 0) {
                     val eos = (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
                     val buf = decoder.getOutputBuffer(outIdx)
-                    if (buf != null && info.size >= 2 && info.presentationTimeUs >= startUs - 40_000L && info.presentationTimeUs <= endUs + 40_000L) {
+                    if (buf != null && info.size >= 2 && info.presentationTimeUs >= startUs - 120_000L && info.presentationTimeUs <= endUs + 60_000L) {
                         buf.position(info.offset)
                         buf.limit(info.offset + info.size)
                         val sBuf = buf.slice().order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
                         val frames = sBuf.remaining() / channels.coerceAtLeast(1)
-                        val needed = monoLen + frames
-                        if (needed > monoBuf.size) {
-                            monoBuf = monoBuf.copyOf(maxOf(needed, monoBuf.size * 2))
-                        }
-                        if (channels <= 1) {
-                            for (f in 0 until frames) {
-                                monoBuf[monoLen++] = sBuf.get()
+                        if (frames > 0) {
+                            val monoChunk = ShortArray(frames)
+                            if (channels <= 1) {
+                                sBuf.get(monoChunk, 0, frames)
+                            } else {
+                                for (f in 0 until frames) {
+                                    var acc = 0
+                                    for (c in 0 until channels) acc += sBuf.get().toInt()
+                                    monoChunk[f] = (acc / channels).coerceIn(-32768, 32767).toShort()
+                                }
                             }
-                        } else {
-                            for (f in 0 until frames) {
-                                var acc = 0
-                                for (c in 0 until channels) acc += sBuf.get().toInt()
-                                monoBuf[monoLen++] = (acc / channels).coerceIn(-32768, 32767).toShort()
-                            }
+                            chunks += info.presentationTimeUs to monoChunk
+                            totalDecodedSamples += frames
                         }
                     }
                     decoder.releaseOutputBuffer(outIdx, false)
                     if (eos) outputDone = true
                 }
             }
-            if (monoLen < 160) return null
-            val trimmed = if (monoLen == monoBuf.size) monoBuf else monoBuf.copyOf(monoLen)
-            com.ravnex.clip.ml.MfccExtractor.resampleTo16k(trimmed, sampleRate)
+            if (totalDecodedSamples < 160) return null
+            val aligned = alignPcmSegmentToWindow(chunks, startUs, endUs, sampleRate)
+            com.ravnex.clip.ml.MfccExtractor.resampleTo16k(aligned, sampleRate)
+        } catch (e: java.util.concurrent.CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.w(TAG, "16kHz PCM interval decode failed: ${e.message}")
             null

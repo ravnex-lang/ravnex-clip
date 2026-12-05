@@ -988,23 +988,46 @@ class HighlightAnalyzer(private val orchestrator: AIOrchestrator?) {
         allowCloudVideoUpload: Boolean = false,
         workDir: java.io.File? = null,
         selectionStrategy: com.ravnex.clip.model.ClipSelectionStrategy = com.ravnex.clip.model.ClipSelectionStrategy.CLASSIC_BALANCED,
+        precomputedAudio: AudioAnalysisResult? = null,
+        isCancelled: () -> Boolean = { false },
+        onProgress: (Float, String, Boolean) -> Unit = { _, _, _ -> },
         onStatus: (String) -> Unit = {}
     ): HighlightAnalysisOutcome {
-        onStatus("Tüm videonun ses enerjisi ve konuşma duraklamaları analiz ediliyor…")
-        val audio: AudioAnalysisResult = AudioExtractor.analyzeAudioEnergy(sourcePath, durationMs)
+        if (isCancelled()) throw java.util.concurrent.CancellationException("Highlight analysis cancelled")
+        val audio: AudioAnalysisResult = precomputedAudio ?: run {
+            onStatus("Tüm videonun ses enerjisi ve konuşma duraklamaları analiz ediliyor…")
+            onProgress(0.02f, "Ses enerjisi taranıyor…", false)
+            AudioExtractor.analyzeAudioEnergy(
+                sourcePath = sourcePath,
+                durationMs = durationMs,
+                onProgress = { p ->
+                    onProgress(0.02f + p * 0.23f, "Ses enerjisi analizi (%${(p * 100).toInt()})", false)
+                },
+                isCancelled = isCancelled
+            )
+        }
+        onProgress(0.25f, "Ses analizi tamamlandı", false)
 
+        if (isCancelled()) throw java.util.concurrent.CancellationException("Highlight analysis cancelled")
         val shotIndex: SourceShotIndex? = precomputedShotIndex ?: run {
             onStatus("Tüm videonun gerçek sahne kesimleri indeksleniyor…")
+            onProgress(0.26f, "Sahne kesimleri taranıyor…", false)
             runCatching {
                 ShotDetectionEngine().scanFullSource(
                     sourcePath = sourcePath,
                     sourceFingerprint = sourceFingerprint,
-                    durationMs = durationMs
+                    durationMs = durationMs,
+                    onProgress = { p ->
+                        onProgress(0.26f + p * 0.29f, "Sahne indeksleme (%${(p * 100).toInt()})", false)
+                    },
+                    isCancelled = isCancelled
                 )
             }.onFailure {
+                if (it is java.util.concurrent.CancellationException) throw it
                 Log.w(TAG, "Full-source ShotDetectionEngine fallback: ${it.message}")
             }.getOrNull()
         }
+        onProgress(0.56f, "Sahne indeksi hazır (${shotIndex?.shots?.size ?: 1} çekim)", false)
 
         val sceneCuts: List<Long> = if (shotIndex != null && shotIndex.shots.size > 1) {
             shotIndex.cutTimestampsMs
@@ -1012,8 +1035,10 @@ class HighlightAnalyzer(private val orchestrator: AIOrchestrator?) {
             detectCoarseSceneCutsFallback(sourcePath, durationMs)
         }
 
+        if (isCancelled()) throw java.util.concurrent.CancellationException("Highlight analysis cancelled")
         val finalSegments = if (selectionStrategy == com.ravnex.clip.model.ClipSelectionStrategy.CHRONOLOGICAL_SERIES) {
             onStatus("Kaynak video doğal sınırlarda ardışık kronolojik bölümlere ayrılıyor…")
+            onProgress(0.75f, "Ardışık kronolojik bölümler hesaplanıyor…", false)
             HighlightSelectionMath.selectContiguousChronologicalSeries(
                 durationMs = durationMs,
                 minSec = minSec,
@@ -1026,6 +1051,7 @@ class HighlightAnalyzer(private val orchestrator: AIOrchestrator?) {
                 allowOutOfRangeShortSource = allowOutOfRangeShortSource
             )
         } else {
+            onProgress(0.60f, "Yerel aday puanlama hesaplanıyor…", false)
             val offlineSegments = HighlightSelectionMath.selectOfflineHighlights(
                 durationMs = durationMs,
                 minSec = minSec,
@@ -1064,6 +1090,10 @@ class HighlightAnalyzer(private val orchestrator: AIOrchestrator?) {
                     visualPreAnalysis = visualPreAnalysis,
                     allowCloudVideoUpload = allowCloudVideoUpload,
                     workDir = workDir,
+                    isCancelled = isCancelled,
+                    onProgress = { frac, detail, indet ->
+                        onProgress(0.62f + frac * 0.34f, detail, indet)
+                    },
                     onStatus = onStatus
                 )
             } else {
@@ -1071,6 +1101,7 @@ class HighlightAnalyzer(private val orchestrator: AIOrchestrator?) {
             }
         }
 
+        onProgress(0.97f, "Klip sınırları doğrulanıyor…", false)
         // Final mandatory ClipBoundaryValidator gate before turning into ClipCandidates
         val validatedFinal = ClipBoundaryValidator.validateBatch(
             candidates = finalSegments.map {
@@ -1115,6 +1146,7 @@ class HighlightAnalyzer(private val orchestrator: AIOrchestrator?) {
                 subtitleStyle = subtitleStyle
             )
         }
+        onProgress(1.0f, "${clips.size} klip seçildi", false)
         return HighlightAnalysisOutcome(clips = clips, audioAnalysis = audio, sourceShotIndex = shotIndex)
     }
 
@@ -1132,6 +1164,8 @@ class HighlightAnalyzer(private val orchestrator: AIOrchestrator?) {
         visualPreAnalysis: com.ravnex.clip.crop.SourceVisualPreAnalysis? = null,
         allowCloudVideoUpload: Boolean = false,
         workDir: java.io.File? = null,
+        isCancelled: () -> Boolean = { false },
+        onProgress: (Float, String, Boolean) -> Unit = { _, _, _ -> },
         onStatus: (String) -> Unit
     ): List<RawHighlightSegment> {
         val orch = orchestrator ?: return offlineFallback
@@ -1142,7 +1176,10 @@ class HighlightAnalyzer(private val orchestrator: AIOrchestrator?) {
             var primaryModelUsed = ""
 
             if (windows.size <= 1) {
-                onStatus("AI tüm video transkriptinden en anlamlı $requestedCount klibi seçiyor…")
+                if (isCancelled()) throw java.util.concurrent.CancellationException("AI highlight cancelled")
+                val msg = "AI tüm video transkriptinden en anlamlı $requestedCount klibi seçiyor…"
+                onStatus(msg)
+                onProgress(0.10f, "Harici AI yanıtı bekleniyor…", true)
                 val prompt = AIOrchestrator.buildHighlightPrompt(
                     transcript = windows.first().formattedText,
                     durationMs = durationMs,
@@ -1158,10 +1195,14 @@ class HighlightAnalyzer(private val orchestrator: AIOrchestrator?) {
                 allProposals += AIOrchestrator.parseHighlightResponse(
                     res.text, durationMs, minSec, maxSec, allowOutOfRangeShortSource
                 )
+                onProgress(0.65f, "AI ilk adayları döndürdü (${allProposals.size})", false)
             } else {
                 val perWinTarget = (if (windows.size <= 4) 3 else 2).coerceAtLeast(2)
                 for (win in windows) {
-                    onStatus("Tüm video analizi — Bölüm ${win.index + 1}/${windows.size} (${win.startMs / 60000}dk–${win.endMs / 60000}dk)…")
+                    if (isCancelled()) throw java.util.concurrent.CancellationException("AI highlight cancelled")
+                    val msg = "Tüm video analizi — Bölüm ${win.index + 1}/${windows.size} (${win.startMs / 60000}dk–${win.endMs / 60000}dk)…"
+                    onStatus(msg)
+                    onProgress((win.index.toFloat() / windows.size.coerceAtLeast(1)) * 0.65f, msg, true)
                     val prompt = AIOrchestrator.buildHighlightPrompt(
                         transcript = win.formattedText,
                         durationMs = durationMs,
@@ -1181,12 +1222,12 @@ class HighlightAnalyzer(private val orchestrator: AIOrchestrator?) {
                             res.text, durationMs, minSec, maxSec, allowOutOfRangeShortSource
                         )
                     }
+                    onProgress(((win.index + 1f) / windows.size.coerceAtLeast(1)) * 0.65f, "Bölüm ${win.index + 1}/${windows.size} tamamlandı", false)
                 }
             }
 
             if (allProposals.isEmpty()) return offlineFallback
 
-            // Pass 1 strict validation via ClipBoundaryValidator
             var refined = filterAndValidateProposals(
                 proposals = allProposals,
                 cues = cues,
@@ -1198,9 +1239,9 @@ class HighlightAnalyzer(private val orchestrator: AIOrchestrator?) {
             )
             if (refined.isEmpty()) return offlineFallback
 
-            // Pass 2 global verification ALSO strictly validated through ClipBoundaryValidator (fixes V4.1 leak!)
             var verifiedSuffix = ""
-            if (refined.size > requestedCount || orch.orderedPermittedProviders(Task.CONTENT_ANALYSIS).size >= 2) {
+            if (!isCancelled() && (refined.size > requestedCount || orch.orderedPermittedProviders(Task.CONTENT_ANALYSIS).size >= 2)) {
+                onProgress(0.72f, "AI 2. tur doğrulama bekleniyor…", true)
                 val topCandidates = refined.sortedByDescending { it.score }.take((requestedCount * 2).coerceAtMost(8))
                 val reviewResult = runSecondPassVerification(
                     orch = orch,
@@ -1218,6 +1259,7 @@ class HighlightAnalyzer(private val orchestrator: AIOrchestrator?) {
                     workDir = workDir,
                     onStatus = onStatus
                 )
+                onProgress(0.95f, "Doğrulama tamamlandı", false)
                 if (reviewResult != null) {
                     val reviewedRefined = filterAndValidateProposals(
                         proposals = reviewResult.first,
@@ -1248,6 +1290,8 @@ class HighlightAnalyzer(private val orchestrator: AIOrchestrator?) {
                 maxSec = maxSec,
                 allowOutOfRangeShortSource = allowOutOfRangeShortSource
             )
+        } catch (e: java.util.concurrent.CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.w(TAG, "AI highlight selection failed, falling back honestly to local analysis: ${ModelCatalogParser.redactSecrets(e.message.orEmpty())}")
             offlineFallback

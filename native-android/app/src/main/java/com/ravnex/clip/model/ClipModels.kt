@@ -392,7 +392,7 @@ enum class InterpolationMode {
     MANUAL
 }
 
-/** V4.6 Ready-to-use Director Tracking Profiles mapped onto SmartCropSettings (preserves classic V4.5.2!). */
+/** Director Tracking Profiles mapped onto SmartCropSettings (general purpose names; legacy IDs preserved). */
 enum class TrackingProfile(
     val id: String,
     val labelTr: String,
@@ -406,43 +406,49 @@ enum class TrackingProfile(
 ) {
     CLASSIC_SAFE(
         "classic_safe",
-        "Klasik Kararlı (V4.5.2)",
-        "V4.5.2 doğrulanmış varsayılan ayarlar: dengeli hız, güvenli yüz payı ve düşük titreşim",
+        "Kararlı (Varsayılan)",
+        "Dengeli takip hızı, güvenli yüz kenar payı ve düşük kamera titreşimi",
         trackingSpeed = 1.0f, maxAutoZoom = 1.25f, faceSafeMargin = 0.36f,
-        transitionSmoothness = 0.55f, maxPanSpeedPerSec = 0.36f, editMode = DirectorEditMode.PRO_DIRECTOR
+        transitionSmoothness = 0.55f, maxPanSpeedPerSec = 0.42f, editMode = DirectorEditMode.PRO_DIRECTOR
     ),
     CINEMA_CALM(
         "cinema_calm",
         "Sakin / Tripod Öncelikli",
         "Daha geniş yüz payı, sınırlı zoom ve sakin kamera hareketi (yüz kesilmesini azaltır)",
         trackingSpeed = 0.72f, maxAutoZoom = 1.14f, faceSafeMargin = 0.42f,
-        transitionSmoothness = 0.78f, maxPanSpeedPerSec = 0.25f, editMode = DirectorEditMode.PRO_DIRECTOR
+        transitionSmoothness = 0.78f, maxPanSpeedPerSec = 0.28f, editMode = DirectorEditMode.PRO_DIRECTOR
     ),
     DYNAMIC_PRO(
         "dynamic_pro",
-        "Gelişmiş Dinamik Takip",
-        "Hızlı hareketli sahneler ve dinamik konuşmacı geçişleri için çevik takip",
-        trackingSpeed = 1.25f, maxAutoZoom = 1.32f, faceSafeMargin = 0.34f,
-        transitionSmoothness = 0.42f, maxPanSpeedPerSec = 0.48f, editMode = DirectorEditMode.SPEAKER_CUT
+        "Dinamik Takip",
+        "Hızlı hareketli sahneler ve çevik konuşmacı geçişleri için yüksek tepkili takip",
+        trackingSpeed = 1.28f, maxAutoZoom = 1.32f, faceSafeMargin = 0.34f,
+        transitionSmoothness = 0.40f, maxPanSpeedPerSec = 0.56f, editMode = DirectorEditMode.SPEAKER_CUT
     ),
     CUSTOM(
         "custom",
         "Özel İnce Ayar",
         "Kullanıcının belirlediği özel hız, yumuşaklık, zoom ve kenar payı",
         trackingSpeed = 1.0f, maxAutoZoom = 1.25f, faceSafeMargin = 0.36f,
-        transitionSmoothness = 0.55f, maxPanSpeedPerSec = 0.36f, editMode = DirectorEditMode.PRO_DIRECTOR
+        transitionSmoothness = 0.55f, maxPanSpeedPerSec = 0.42f, editMode = DirectorEditMode.PRO_DIRECTOR
     );
 
     companion object {
-        fun fromIdOrName(value: String?): TrackingProfile =
-            entries.firstOrNull { it.id.equals(value, ignoreCase = true) || it.name.equals(value, ignoreCase = true) }
+        fun fromIdOrName(value: String?): TrackingProfile {
+            if (value.isNullOrBlank()) return CLASSIC_SAFE
+            val norm = value.trim().lowercase()
+            if (norm == "stable" || norm == "kararli" || norm == "classic" || norm == "v452_safe") {
+                return CLASSIC_SAFE
+            }
+            return entries.firstOrNull { it.id.equals(norm, ignoreCase = true) || it.name.equals(norm, ignoreCase = true) }
                 ?: CLASSIC_SAFE
+        }
     }
 }
 
 /**
- * V4.6 Output Production Ordering (§6.A) — strictly decoupled from highlight selection strategy!
- *  - RECOMMENDED preserves existing V4.5.2 ranking order by default.
+ * Output Production Ordering — strictly decoupled from highlight selection strategy!
+ *  - RECOMMENDED preserves ranked potential order by default.
  *  - CHRONOLOGICAL sorts selected clips strictly by real source startMs (oldest -> newest) with deterministic tie-break.
  *  - SHUFFLED deterministically permutes quality-validated candidates using a persisted per-job seed (stable across retry/resume!).
  */
@@ -459,10 +465,10 @@ enum class ClipOrderMode(val id: String, val labelTr: String, val descTr: String
 }
 
 /**
- * V4.6 Clip Selection Strategy (§6.A & §6.B) — extends existing classic selection without removing it!
+ * Clip Selection Strategy — extends balanced selection without removing existing modes.
  */
 enum class ClipSelectionStrategy(val id: String, val labelTr: String, val descTr: String) {
-    CLASSIC_BALANCED("classic", "Klasik Dengeli (Mevcut)", "V4.5.2 çok faktörlü ses+sahne+OCR dengeli klip seçimi"),
+    CLASSIC_BALANCED("classic", "Dengeli (Varsayılan)", "Çok faktörlü ses, sahne ve ekran metni dengeli klip seçimi"),
     CONTEXTUAL_NARRATIVE("narrative", "Bağlamsal Anlatı", "Tamamlanmış düşünce, güçlü giriş-gelişme-kapanış ve cümle bütünlüğüne öncelik"),
     ACTION_GAMING("action_gaming", "Aksiyon / Oyun Odaklı", "Ekran olayları (OCR), görsel hareket zirveleri ve enerji patlamalarına öncelik"),
     SPEECH_PODCAST("speech_podcast", "Konuşma / Podcast Odaklı", "Kesintisiz konuşma yoğunluğu, doğal duraklama ve konuşmacı vurgusuna öncelik"),
@@ -475,7 +481,7 @@ enum class ClipSelectionStrategy(val id: String, val labelTr: String, val descTr
     }
 }
 
-/** V4 / V4.2 / V4.5.2 / V4.6 Fine Smart Crop & AI Director Tuning Controls (Sections 4, 5, 6, 8, 9, 13). */
+/** Fine Smart Crop & AI Director Tuning Controls. */
 data class SmartCropSettings(
     /** Sensitivity [0.5..1.5]: lower = calmer/wider deadband, higher = more responsive tracking. */
     val trackingSpeed: Float = 1.0f,
@@ -485,29 +491,29 @@ data class SmartCropSettings(
     val faceSafeMargin: Float = 0.36f,
     /** When true, freezes horizontal/vertical crop at manualFocusX/Y across the clip. */
     val lockManualFraming: Boolean = false,
-    /** V4.2 Director editorial cutting/tracking behavior. */
+    /** Director editorial cutting/tracking behavior. */
     val editMode: DirectorEditMode = DirectorEditMode.PRO_DIRECTOR,
-    /** V4.2 Split-screen orientation or opt-out control (DISABLED forbids ALL app-created multi-panel layouts!). */
+    /** Split-screen orientation or opt-out control (DISABLED forbids ALL app-created multi-panel layouts!). */
     val splitPreference: SplitPreference = SplitPreference.AUTO,
-    /** V4.2 Blur background opt-out control (never blurs when DISABLED). */
+    /** Blur background opt-out control (never blurs when DISABLED). */
     val blurPolicy: BlurPolicy = BlurPolicy.AUTO,
-    /** V4.2 Optional in-app diagnostics panel toggle (NEVER burns debug overlay into exported MP4!). */
+    /** Optional in-app diagnostics panel toggle (NEVER burns debug overlay into exported MP4!). */
     val showDiagnosticsPanel: Boolean = false,
-    /** V4.5.2 Independent Gaming + Webcam panel opt-in/out (strictly subordinated to SplitPreference.DISABLED). */
+    /** Independent Gaming + Webcam panel opt-in/out (strictly subordinated to SplitPreference.DISABLED). */
     val gamingWebcamPreference: GamingWebcamPreference = GamingWebcamPreference.AUTO,
-    /** V4.5+ Gaming+Webcam panel layout preference (default: AUTO_TOP_CAM). */
+    /** Gaming+Webcam panel layout preference (default: AUTO_TOP_CAM). */
     val gamingPanelStyle: com.ravnex.clip.director.GamingPanelStyle = com.ravnex.clip.director.GamingPanelStyle.AUTO_TOP_CAM,
-    /** V4.5+ Optional user-drawn manual webcam & gameplay ROI (scoped strictly to manualRoiSourceFingerprint). */
+    /** Optional user-drawn manual webcam & gameplay ROI (scoped strictly to manualRoiSourceFingerprint). */
     val manualWebcamRoi: NormalizedCropRect? = null,
     val manualGameRoi: NormalizedCropRect? = null,
     val manualRoiSourceFingerprint: String = "",
-    /** V4.6 Ready-made tracking profile (CLASSIC_SAFE matches exact V4.5.2 behavior). */
+    /** Ready-made tracking profile (CLASSIC_SAFE = "Kararlı (Varsayılan)"). */
     val trackingProfile: TrackingProfile = TrackingProfile.CLASSIC_SAFE,
-    /** V4.6 Camera motion smoothness [0.20..0.95] (higher = calmer One-Euro low-pass filtering; default 0.55 matches V4.5.2). */
+    /** Camera motion smoothness [0.20..0.95] (higher = calmer One-Euro low-pass filtering). */
     val transitionSmoothness: Float = 0.55f,
-    /** V4.6 Max horizontal pan speed in normalized frame width/sec [0.18..0.60] (default 0.36 matches V4.5.2). */
-    val maxPanSpeedPerSec: Float = 0.36f,
-    /** V4.6 Adjustable webcam panel height/size ratio in gaming split/PiP [0.22..0.42] (default 0.31 matches V4.5.2). */
+    /** Max horizontal pan speed in normalized frame width/sec [0.18..0.75]. */
+    val maxPanSpeedPerSec: Float = 0.42f,
+    /** Adjustable webcam panel height/size ratio in gaming split/PiP [0.22..0.42]. */
     val webcamScaleFraction: Float = 0.31f
 ) {
     fun withProfile(profile: TrackingProfile): SmartCropSettings =
@@ -538,36 +544,38 @@ data class CropKeyframe(
     /** Optional detected primary face box extents (normalized) used to enforce uncut face margins! */
     val primaryFaceW: Float = 0f,
     val primaryFaceH: Float = 0f,
-    /** V4.1 Per-scene concrete render mode (enables scene-by-scene switching without stuck BLUR_BG/SPLIT_SCREEN). */
+    /** Per-scene concrete render mode (enables scene-by-scene switching without stuck BLUR_BG/SPLIT_SCREEN). */
     val activeMode: CropMode? = null,
-    /** V4.1 Secondary subject face box extents (protects Speaker B / webcam from panel boundary slicing). */
+    /** Secondary subject face box extents (protects Speaker B / webcam from panel boundary slicing). */
     val secondaryFaceW: Float = 0f,
     val secondaryFaceH: Float = 0f,
-    /** V4.1 Explicit split orientation when activeMode == SPLIT_SCREEN (true = Top/Bottom; false = Left/Right). */
+    /** Explicit split orientation when activeMode == SPLIT_SCREEN (true = Top/Bottom; false = Left/Right). */
     val splitStackedVertical: Boolean? = null,
-    /** V4.1 Tight safe foreground source ROI used by Smart BLUR_BG to maximize sharp area without cropping subjects. */
+    /** Tight safe foreground source ROI used by Smart BLUR_BG to maximize sharp area without cropping subjects. */
     val fgLeft: Float = 0f,
     val fgTop: Float = 0f,
     val fgWidth: Float = 1f,
     val fgHeight: Float = 1f,
-    /** V4.1 Scene telemetry (zero PII): scene index, confidence [0..1], and concise decision reason. */
+    /** Scene telemetry (zero PII): scene index, confidence [0..1], and concise decision reason. */
     val sceneId: Int = 0,
     val confidence: Float = 1f,
     val decisionReason: String = "",
-    /** V4.2 Exact clip-local source presentation timestamp in microseconds (-1L falls back to timeMs * 1000L). */
+    /** Exact clip-local source presentation timestamp in microseconds (-1L falls back to timeMs * 1000L). */
     val ptsUs: Long = -1L,
-    /** V4.2 Layout segment identifier: interpolation is STRICTLY FORBIDDEN whenever sceneId or layoutId differs! */
+    /** Layout segment identifier: interpolation is STRICTLY FORBIDDEN whenever sceneId or layoutId differs! */
     val layoutId: Int = 0,
-    /** V4.2 Explicit interpolation rule at this keyframe boundary (STEP_HOLD on every shot/layout/virtual-cut boundary). */
+    /** Explicit interpolation rule at this keyframe boundary (STEP_HOLD on every shot/layout/virtual-cut boundary). */
     val interpolation: InterpolationMode = if (isSceneCut) InterpolationMode.STEP_HOLD else InterpolationMode.SMOOTH,
-    /** V4.2 Fraction [0..1] of output pixels occupied by sharp foreground content (1.0 for full-bleed modes). */
+    /** Fraction [0..1] of output pixels occupied by sharp foreground content (1.0 for full-bleed modes). */
     val sharpAreaRatio: Float = 1f,
-    /** V4.5+ Explicit verified panel source/dest rects & mask shape (Single Source of Truth for Renderer!). */
+    /** Explicit verified panel source/dest rects & mask shape (Single Source of Truth for Renderer!). */
     val camSourceRect: NormalizedCropRect? = null,
     val camDestRect: NormalizedCropRect? = null,
     val camMaskShape: com.ravnex.clip.director.OverlayMaskShape = com.ravnex.clip.director.OverlayMaskShape.NONE,
     val gameSourceRect: NormalizedCropRect? = null,
-    val gameDestRect: NormalizedCropRect? = null
+    val gameDestRect: NormalizedCropRect? = null,
+    /** V4.7 Persistent active content area excluding baked-in source black letterbox/pillarbox bars (null = full 0..1). */
+    val activeContentRect: NormalizedCropRect? = null
 ) {
     val effectivePtsUs: Long get() = if (ptsUs >= 0L) ptsUs else timeMs * 1000L
 }
@@ -586,7 +594,7 @@ data class CropQualityMetrics(
     val splitSeamViolationCount: Int = 0,
     val splitDuplicateViolationCount: Int = 0,
     val fallbackWarningTr: String? = null,
-    /** V4.2 Director diagnostics & precision telemetry. */
+    /** Director diagnostics & precision telemetry. */
     val detectedShotCount: Int = 1,
     val hardCutCount: Int = 0,
     val dissolveCount: Int = 0,
@@ -595,17 +603,23 @@ data class CropQualityMetrics(
     val avgSharpAreaRatio: Float = 1f,
     val crossShotLeakCount: Int = 0,
     val directorSummaryTr: String = "",
-    /** V4.5+ Active Speaker model backend, detected content category & webcam ROI telemetry. */
+    /** Active Speaker model backend, detected content category & webcam ROI telemetry. */
     val asdBackendTag: String = "AV-Heuristic",
     val detectedContentSummary: String = "",
     val webcamDetected: Boolean = false,
     val qualityGateRepairs: Int = 0,
-    /** V4.5.2 Honest inference execution telemetry (strictly separates model load vs real inference windows!). */
+    /** Honest inference execution telemetry (strictly separates model load vs real inference windows!). */
     val asdWindowsAttempted: Int = 0,
     val asdWindowsSucceeded: Int = 0,
     val asdWindowsFailed: Int = 0,
     val asdEffectiveFps: Float = 0f,
-    val staticDecorTracksRejected: Int = 0
+    val staticDecorTracksRejected: Int = 0,
+    /** V4.7 Separated editorial framing quality score [0..1] (independent of faceInFrameRatio!). */
+    val framingQualityScore: Float = 1f,
+    val faceClipViolationsRepaired: Int = 0,
+    val unfitMultiSubjectIntervals: Int = 0,
+    val sourceBlackBarDetected: Boolean = false,
+    val asdInferenceMs: Long = 0L
 )
 
 data class NormalizedCropRect(
@@ -786,6 +800,19 @@ enum class LanguageOption(
     }
 }
 
+/** V4.7 Customizable safe anchor corner for opt-in Part badge overlay. */
+enum class PartBadgePosition(val id: String, val labelTr: String) {
+    TOP_LEFT("top_left", "Sol Üst"),
+    TOP_RIGHT("top_right", "Sağ Üst"),
+    BOTTOM_LEFT("bottom_left", "Sol Alt");
+
+    companion object {
+        fun fromIdOrName(value: String?): PartBadgePosition =
+            entries.firstOrNull { it.id.equals(value, ignoreCase = true) || it.name.equals(value, ignoreCase = true) }
+                ?: TOP_LEFT
+    }
+}
+
 data class SubtitleStyle(
     val enabled: Boolean = true,
     val preset: SubtitlePreset = SubtitlePreset.MODERN_BOLD,
@@ -818,7 +845,14 @@ data class SubtitleStyle(
     /** Applies subtle speaker tint ONLY when reliable speakerLabel exists (never invents fake speaker IDs). */
     val speakerColorCoding: Boolean = false,
     val translationMode: TranslationDisplayMode = TranslationDisplayMode.ORIGINAL_ONLY,
-    val customPresetName: String? = null
+    val customPresetName: String? = null,
+    /** V4.7 Automatically shift non-locked RAVNEX subtitles out of detected embedded source subtitle bands. */
+    val avoidEmbeddedSubtitles: Boolean = true,
+    /** V4.7 Opt-in Part badge position & style (only used when ClipCandidate.burnPartBadgeOnVideo == true). */
+    val partBadgePosition: PartBadgePosition = PartBadgePosition.TOP_LEFT,
+    val partBadgeSizeScale: Float = 1.0f,
+    val partBadgeTextColor: Int = Color.WHITE,
+    val partBadgeBgColor: Int = Color.rgb(14, 16, 26)
 ) {
     /** Unified 4-mode projection backed directly by `(enabled, translationMode)` (zero parallel state). */
     val outputMode: SubtitleOutputMode

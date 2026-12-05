@@ -77,6 +77,11 @@ class SubtitleStyleStore(context: Context) {
             .put("wordBox", s.highlightBoxActiveWord)
             .put("spkColor", s.speakerColorCoding)
             .put("trMode", s.translationMode.name)
+            .put("avoidEmbedded", s.avoidEmbeddedSubtitles)
+            .put("partBadgePos", s.partBadgePosition.id)
+            .put("partBadgeScale", s.partBadgeSizeScale.toDouble())
+            .put("partBadgeTextColor", s.partBadgeTextColor)
+            .put("partBadgeBgColor", s.partBadgeBgColor)
 
         fun fromJson(o: JSONObject, customName: String? = null): SubtitleStyle = SubtitleStyle(
             enabled = o.optBoolean("enabled", true),
@@ -101,7 +106,12 @@ class SubtitleStyleStore(context: Context) {
             highlightBoxActiveWord = o.optBoolean("wordBox", false),
             speakerColorCoding = o.optBoolean("spkColor", false),
             translationMode = runCatching { TranslationDisplayMode.valueOf(o.optString("trMode")) }.getOrDefault(TranslationDisplayMode.ORIGINAL_ONLY),
-            customPresetName = customName
+            customPresetName = customName,
+            avoidEmbeddedSubtitles = o.optBoolean("avoidEmbedded", true),
+            partBadgePosition = com.ravnex.clip.model.PartBadgePosition.fromIdOrName(o.optString("partBadgePos", "top_left")),
+            partBadgeSizeScale = o.optDouble("partBadgeScale", 1.0).toFloat().coerceIn(0.75f, 1.45f),
+            partBadgeTextColor = o.optInt("partBadgeTextColor", android.graphics.Color.WHITE),
+            partBadgeBgColor = o.optInt("partBadgeBgColor", android.graphics.Color.rgb(14, 16, 26))
         )
     }
 }

@@ -77,8 +77,10 @@ data class ClipRenderRequest(
     val allowMultiPanel: Boolean = true,
     val allowGamingWebcamPanel: Boolean = true,
     val allowBlurBackground: Boolean = true,
-    /** V4.6 Opt-in Part badge burned on video top-left ONLY when non-blank (default null = never drawn). */
-    val partBadgeLabel: String? = null
+    /** Opt-in Part badge burned on video ONLY when non-blank (default null = never drawn). */
+    val partBadgeLabel: String? = null,
+    /** V4.7 Optional live frame/PTS progress telemetry callback (`renderedFrames, totalFrames, currentSec`). */
+    val onFrameTelemetry: ((Int, Int, Float) -> Unit)? = null
 )
 
 /**
@@ -346,8 +348,13 @@ class ClipRenderEngine {
                         applySoftLimiter = useLimiter,
                         clarityDenoise = useClarity,
                         audioProcessMode = req.audioProcessMode,
-                        audioGainDb = req.audioGainDb
+                        audioGainDb = req.audioGainDb,
+                        isCancelled = { cancelled }
                     )
+                    if (cancelled) {
+                        tmpAac.delete()
+                        return ClipRenderResult(false, null, errorMessage = "İşlem iptal edildi.")
+                    }
                     if (okTranscode) {
                         tempTranscodedAudio = tmpAac
                         val probeEx = MediaExtractor()
@@ -365,7 +372,6 @@ class ClipRenderEngine {
                             runCatching { probeEx.release() }
                         }
                     } else if (canPassthroughAac) {
-                        // Safe fallback to AAC passthrough if DSP transcode failed on an exotic audio codec
                         tmpAac.delete()
                         audioSourcePath = req.sourcePath
                         audioSourceTrack = aTrack
@@ -414,7 +420,6 @@ class ClipRenderEngine {
                 setInteger(MediaFormat.KEY_COLOR_STANDARD, MediaFormat.COLOR_STANDARD_BT709)
                 setInteger(MediaFormat.KEY_COLOR_TRANSFER, MediaFormat.COLOR_TRANSFER_SDR_VIDEO)
                 setInteger(MediaFormat.KEY_COLOR_RANGE, MediaFormat.COLOR_RANGE_LIMITED)
-                // Offline non-realtime priority (1) prevents mobile HW encoders from dropping quality for low-latency streaming
                 setInteger(MediaFormat.KEY_PRIORITY, 1)
                 if (useCbrForManual) {
                     setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR)
@@ -439,7 +444,6 @@ class ClipRenderEngine {
             val encoderInputSurface = encoder.createInputSurface()
             encoder.start()
 
-            // Initialize EGL14 context + GLES20 shaders bound to encoder's Surface on THIS worker thread.
             eglHelper = EglRenderSession(encoderInputSurface, outW, outH, req.subtitleStyle, req.faceSafeMargin)
             val preparedCues = eglHelper.prepareCues(req.subtitles)
             val oesTexId = eglHelper.oesTextureId
@@ -462,7 +466,6 @@ class ClipRenderEngine {
             partFile = tmpPart
             val activeMuxer = MediaMuxer(tmpPart.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
             muxer = activeMuxer
-            // Pixels are rendered strictly upright into outW x outH so orientationHint is ALWAYS 0.
             activeMuxer.setOrientationHint(0)
             var muxVideoTrack = -1
             var muxAudioTrack = -1
@@ -488,6 +491,10 @@ class ClipRenderEngine {
             var gpuSafetyFallbackCount = 0
             var crossShotSyncMismatchCount = 0
             var policyGuardFallbackCount = 0
+            var renderStalledError: String? = null
+            var lastActivityMs = System.currentTimeMillis()
+            val renderStallTimeoutMs = 25_000L
+
             val safeFallbackCropMode = when {
                 req.cropMode == CropMode.SPLIT_SCREEN && !req.allowMultiPanel -> CropMode.FACE_TRACK
                 req.cropMode == CropMode.GAMING_FACECAM && (!req.allowMultiPanel || !req.allowGamingWebcamPanel) -> CropMode.OBJECT_TRACK
@@ -495,7 +502,6 @@ class ClipRenderEngine {
                 else -> req.cropMode
             }
 
-            // Known shot/hard-cut boundaries (clip-relative microseconds) for cut-aligned CFR frame switching
             val timeline = req.cropTimeline
             val cutBoundariesUs: LongArray = if (timeline != null && timeline.shots.size > 1) {
                 timeline.shots.drop(1).map { it.startPtsUs }.toLongArray()
@@ -516,7 +522,13 @@ class ClipRenderEngine {
                     runCatching { encoder.signalEndOfInputStream() }
                 }
                 var eosEmptyTries = 0
+                val eosStartMs = System.currentTimeMillis()
                 while (true) {
+                    if (cancelled) break
+                    if (endOfStream && System.currentTimeMillis() - eosStartMs > 18_000L) {
+                        Log.w(TAG, "Encoder EOS drain exceeded 18s — breaking cleanly")
+                        break
+                    }
                     val outIdx = encoder.dequeueOutputBuffer(encInfo, if (endOfStream) TIMEOUT_US else 0L)
                     when {
                         outIdx == MediaCodec.INFO_TRY_AGAIN_LATER -> {
@@ -526,6 +538,7 @@ class ClipRenderEngine {
                         }
                         outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
                             eosEmptyTries = 0
+                            lastActivityMs = System.currentTimeMillis()
                             if (!muxerStarted) {
                                 muxVideoTrack = activeMuxer.addTrack(encoder.outputFormat)
                                 if (muxAudioFormat != null) {
@@ -537,6 +550,7 @@ class ClipRenderEngine {
                         }
                         outIdx >= 0 -> {
                             eosEmptyTries = 0
+                            lastActivityMs = System.currentTimeMillis()
                             val buf = encoder.getOutputBuffer(outIdx)
                             val isConfig = (encInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0
                             if (!isConfig && encInfo.size > 0 && buf != null && muxerStarted) {
@@ -559,9 +573,6 @@ class ClipRenderEngine {
                 }
             }
 
-            // V4.2 GOLDEN INVARIANT: Crop pose is ALWAYS evaluated at `loadedRelPtsUs` — the EXACT decoded
-            // source PTS of the texture currently bound on `oesTextureId`! Subtitles & mux PTS use `outTUs`.
-            // V4.5.2 LAST-LINE POLICY GUARD: Every frame passes through `resolveSafeRenderFrame` BEFORE OpenGL draw!
             fun emitFrameAt(frameIndex: Int) {
                 val outTUs = outTimeUs(frameIndex)
                 val outTMs = outTUs / 1000L
@@ -582,6 +593,10 @@ class ClipRenderEngine {
                 if (resolvedShotId != expectedShotId) {
                     crossShotSyncMismatchCount++
                 }
+
+                // V4.7 Dimensity/Mali Surface-Buffer Backpressure Protection:
+                // Drain any pending encoder output BEFORE submitting a new EGL frame AND right after swapBuffers!
+                drainEncoder(false)
 
                 val gpuFallbackHit = eglHelper.drawFrame(
                     stMatrix = stMatrix,
@@ -618,20 +633,27 @@ class ClipRenderEngine {
                 eglHelper.setPresentationTime(outTUs * 1000L)
                 eglHelper.swapBuffers()
                 drainEncoder(false)
+                lastActivityMs = System.currentTimeMillis()
                 if (frameIndex % 5 == 0 || frameIndex == totalOutFrames - 1) {
                     onProgress(((frameIndex + 1f) / totalOutFrames).coerceIn(0f, 0.94f))
+                    req.onFrameTelemetry?.invoke(frameIndex + 1, totalOutFrames, outTMs / 1000f)
                 }
             }
 
-            // Main decode -> GPU crop + subtitle -> CFR encode loop
+            // Main decode -> GPU crop + subtitle -> CFR encode loop (with V4.7 stall watchdog + emptyOutputTicks guard!)
+            var emptyOutputTicks = 0
             while (!decoderDone && !cancelled) {
+                if (System.currentTimeMillis() - lastActivityMs > renderStallTimeoutMs) {
+                    renderStalledError = "Video kodlayıcı/çözücü ${renderStallTimeoutMs / 1000} sn boyunca ilerlemedi (zaman aşımı koruması tetiklendi)."
+                    Log.w(TAG, "ClipRenderEngine stall watchdog triggered at frame $nextOutIdx/$totalOutFrames")
+                    break
+                }
                 if (!inputDone) {
                     val inIdx = decoder.dequeueInputBuffer(TIMEOUT_US)
                     if (inIdx >= 0) {
                         val inBuf = decoder.getInputBuffer(inIdx)!!
                         val size = extractor.readSampleData(inBuf, 0)
                         val ts = extractor.sampleTime
-                        // Read slightly past endUs so B-frames at clip end flush cleanly.
                         if (size < 0 || ts < 0 || ts > endUs + 500_000L) {
                             decoder.queueInputBuffer(inIdx, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
                             inputDone = true
@@ -639,34 +661,33 @@ class ClipRenderEngine {
                             decoder.queueInputBuffer(inIdx, 0, size, ts, 0)
                             extractor.advance()
                         }
+                        lastActivityMs = System.currentTimeMillis()
                     }
                 }
 
                 val decOutIdx = decoder.dequeueOutputBuffer(decInfo, TIMEOUT_US)
                 if (decOutIdx >= 0) {
+                    emptyOutputTicks = 0
+                    lastActivityMs = System.currentTimeMillis()
                     val eos = (decInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
                     val samplePtsUs = decInfo.presentationTimeUs
                     val validSize = decInfo.size > 0
-                    // Keep the very last frame right before startUs OR any frame inside [startUs, endUs].
                     val inRange = validSize && samplePtsUs <= endUs + 50_000L && samplePtsUs >= startUs - 100_000L
 
                     if (inRange) {
                         val relUs = (samplePtsUs - startUs).coerceAtLeast(0L)
                         if (hasLoadedFrame) {
-                            // Align CFR switch cleanly to known cut boundary so old-shot holds right up to cutUs
-                            // and the first frame at/after cutUs immediately flips BOTH texture AND crop together!
                             val cutBetween = findCutBetween(loadedRelPtsUs, relUs)
                             val switchLimitUs = if (cutBetween != null) {
                                 (cutBetween - 2_000L).coerceAtLeast(loadedRelPtsUs)
                             } else {
                                 (loadedRelPtsUs + relUs) / 2L
                             }
-                            while (nextOutIdx < totalOutFrames && outTimeUs(nextOutIdx) <= switchLimitUs) {
+                            while (nextOutIdx < totalOutFrames && outTimeUs(nextOutIdx) <= switchLimitUs && !cancelled) {
                                 emitFrameAt(nextOutIdx)
                                 nextOutIdx++
                             }
                         }
-                        // Render this decoded frame onto the OES SurfaceTexture so it becomes the active texture.
                         frameSync.reset()
                         decoder.releaseOutputBuffer(decOutIdx, true)
                         if (frameSync.awaitNewImage(1500L)) {
@@ -683,7 +704,18 @@ class ClipRenderEngine {
                     if (eos || (samplePtsUs > endUs + 100_000L && hasLoadedFrame)) {
                         decoderDone = true
                     }
+                } else if (decOutIdx == MediaCodec.INFO_TRY_AGAIN_LATER) {
+                    drainEncoder(false)
+                    if (inputDone && ++emptyOutputTicks > 260) {
+                        Log.w(TAG, "Decoder EOS flush timeout after inputDone — finishing cleanly with $nextOutIdx frames")
+                        decoderDone = true
+                    }
                 }
+            }
+
+            if (renderStalledError != null) {
+                partFile?.delete()
+                return ClipRenderResult(false, null, errorMessage = renderStalledError)
             }
 
             if (cancelled) {
@@ -697,7 +729,6 @@ class ClipRenderEngine {
                 return ClipRenderResult(false, null, errorMessage = "Belirtilen zaman aralığında video karesi çözümlenemedi.")
             }
 
-            // Emit remaining tail output frames up to totalOutFrames with the last active OES frame.
             while (nextOutIdx < totalOutFrames && !cancelled) {
                 emitFrameAt(nextOutIdx)
                 nextOutIdx++
@@ -997,20 +1028,29 @@ class ClipRenderEngine {
             GLES20.glUniform3f(uColorParams, exposure, temp, denoise)
 
             val effectiveMode = kf.activeMode ?: cropMode
+            val actRect = kf.activeContentRect ?: com.ravnex.clip.model.NormalizedCropRect(0f, 0f, 1f, 1f)
 
             when (effectiveMode) {
                 CropMode.FIT -> {
-                    val fgBounds = fitBounds(srcDisplayW, srcDisplayH, outW, outH)
+                    val fgPixelAspect = (srcDisplayW * actRect.width) / (srcDisplayH * actRect.height).coerceAtLeast(1f)
+                    val fgBounds = fitBoundsForAspect(fgPixelAspect, outAspect)
                     drawVideoQuad(
-                        left = 0f, bottom = 0f, width = 1f, height = 1f,
+                        left = actRect.left,
+                        bottom = 1f - actRect.top - actRect.height,
+                        width = actRect.width,
+                        height = actRect.height,
                         quadBounds = fgBounds,
                         blur = 0f, sharp = sharp, contrast = contrast, sat = sat
                     )
                 }
                 CropMode.BLUR_BG -> {
-                    // Pass 1: Zoomed blurred background filling ANY target aspect cleanly (never stretched!)
+                    // Pass 1: Zoomed blurred background filling ANY target aspect cleanly inside active content area!
                     val bgCrop = CropTrackMath.toNormalizedCropRect(
-                        srcDisplayW, srcDisplayH, 0.5f, 0.5f, 1.0f, targetAspect = outAspect
+                        srcDisplayW, srcDisplayH,
+                        actRect.left + actRect.width * 0.5f,
+                        actRect.top + actRect.height * 0.5f,
+                        1.0f, targetAspect = outAspect,
+                        activeContentRect = actRect
                     )
                     drawVideoQuad(
                         left = bgCrop.left,
@@ -1020,11 +1060,13 @@ class ClipRenderEngine {
                         quadBounds = floatArrayOf(-1f, -1f, 1f, 1f),
                         blur = 1.0f, sharp = 0f, contrast = 0.88f, sat = 0.95f
                     )
-                    // Pass 2: Smart tight sharp foreground preserving EXACT pixel aspect ratio (minimizes dead blur!)
-                    val fgW = kf.fgWidth.coerceIn(0.30f, 1.0f)
-                    val fgH = kf.fgHeight.coerceIn(0.30f, 1.0f)
-                    val fgL = kf.fgLeft.coerceIn(0f, (1f - fgW).coerceAtLeast(0f))
-                    val fgT = kf.fgTop.coerceIn(0f, (1f - fgH).coerceAtLeast(0f))
+                    // Pass 2: Smart tight sharp foreground preserving EXACT pixel aspect ratio (trimmed of black bars!)
+                    val rawFgL = kf.fgLeft.coerceIn(actRect.left, (actRect.left + actRect.width - 0.10f).coerceAtLeast(actRect.left))
+                    val rawFgT = kf.fgTop.coerceIn(actRect.top, (actRect.top + actRect.height - 0.10f).coerceAtLeast(actRect.top))
+                    val fgW = kf.fgWidth.coerceIn(0.30f, (actRect.left + actRect.width - rawFgL).coerceAtLeast(0.30f))
+                    val fgH = kf.fgHeight.coerceIn(0.30f, (actRect.top + actRect.height - rawFgT).coerceAtLeast(0.30f))
+                    val fgL = rawFgL.coerceIn(0f, (1f - fgW).coerceAtLeast(0f))
+                    val fgT = rawFgT.coerceIn(0f, (1f - fgH).coerceAtLeast(0f))
                     val fgPixelAspect = (srcDisplayW * fgW) / (srcDisplayH * fgH).coerceAtLeast(1f)
                     val fgBounds = fitBoundsForAspect(fgPixelAspect, outAspect)
                     drawVideoQuad(
@@ -1048,7 +1090,8 @@ class ClipRenderEngine {
                         targetAspect = halfAspect,
                         faceW = kf.primaryFaceW,
                         faceH = kf.primaryFaceH,
-                        faceSafeMargin = faceSafeMargin
+                        faceSafeMargin = faceSafeMargin,
+                        activeContentRect = actRect
                     )
                     val panelB = CropTrackMath.toNormalizedCropRect(
                         srcDisplayW = srcDisplayW,
@@ -1059,7 +1102,8 @@ class ClipRenderEngine {
                         targetAspect = halfAspect,
                         faceW = kf.secondaryFaceW,
                         faceH = kf.secondaryFaceH,
-                        faceSafeMargin = faceSafeMargin
+                        faceSafeMargin = faceSafeMargin,
+                        activeContentRect = actRect
                     )
                     // Final GPU runtime guard: NEVER render two nearly identical duplicate panels!
                     if (CropTrackMath.rectIoU(panelA, panelB) > 0.45f) {
@@ -1073,7 +1117,8 @@ class ClipRenderEngine {
                             targetAspect = outAspect,
                             faceW = kf.primaryFaceW,
                             faceH = kf.primaryFaceH,
-                            faceSafeMargin = faceSafeMargin
+                            faceSafeMargin = faceSafeMargin,
+                            activeContentRect = actRect
                         )
                         drawVideoQuad(
                             left = singleRect.left,
@@ -1084,7 +1129,6 @@ class ClipRenderEngine {
                             blur = 0f, sharp = sharp, contrast = contrast, sat = sat
                         )
                     } else if (stacked) {
-                        // Top = Speaker A, Bottom = Speaker B, crisp horizontal seam
                         drawVideoQuad(
                             left = panelA.left, bottom = 1f - panelA.top - panelA.height,
                             width = panelA.width, height = panelA.height,
@@ -1098,7 +1142,6 @@ class ClipRenderEngine {
                             blur = 0f, sharp = sharp, contrast = contrast, sat = sat
                         )
                     } else {
-                        // Side-by-side Left A | Right B, crisp vertical seam
                         drawVideoQuad(
                             left = panelA.left, bottom = 1f - panelA.top - panelA.height,
                             width = panelA.width, height = panelA.height,
@@ -1119,7 +1162,6 @@ class ClipRenderEngine {
                     val explicitCamSrc = kf.camSourceRect
                     val explicitCamDst = kf.camDestRect
                     if (explicitGameSrc != null && explicitGameDst != null) {
-                        // V4.5+ Single-Source-of-Truth Panel Contract: render gameplay panel FIRST, then webcam panel on top!
                         if (explicitGameDst.width > 0.01f && explicitGameDst.height > 0.01f) {
                             drawVideoQuad(
                                 left = explicitGameSrc.left,
@@ -1153,7 +1195,6 @@ class ClipRenderEngine {
                             )
                         }
                     } else if (outAspect < 0.95f) {
-                        // Legacy backwards-compatible fallback (only for pre-V4.5+ keyframes lacking explicit panel rects)
                         val camAspect = outW.toFloat() / (outH * 0.31f)
                         val camCrop = CropTrackMath.toNormalizedCropRect(
                             srcDisplayW, srcDisplayH,
@@ -1162,7 +1203,8 @@ class ClipRenderEngine {
                             targetAspect = camAspect,
                             faceW = kf.secondaryFaceW,
                             faceH = kf.secondaryFaceH,
-                            faceSafeMargin = faceSafeMargin
+                            faceSafeMargin = faceSafeMargin,
+                            activeContentRect = actRect
                         )
                         drawVideoQuad(
                             left = camCrop.left, bottom = 1f - camCrop.top - camCrop.height,
@@ -1174,7 +1216,8 @@ class ClipRenderEngine {
                         val gameCrop = CropTrackMath.toNormalizedCropRect(
                             srcDisplayW, srcDisplayH,
                             focusX = kf.centerX, focusY = kf.centerY,
-                            zoom = 1.0f, targetAspect = gameAspect
+                            zoom = 1.0f, targetAspect = gameAspect,
+                            activeContentRect = actRect
                         )
                         drawVideoQuad(
                             left = gameCrop.left, bottom = 1f - gameCrop.top - gameCrop.height,
@@ -1186,7 +1229,8 @@ class ClipRenderEngine {
                         val gameCrop = CropTrackMath.toNormalizedCropRect(
                             srcDisplayW, srcDisplayH,
                             focusX = kf.centerX, focusY = kf.centerY,
-                            zoom = 1.0f, targetAspect = outAspect
+                            zoom = 1.0f, targetAspect = outAspect,
+                            activeContentRect = actRect
                         )
                         drawVideoQuad(
                             left = gameCrop.left, bottom = 1f - gameCrop.top - gameCrop.height,
@@ -1204,7 +1248,8 @@ class ClipRenderEngine {
                             targetAspect = camAspect,
                             faceW = kf.secondaryFaceW,
                             faceH = kf.secondaryFaceH,
-                            faceSafeMargin = faceSafeMargin
+                            faceSafeMargin = faceSafeMargin,
+                            activeContentRect = actRect
                         )
                         drawVideoQuad(
                             left = camCrop.left, bottom = 1f - camCrop.top - camCrop.height,
@@ -1215,7 +1260,7 @@ class ClipRenderEngine {
                     }
                 }
                 else -> {
-                    // Single-pane dynamic crop matching exact target outAspect + uncut V4.1 face margins!
+                    // Single-pane dynamic crop matching exact target outAspect + active content area + uncut face margins!
                     val cropRect = CropTrackMath.toNormalizedCropRect(
                         srcDisplayW = srcDisplayW,
                         srcDisplayH = srcDisplayH,
@@ -1225,7 +1270,8 @@ class ClipRenderEngine {
                         targetAspect = outAspect,
                         faceW = kf.primaryFaceW,
                         faceH = kf.primaryFaceH,
-                        faceSafeMargin = faceSafeMargin
+                        faceSafeMargin = faceSafeMargin,
+                        activeContentRect = actRect
                     )
                     drawVideoQuad(
                         left = cropRect.left,
@@ -1245,6 +1291,8 @@ class ClipRenderEngine {
             val hasBadge = !partBadgeLabel.isNullOrBlank()
             if (activeCue != null || hasBadge) {
                 val useWordAnim = activeCue != null &&
+                    activeCue.hasRealWordTimestamps &&
+                    subtitleRenderer.style.translationMode != com.ravnex.clip.model.TranslationDisplayMode.TRANSLATED_ONLY &&
                     (subtitleRenderer.style.wordHighlightAnimation ||
                         subtitleRenderer.style.animation == SubtitleAnimation.WORD_HIGHLIGHT ||
                         subtitleRenderer.style.animation == SubtitleAnimation.KARAOKE_POP)
@@ -1274,7 +1322,6 @@ class ClipRenderEngine {
                 }
                 drawSubtitleOverlay()
             } else {
-                // Explicit clear on silence gap so previous subtitle never bleeds or stacks
                 lastSubtitleKey = ""
                 hasSubtitleTexture = false
             }

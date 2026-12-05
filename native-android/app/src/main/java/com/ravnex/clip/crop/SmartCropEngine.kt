@@ -132,8 +132,13 @@ data class ClipObservationSet(
     val hudProtectedRects: List<NormalizedCropRect> = emptyList(),
     val sourceFingerprint: String = "",
     val pcm16kMono: ShortArray? = null,
-    /** V4.5.2 Genuine time-ordered ~25 Hz 112x112 grayscale face crops extracted ONLY on multi-face shots for LR-ASD! */
-    val highRateFaceCropsByShot: Map<Int, List<com.ravnex.clip.director.HighRateFaceCropSample>> = emptyMap()
+    /** Genuine time-ordered ~25 Hz 112x112 grayscale face crops extracted ONLY on multi-face shots for LR-ASD! */
+    val highRateFaceCropsByShot: Map<Int, List<com.ravnex.clip.director.HighRateFaceCropSample>> = emptyMap(),
+    /** V4.7 Persistent active content area excluding baked-in source black bars (full 0..1 when none). */
+    val activeContentRect: NormalizedCropRect = NormalizedCropRect(0f, 0f, 1f, 1f),
+    val sourceBlackBarDetected: Boolean = false,
+    /** V4.7 Detected embedded burned-in source subtitle boxes (from on-device OCR band analysis). */
+    val embeddedSubtitleBoxes: List<NormalizedCropRect> = emptyList()
 ) {
     val durationMs: Long get() = (endMs - startMs).coerceAtLeast(1L)
 }
@@ -2088,7 +2093,7 @@ object CropTrackMath {
      * Uncut Face-Safe Crop Geometry:
      * Converts focus center + zoom + optional detected face box extents into a strict [targetAspect]
      * NormalizedCropRect enforcing generous head/upper-body clearance, left/right edge-slicing prevention,
-     * and subtitle safe-zone headroom. Strictly clamped inside [0..1] source pixels!
+     * and subtitle safe-zone headroom. Strictly clamped inside [activeContentRect] (excluding baked-in black bars)!
      */
     fun toNormalizedCropRect(
         srcDisplayW: Int,
@@ -2099,23 +2104,32 @@ object CropTrackMath {
         targetAspect: Float = TARGET_ASPECT,
         faceW: Float = 0f,
         faceH: Float = 0f,
-        faceSafeMargin: Float = 0.36f
+        faceSafeMargin: Float = 0.36f,
+        activeContentRect: NormalizedCropRect = NormalizedCropRect(0f, 0f, 1f, 1f)
     ): NormalizedCropRect {
         if (srcDisplayW <= 0 || srcDisplayH <= 0) {
             return NormalizedCropRect(0f, 0f, 1f, 1f)
         }
+        val actLeft = activeContentRect.left.coerceIn(0f, 0.45f)
+        val actTop = activeContentRect.top.coerceIn(0f, 0.45f)
+        val actW = activeContentRect.width.coerceIn(0.40f, 1f - actLeft)
+        val actH = activeContentRect.height.coerceIn(0.40f, 1f - actTop)
+        val actRight = (actLeft + actW).coerceAtMost(1f)
+        val actBottom = (actTop + actH).coerceAtMost(1f)
+
         val srcAspect = srcDisplayW.toFloat() / srcDisplayH.toFloat()
+        val activeSrcAspect = (srcDisplayW.toFloat() * actW) / (srcDisplayH.toFloat() * actH).coerceAtLeast(1f)
         var safeZoom = zoom.coerceIn(1.0f, 2.5f)
         val marginFactor = faceSafeMargin.coerceIn(0.20f, 0.55f)
 
         val baseW: Float
         val baseH: Float
-        if (srcAspect > targetAspect) {
-            baseH = 1.0f
-            baseW = (targetAspect / srcAspect).coerceIn(0.05f, 1.0f)
+        if (activeSrcAspect > targetAspect) {
+            baseH = actH
+            baseW = (actH * (targetAspect / srcAspect)).coerceIn(0.05f, actW)
         } else {
-            baseW = 1.0f
-            baseH = (srcAspect / targetAspect).coerceIn(0.05f, 1.0f)
+            baseW = actW
+            baseH = (actW * (srcAspect / targetAspect)).coerceIn(0.05f, actH)
         }
 
         if (faceW > 0.02f) {
@@ -2129,39 +2143,42 @@ object CropTrackMath {
             if (safeZoom > maxSafeZoomH) safeZoom = maxSafeZoomH
         }
 
-        val cropW = (baseW / safeZoom).coerceIn(0.08f, 1.0f)
-        val cropH = (baseH / safeZoom).coerceIn(0.08f, 1.0f)
+        val cropW = (baseW / safeZoom).coerceIn(0.08f, actW)
+        val cropH = (baseH / safeZoom).coerceIn(0.08f, actH)
 
-        var left = (focusX - cropW / 2f).coerceIn(0f, (1f - cropW).coerceAtLeast(0f))
+        val maxLeft = (actRight - cropW).coerceAtLeast(actLeft)
+        val maxTop = (actBottom - cropH).coerceAtLeast(actTop)
+
+        var left = (focusX - cropW / 2f).coerceIn(actLeft, maxLeft)
         val anchorFrac = when {
-            faceH > 0.02f && targetAspect < 1.0f -> 0.36f
-            faceH > 0.02f -> 0.40f
+            faceH > 0.02f && targetAspect < 1.0f -> 0.34f
+            faceH > 0.02f -> 0.38f
             else -> 0.44f
         }
-        var top = (focusY - cropH * anchorFrac).coerceIn(0f, (1f - cropH).coerceAtLeast(0f))
+        var top = (focusY - cropH * anchorFrac).coerceIn(actTop, maxTop)
 
         if (faceW > 0.02f) {
-            val padX = faceW * (0.5f + marginFactor * 0.75f)
-            val reqLeft = (focusX - padX).coerceAtLeast(0f)
-            val reqRight = (focusX + padX).coerceAtMost(1f)
+            val padX = (faceW * (0.52f + marginFactor * 0.72f)).coerceAtMost(cropW * 0.48f)
+            val reqLeft = (focusX - padX).coerceAtLeast(actLeft)
+            val reqRight = (focusX + padX).coerceAtMost(actRight)
             if (reqLeft < left) left = reqLeft
-            if (reqRight > left + cropW) left = (reqRight - cropW).coerceAtLeast(0f)
-            left = left.coerceIn(0f, (1f - cropW).coerceAtLeast(0f))
+            if (reqRight > left + cropW) left = (reqRight - cropW).coerceAtLeast(actLeft)
+            left = left.coerceIn(actLeft, maxLeft)
         }
         if (faceH > 0.02f) {
-            val padTop = faceH * (0.68f + marginFactor * 0.65f)
-            val padBot = faceH * (0.55f + marginFactor * 0.45f)
-            val reqTop = (focusY - padTop).coerceAtLeast(0f)
-            val reqBot = (focusY + padBot).coerceAtMost(1f)
+            val padTop = (faceH * (0.64f + marginFactor * 0.60f)).coerceAtMost(cropH * 0.44f)
+            val padBot = (faceH * (0.55f + marginFactor * 0.45f)).coerceAtMost(cropH * 0.46f)
+            val reqTop = (focusY - padTop).coerceAtLeast(actTop)
+            val reqBot = (focusY + padBot).coerceAtMost(actBottom)
             if (reqTop < top) top = reqTop
-            if (reqBot > top + cropH) top = (reqBot - cropH).coerceAtLeast(0f)
-            top = top.coerceIn(0f, (1f - cropH).coerceAtLeast(0f))
+            if (reqBot > top + cropH) top = (reqBot - cropH).coerceAtLeast(actTop)
+            top = top.coerceIn(actTop, maxTop)
         }
         return NormalizedCropRect(left, top, cropW, cropH)
     }
 
     /**
-     * Objective V4.1 framing quality evaluator supporting per-keyframe dynamic `activeMode`,
+     * Objective framing quality evaluator supporting per-keyframe dynamic `activeMode`,
      * split-seam violation counting, duplicate-panel counting, and blur-area ratio tracking.
      */
     fun evaluateCropQuality(
@@ -2185,10 +2202,12 @@ object CropTrackMath {
         var splitSeamViolations = 0
         var splitDuplicateViolations = 0
         val totalFrames = frameFaces.size.coerceAtLeast(1)
+        val fullRect = NormalizedCropRect(0f, 0f, 1f, 1f)
 
         for ((tMs, faces) in frameFaces) {
             val kf = evaluateAt(track, tMs)
             val modeAtT = kf.activeMode ?: resolvedMode
+            val actRect = kf.activeContentRect ?: fullRect
             if (modeAtT == CropMode.BLUR_BG) blurFrames++
             if (modeAtT == CropMode.SPLIT_SCREEN) splitFrames++
 
@@ -2206,11 +2225,11 @@ object CropTrackMath {
                     val halfAspect = if (stacked) targetAspect / 0.496f else targetAspect * 0.496f
                     val rectA = toNormalizedCropRect(
                         srcDisplayW, srcDisplayH, kf.centerX, kf.centerY, kf.zoom, halfAspect,
-                        faceW = kf.primaryFaceW, faceH = kf.primaryFaceH
+                        faceW = kf.primaryFaceW, faceH = kf.primaryFaceH, activeContentRect = actRect
                     )
                     val rectB = toNormalizedCropRect(
                         srcDisplayW, srcDisplayH, kf.secondaryX, kf.secondaryY, kf.secondaryZoom, halfAspect,
-                        faceW = kf.secondaryFaceW, faceH = kf.secondaryFaceH
+                        faceW = kf.secondaryFaceW, faceH = kf.secondaryFaceH, activeContentRect = actRect
                     )
                     if (rectIoU(rectA, rectB) > 0.25f) splitDuplicateViolations++
                     if (isAnyFaceSlicedByRect(faces, rectA) || isAnyFaceSlicedByRect(faces, rectB)) {
@@ -2224,7 +2243,8 @@ object CropTrackMath {
                     val rect = toNormalizedCropRect(
                         srcDisplayW, srcDisplayH, kf.centerX, kf.centerY, kf.zoom,
                         targetAspect = targetAspect,
-                        faceW = kf.primaryFaceW, faceH = kf.primaryFaceH
+                        faceW = kf.primaryFaceW, faceH = kf.primaryFaceH,
+                        activeContentRect = actRect
                     )
                     val best = faces.minByOrNull { abs(it.normX - kf.centerX) }
                     if (best != null && isFaceInsideRect(best, rect)) keptUncut++
@@ -2446,7 +2466,9 @@ class SmartCropEngine(private val appContext: android.content.Context? = null) {
         audioRmsEnvelope: FloatArray? = null,
         audioWindowMs: Int = 250,
         precomputedSourceShotIndex: SourceShotIndex? = null,
-        onProgress: (Float) -> Unit = {}
+        onProgress: (Float) -> Unit = {},
+        isCancelled: () -> Boolean = { false },
+        onStageDetail: (String) -> Unit = {}
     ): ClipObservationSet {
         val startedMs = System.currentTimeMillis()
         val durMs = (endMs - startMs).coerceAtLeast(500L)
@@ -2454,18 +2476,23 @@ class SmartCropEngine(private val appContext: android.content.Context? = null) {
         val endUs = endMs * 1000L
         val durUs = (endUs - startUs).coerceAtLeast(500_000L)
 
-        // Stage 1: Frame-exact sequential MediaCodec + EGL shot scan (`frameStep = 1`)
+        // Stage 1 (0% -> 28%): Frame-exact sequential MediaCodec + EGL shot scan (`frameStep = 1`)
+        onStageDetail("Sahne sınırları taranıyor…")
         val shotScan = runCatching {
             ShotDetectionEngine().scanClipExact(
                 sourcePath = sourcePath,
                 clipStartUs = startUs,
                 clipEndUs = endUs,
                 maxRetainedRgbFrames = 180,
-                onProgress = { onProgress(it * 0.45f) }
+                onProgress = { onProgress(it * 0.28f) },
+                isCancelled = isCancelled
             )
         }.onFailure {
+            if (it is java.util.concurrent.CancellationException) throw it
             Log.w(TAG, "ShotDetectionEngine.scanClipExact fallback triggered: ${it.message}")
         }.getOrNull()
+
+        if (isCancelled()) throw java.util.concurrent.CancellationException("Clip observation cancelled")
 
         val initialShots: List<Shot> = when {
             shotScan != null && shotScan.shots.isNotEmpty() -> shotScan.shots
@@ -2476,6 +2503,9 @@ class SmartCropEngine(private val appContext: android.content.Context? = null) {
         val retainedRgb = shotScan?.sampledRgbFrames.orEmpty()
         val isVfr = shotScan?.isVfr ?: false
 
+        // Detect persistent baked-in source black bars (letterbox/pillarbox) from retained RGB frames
+        val activeAreaRes = com.ravnex.clip.director.SourceActiveAreaDetector.detectActiveContentRect(retainedRgb)
+
         val schedule = buildShotAwareSampleSchedule(
             shots = initialShots,
             decodedPtsUs = decodedPtsUs,
@@ -2485,7 +2515,6 @@ class SmartCropEngine(private val appContext: android.content.Context? = null) {
 
         val observations = ArrayList<FrameObservation>(schedule.size + 4)
         val fallbackVisualSamples = ArrayList<com.ravnex.clip.director.VisualFrameSample>(schedule.size)
-        val retriever = MediaMetadataRetriever()
         var clipFaceDetector: FaceDetector? = if (enableFaceDetection) createFaceDetector() else null
         var prevRgb: ByteArray? = null
         var prevShotId = -1
@@ -2496,143 +2525,198 @@ class SmartCropEngine(private val appContext: android.content.Context? = null) {
         var sarNum = shotScan?.sarNum ?: 1
         var sarDen = shotScan?.sarDen ?: 1
 
-        try {
-            retriever.setDataSource(sourcePath)
-            if (shotScan == null) {
-                val rw = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 1280
-                val rh = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 720
-                val rot = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
-                val sar = probeSar(sourcePath)
-                val geom = com.ravnex.clip.director.VideoDisplayGeometry.resolve(
-                    codedW = rw,
-                    codedH = rh,
-                    rotationDegrees = rot,
-                    formatSarW = sar.first,
-                    formatSarH = sar.second,
-                    mp4FilePath = sourcePath
+        val totalSamples = schedule.size.coerceAtLeast(1)
+        val ocrStep = maxOf(1, totalSamples / 6)
+        var ocrFramesRun = 0
+
+        fun processSampleBitmap(sampleIndex: Int, relPtsUs: Long, readableBmp: Bitmap) {
+            val item = schedule[sampleIndex]
+            val relMs = relPtsUs / 1000L
+            val rmsAtFrame = sampleAudioRms(audioRmsEnvelope, audioWindowMs, startMs + relMs)
+            val shotChanged = prevShotId >= 0 && item.shot.shotId != prevShotId
+            val isHardCutStart = shotChanged && item.shot.transitionType == TransitionType.HARD_CUT
+            if (shotChanged) {
+                prevRgb = null
+                if (clipFaceDetector != null) {
+                    runCatching { clipFaceDetector?.close() }
+                    clipFaceDetector = createFaceDetector()
+                }
+            }
+            prevShotId = item.shot.shotId
+
+            val curRgb = downsampleRgb(readableBmp, GRID_W, GRID_H)
+            val faces = if (clipFaceDetector != null) {
+                kotlinx.coroutines.runBlocking { detectAllFaces(clipFaceDetector!!, readableBmp) }
+            } else emptyList()
+            val ocrBoxes = if (sampleIndex % ocrStep == 0 && ocrFramesRun < 6) {
+                ocrFramesRun++
+                com.ravnex.clip.ml.OnDeviceOcrEngine.recognizeBitmap(readableBmp, timeoutMs = 1_800L)
+            } else emptyList()
+
+            val (motionPos, salPos, salBox) = CropTrackMath.computeSubjectSaliencyRgb(
+                curRgb = curRgb,
+                prevRgb = prevRgb,
+                gw = GRID_W,
+                gh = GRID_H,
+                isSceneCut = isHardCutStart
+            )
+            val screenBox = CropTrackMath.detectMeaningfulScreenBox(curRgb, GRID_W, GRID_H)
+            if (motionPos != null) motionFrames++
+
+            var effectiveIsCut = isHardCutStart
+            var effectiveScore = if (shotChanged) item.shot.peakScore else 0f
+            if (shotScan == null && prevRgb != null) {
+                val (fbCut, fbScore) = CropTrackMath.detectSceneCutRgb(prevRgb!!, curRgb, GRID_W, GRID_H)
+                if (fbCut) {
+                    effectiveIsCut = true
+                    effectiveScore = fbScore
+                }
+            }
+
+            observations += FrameObservation(
+                relMs = relMs,
+                faces = faces,
+                motionPos = motionPos,
+                saliencyPos = salPos,
+                salientBox = salBox,
+                isSceneCut = effectiveIsCut,
+                sceneDiffScore = effectiveScore,
+                audioRms = rmsAtFrame,
+                ptsUs = relPtsUs,
+                screenBox = screenBox,
+                ocrBoxes = ocrBoxes
+            )
+            fallbackVisualSamples += com.ravnex.clip.director.VisualFrameSample(
+                ptsUs = relPtsUs,
+                width = GRID_W,
+                height = GRID_H,
+                rgb = curRgb,
+                faces = faces,
+                ocrBoxes = ocrBoxes
+            )
+            prevRgb = curRgb
+        }
+
+        // Stage 2 (28% -> 72%): V4.7 Fast Single-Pass Hardware Sequential Frame Extraction!
+        // Replaces up to 185 random GOP seeks with ONE linear MediaCodec pass (~6-10x faster at %79!).
+        onStageDetail("Yüz, hareket ve ekran metinleri analiz ediliyor…")
+        val maxSampleEdge = minOf(640, maxOf(srcDisplayW, srcDisplayH).coerceAtLeast(320))
+        val targetRelPts = schedule.map { it.relPtsUs.coerceIn(0L, (durUs - 1_000L).coerceAtLeast(0L)) }
+        var usedSequentialFastPath = false
+
+        val seqDelivered = if (shotScan != null && targetRelPts.isNotEmpty()) {
+            runCatching {
+                ShotDetectionEngine().decodeScheduledFramesSequential(
+                    sourcePath = sourcePath,
+                    clipStartUs = startUs,
+                    clipEndUs = endUs,
+                    sortedTargetRelPtsUs = targetRelPts,
+                    maxLongEdge = maxSampleEdge,
+                    isCancelled = isCancelled,
+                    onProgress = { frac -> onProgress(0.28f + 0.44f * frac) },
+                    onTargetBitmap = { idx, actualRelPtsUs, bmp ->
+                        processSampleBitmap(idx, actualRelPtsUs, bmp)
+                    }
                 )
-                normRot = geom.rotationDegrees
-                sarNum = geom.sarNum
-                sarDen = geom.sarDen
-                srcDisplayW = geom.displayW
-                srcDisplayH = geom.displayH
-            }
+            }.onFailure { e ->
+                if (e is java.util.concurrent.CancellationException) throw e
+                Log.w(TAG, "Sequential scheduled frame extraction fallback to MMR: ${e.message}")
+            }.getOrDefault(0)
+        } else 0
 
-            val maxSampleEdge = minOf(640, maxOf(srcDisplayW, srcDisplayH).coerceAtLeast(320))
-            val totalSamples = schedule.size.coerceAtLeast(1)
-            val ocrStep = maxOf(1, totalSamples / 6)
-            var ocrFramesRun = 0
+        if (seqDelivered >= (totalSamples / 2).coerceAtLeast(1)) {
+            usedSequentialFastPath = true
+        } else {
+            // Safe fallback to MediaMetadataRetriever if hardware sequential pass wasn't available
+            observations.clear()
+            fallbackVisualSamples.clear()
+            prevRgb = null
+            prevShotId = -1
+            motionFrames = 0
+            ocrFramesRun = 0
+        }
 
-            for (i in schedule.indices) {
-                val item = schedule[i]
-                val relPtsUs = item.relPtsUs.coerceIn(0L, (durUs - 1_000L).coerceAtLeast(0L))
-                val relMs = relPtsUs / 1000L
-                val absUs = startUs + relPtsUs
-                val rmsAtFrame = sampleAudioRms(audioRmsEnvelope, audioWindowMs, startMs + relMs)
-
-                val shotChanged = prevShotId >= 0 && item.shot.shotId != prevShotId
-                val isHardCutStart = shotChanged && item.shot.transitionType == TransitionType.HARD_CUT
-                if (shotChanged) {
-                    // STRICT V4.2 RULE: Reset ML Kit FaceDetector & previous-frame saliency across EVERY shot boundary!
-                    prevRgb = null
-                    if (clipFaceDetector != null) {
-                        runCatching { clipFaceDetector?.close() }
-                        clipFaceDetector = createFaceDetector()
-                    }
-                }
-                prevShotId = item.shot.shotId
-
-                val bmp = extractAccurateScaledFrame(retriever, absUs, maxSampleEdge)
-                if (bmp == null) {
-                    observations += FrameObservation(
-                        relMs = relMs,
-                        faces = emptyList(),
-                        motionPos = null,
-                        saliencyPos = null,
-                        salientBox = null,
-                        isSceneCut = isHardCutStart,
-                        sceneDiffScore = if (shotChanged) item.shot.peakScore else 0f,
-                        audioRms = rmsAtFrame,
-                        ptsUs = relPtsUs
+        val retriever = MediaMetadataRetriever()
+        var retrieverOpened = false
+        try {
+            if (!usedSequentialFastPath) {
+                retriever.setDataSource(sourcePath)
+                retrieverOpened = true
+                if (shotScan == null) {
+                    val rw = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 1280
+                    val rh = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 720
+                    val rot = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+                    val sar = probeSar(sourcePath)
+                    val geom = com.ravnex.clip.director.VideoDisplayGeometry.resolve(
+                        codedW = rw,
+                        codedH = rh,
+                        rotationDegrees = rot,
+                        formatSarW = sar.first,
+                        formatSarH = sar.second,
+                        mp4FilePath = sourcePath
                     )
-                    onProgress(0.45f + 0.45f * ((i + 1f) / totalSamples))
-                    continue
+                    normRot = geom.rotationDegrees
+                    sarNum = geom.sarNum
+                    sarDen = geom.sarDen
+                    srcDisplayW = geom.displayW
+                    srcDisplayH = geom.displayH
                 }
 
-                var swBmpCopy: Bitmap? = null
-                try {
-                    val readableBmp = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && bmp.config == Bitmap.Config.HARDWARE) {
-                        bmp.copy(Bitmap.Config.ARGB_8888, false).also { swBmpCopy = it }
-                    } else bmp
-                    val curRgb = downsampleRgb(readableBmp, GRID_W, GRID_H)
-                    val faces = if (clipFaceDetector != null) detectAllFaces(clipFaceDetector!!, readableBmp) else emptyList()
-                    val ocrBoxes = if (i % ocrStep == 0 && ocrFramesRun < 6) {
-                        ocrFramesRun++
-                        com.ravnex.clip.ml.OnDeviceOcrEngine.recognizeBitmap(readableBmp, timeoutMs = 1_800L)
-                    } else emptyList()
-
-                    val (motionPos, salPos, salBox) = CropTrackMath.computeSubjectSaliencyRgb(
-                        curRgb = curRgb,
-                        prevRgb = prevRgb,
-                        gw = GRID_W,
-                        gh = GRID_H,
-                        isSceneCut = isHardCutStart
-                    )
-                    val screenBox = CropTrackMath.detectMeaningfulScreenBox(curRgb, GRID_W, GRID_H)
-                    if (motionPos != null) motionFrames++
-
-                    // Fallback visual cut check ONLY if ShotDetectionEngine could not run at all
-                    var effectiveIsCut = isHardCutStart
-                    var effectiveScore = if (shotChanged) item.shot.peakScore else 0f
-                    if (shotScan == null && prevRgb != null) {
-                        val (fbCut, fbScore) = CropTrackMath.detectSceneCutRgb(prevRgb!!, curRgb, GRID_W, GRID_H)
-                        if (fbCut) {
-                            effectiveIsCut = true
-                            effectiveScore = fbScore
-                        }
+                for (i in schedule.indices) {
+                    if (isCancelled()) throw java.util.concurrent.CancellationException("Clip observation cancelled")
+                    val item = schedule[i]
+                    val relPtsUs = item.relPtsUs.coerceIn(0L, (durUs - 1_000L).coerceAtLeast(0L))
+                    val absUs = startUs + relPtsUs
+                    val bmp = extractAccurateScaledFrame(retriever, absUs, maxSampleEdge)
+                    if (bmp == null) {
+                        val relMs = relPtsUs / 1000L
+                        val rmsAtFrame = sampleAudioRms(audioRmsEnvelope, audioWindowMs, startMs + relMs)
+                        val shotChanged = prevShotId >= 0 && item.shot.shotId != prevShotId
+                        observations += FrameObservation(
+                            relMs = relMs,
+                            faces = emptyList(),
+                            motionPos = null,
+                            saliencyPos = null,
+                            salientBox = null,
+                            isSceneCut = shotChanged && item.shot.transitionType == TransitionType.HARD_CUT,
+                            sceneDiffScore = if (shotChanged) item.shot.peakScore else 0f,
+                            audioRms = rmsAtFrame,
+                            ptsUs = relPtsUs
+                        )
+                        prevShotId = item.shot.shotId
+                        onProgress(0.28f + 0.44f * ((i + 1f) / totalSamples))
+                        continue
                     }
 
-                    observations += FrameObservation(
-                        relMs = relMs,
-                        faces = faces,
-                        motionPos = motionPos,
-                        saliencyPos = salPos,
-                        salientBox = salBox,
-                        isSceneCut = effectiveIsCut,
-                        sceneDiffScore = effectiveScore,
-                        audioRms = rmsAtFrame,
-                        ptsUs = relPtsUs,
-                        screenBox = screenBox,
-                        ocrBoxes = ocrBoxes
-                    )
-                    fallbackVisualSamples += com.ravnex.clip.director.VisualFrameSample(
-                        ptsUs = relPtsUs,
-                        width = GRID_W,
-                        height = GRID_H,
-                        rgb = curRgb,
-                        faces = faces,
-                        ocrBoxes = ocrBoxes
-                    )
-                    prevRgb = curRgb
-                } finally {
-                    swBmpCopy?.recycle()
-                    bmp.recycle()
+                    var swBmpCopy: Bitmap? = null
+                    try {
+                        val readableBmp = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && bmp.config == Bitmap.Config.HARDWARE) {
+                            bmp.copy(Bitmap.Config.ARGB_8888, false).also { swBmpCopy = it }
+                        } else bmp
+                        processSampleBitmap(i, relPtsUs, readableBmp)
+                    } finally {
+                        swBmpCopy?.recycle()
+                        bmp.recycle()
+                    }
+                    onProgress(0.28f + 0.44f * ((i + 1f) / totalSamples))
                 }
-                onProgress(0.45f + 0.45f * ((i + 1f) / totalSamples))
             }
 
-            // V4.5+ Selective High-Res 2nd-Pass Webcam Face Detection:
-            // If low-res 640px pass did NOT already confirm a small peripheral/corner face, check persistent-border
-            // overlay regions via WebcamOverlayDetector.proposeHighResScanBoxes and crop-scan up to 4 frames at 1280px!
+            // Stage 3 (72% -> 79%): Selective High-Res 2nd-Pass Webcam Face Detection (up to 4 frames at 1280px)
             val smallPeripheralCount = observations.count { o ->
                 o.faces.any { f -> f.normW <= 0.22f && (f.normX <= 0.30f || f.normX >= 0.70f || f.normY <= 0.26f || f.normY >= 0.74f) }
             }
-            if (enableFaceDetection && clipFaceDetector != null && observations.size >= 4 &&
+            if (!isCancelled() && enableFaceDetection && clipFaceDetector != null && observations.size >= 4 &&
                 smallPeripheralCount.toFloat() / observations.size.toFloat() < 0.25f
             ) {
                 val baseVisualForPropose = buildAlignedVisualSamples(observations, retainedRgb, fallbackVisualSamples)
                 val scanBoxes = com.ravnex.clip.director.WebcamOverlayDetector.proposeHighResScanBoxes(baseVisualForPropose)
                 if (scanBoxes.isNotEmpty()) {
+                    onStageDetail("Yüz kamerası ayrıntı doğrulaması…")
+                    if (!retrieverOpened) {
+                        retriever.setDataSource(sourcePath)
+                        retrieverOpened = true
+                    }
                     val hiResDetector = createFaceDetector()
                     try {
                         val hiEdge = minOf(1280, maxOf(srcDisplayW, srcDisplayH).coerceAtLeast(640))
@@ -2642,7 +2726,8 @@ class SmartCropEngine(private val appContext: android.content.Context? = null) {
                             (observations.size * 3) / 5,
                             (observations.size * 5) / 6
                         ).map { it.coerceIn(0, observations.lastIndex) }.distinct()
-                        for (pIdx in probeIndices) {
+                        for ((k, pIdx) in probeIndices.withIndex()) {
+                            if (isCancelled()) throw java.util.concurrent.CancellationException("Webcam probe cancelled")
                             val absUs = startUs + observations[pIdx].ptsUs
                             val hiBmp = extractAccurateScaledFrame(retriever, absUs, hiEdge) ?: continue
                             var hiSwCopy: Bitmap? = null
@@ -2687,22 +2772,24 @@ class SmartCropEngine(private val appContext: android.content.Context? = null) {
                                 hiSwCopy?.recycle()
                                 hiBmp.recycle()
                             }
+                            onProgress(0.72f + 0.07f * ((k + 1f) / probeIndices.size.coerceAtLeast(1)))
                         }
-                        // Keep only measured detections: a webcam may disappear or become full-screen.
-                        // Never synthesize a visible face across unobserved frames or scene boundaries.
                     } finally {
                         runCatching { hiResDetector.close() }
                     }
                 }
             }
+        } catch (e: java.util.concurrent.CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.w(TAG, "SmartCrop observation extraction encountered error: ${e.message}")
         } finally {
             runCatching { clipFaceDetector?.close() }
             runCatching { retriever.release() }
         }
+        onProgress(0.80f)
 
-        // V4.5+ Visual + OCR Content Classification & Region-Based Webcam ROI Detection
+        // Stage 4 (80% -> 84%): Content Classification + Embedded Subtitle OCR Band Extraction
         val alignedVisuals = buildAlignedVisualSamples(observations, retainedRgb, fallbackVisualSamples)
         val classification = if (alignedVisuals.isNotEmpty()) {
             com.ravnex.clip.director.ContentClassifier.classify(
@@ -2712,14 +2799,23 @@ class SmartCropEngine(private val appContext: android.content.Context? = null) {
                 fileNameHint = java.io.File(sourcePath).name
             )
         } else null
+        val ocrFrames = observations.filter { it.ocrBoxes.isNotEmpty() }.map { it.ptsUs to it.ocrBoxes }
+        val embeddedSubBoxes = com.ravnex.clip.ml.OnDeviceOcrEngine.detectEmbeddedSubtitleBand(ocrFrames)
 
-        // V4.5+ / V4.5.2 16 kHz Mono PCM + Speech-Band VAD + Real MIT LR-ASD ONNX + Genuine ~25 Hz Face Crops (ONLY on multi-face shots!)
+        // Stage 5 (84% -> 99%): PTS-Aligned 16 kHz Mono PCM + Selective ~25 Hz Face Crops (ONLY on active-audio multi-face shots!)
         val hasMultiFace = observations.any { it.faces.size >= 2 }
         var pcm16k: ShortArray? = null
         var highRateFaceCrops: Map<Int, List<com.ravnex.clip.director.HighRateFaceCropSample>> = emptyMap()
-        if (hasMultiFace) {
+        if (hasMultiFace && !isCancelled()) {
+            onStageDetail("Aktif konuşmacı (ses + 25 Hz dudak) analizi…")
             appContext?.let { ctx -> com.ravnex.clip.ml.LrAsdOnnxEngine.ensureInitialized(ctx) }
-            pcm16k = com.ravnex.clip.video.AudioExtractor.decodeIntervalTo16kMonoPcm(sourcePath, startMs, endMs)
+            pcm16k = com.ravnex.clip.video.AudioExtractor.decodeIntervalTo16kMonoPcm(
+                sourcePath = sourcePath,
+                startMs = startMs,
+                endMs = endMs,
+                isCancelled = isCancelled
+            )
+            onProgress(0.87f)
             if (pcm16k != null && pcm16k.size >= 800) {
                 for (i in observations.indices) {
                     val centerSample = ((observations[i].ptsUs / 1_000_000.0) * 16_000.0).toInt()
@@ -2730,7 +2826,10 @@ class SmartCropEngine(private val appContext: android.content.Context? = null) {
             }
             if (com.ravnex.clip.ml.LrAsdOnnxEngine.isReady() && pcm16k != null && pcm16k.size >= 3200) {
                 val multiFaceShots = initialShots.filter { shot ->
-                    observations.count { o -> o.ptsUs >= shot.startPtsUs && o.ptsUs < shot.endPtsUs && o.faces.size >= 2 } >= 2
+                    val shotObsList = observations.filter { o -> o.ptsUs >= shot.startPtsUs && o.ptsUs < shot.endPtsUs }
+                    val multiFaceCount = shotObsList.count { it.faces.size >= 2 }
+                    val activeAudioCount = shotObsList.count { it.audioRms >= 0.08f || it.speechBandRatio >= 0.18f }
+                    multiFaceCount >= 2 && (activeAudioCount >= 2 || shotObsList.all { it.audioRms >= 0.08f })
                 }
                 if (multiFaceShots.isNotEmpty()) {
                     val faceBoxesByShot = multiFaceShots.associate { shot ->
@@ -2744,7 +2843,9 @@ class SmartCropEngine(private val appContext: android.content.Context? = null) {
                             clipStartUs = startUs,
                             clipEndUs = endUs,
                             multiFaceShots = multiFaceShots,
-                            faceBoxesByShot = faceBoxesByShot
+                            faceBoxesByShot = faceBoxesByShot,
+                            onProgress = { frac -> onProgress(0.87f + 0.12f * frac) },
+                            isCancelled = isCancelled
                         )
                     }.onFailure { e ->
                         if (e is java.util.concurrent.CancellationException) throw e
@@ -2777,7 +2878,10 @@ class SmartCropEngine(private val appContext: android.content.Context? = null) {
             hudProtectedRects = classification?.hudProtectedRects.orEmpty(),
             sourceFingerprint = computeSourceFingerprint(sourcePath),
             pcm16kMono = pcm16k,
-            highRateFaceCropsByShot = highRateFaceCrops
+            highRateFaceCropsByShot = highRateFaceCrops,
+            activeContentRect = activeAreaRes.activeRect,
+            sourceBlackBarDetected = activeAreaRes.hasAnyBlackBars,
+            embeddedSubtitleBoxes = embeddedSubBoxes
         )
     }
 

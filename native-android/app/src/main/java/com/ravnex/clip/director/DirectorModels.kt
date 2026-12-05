@@ -112,7 +112,9 @@ data class HighRateFaceCropSample(
     val ptsUs: Long,
     val faceCenterX: Float,
     val faceCenterY: Float,
-    val gray112Bytes: ByteArray
+    val gray112Bytes: ByteArray,
+    /** V4.7 Optional persistent track ID from 3 Hz tracker to prevent cross-track face contamination. */
+    val trackId: Int? = null
 )
 
 /** Shot-scoped persistent subject trajectory (strictly reset at every hard cut; ZERO biometric DB). */
@@ -133,6 +135,8 @@ data class SubjectTrack(
 enum class SpeakerCertainty {
     SPEAKING_HIGH,
     SPEAKING_MEDIUM,
+    /** V4.7 Distinct simultaneous speech by 2+ visible subjects (safe group/steady hold, distinct from offscreen voiceover). */
+    CROSSTALK_BOTH,
     UNCERTAIN_OFFSCREEN,
     SILENT
 }
@@ -197,12 +201,14 @@ data class CropPose(
     val confidence: Float = 1f,
     val decisionReason: String = "",
     val sharpAreaRatio: Float = 1f,
-    /** V4.5+ Verified explicit panel source/dest rects & mask shape (Single Source of Truth for GPU Renderer). */
+    /** Verified explicit panel source/dest rects & mask shape (Single Source of Truth for GPU Renderer). */
     val camSourceRect: NormalizedCropRect? = null,
     val camDestRect: NormalizedCropRect? = null,
     val camMaskShape: OverlayMaskShape = OverlayMaskShape.NONE,
     val gameSourceRect: NormalizedCropRect? = null,
-    val gameDestRect: NormalizedCropRect? = null
+    val gameDestRect: NormalizedCropRect? = null,
+    /** V4.7 Persistent active content area excluding baked-in black bars (null = full 0..1 frame). */
+    val activeContentRect: NormalizedCropRect? = null
 ) {
     fun toCropKeyframe(): CropKeyframe = CropKeyframe(
         timeMs = ptsUs / 1000L,
@@ -234,7 +240,8 @@ data class CropPose(
         camDestRect = camDestRect,
         camMaskShape = camMaskShape,
         gameSourceRect = gameSourceRect,
-        gameDestRect = gameDestRect
+        gameDestRect = gameDestRect,
+        activeContentRect = activeContentRect
     )
 }
 
@@ -253,7 +260,8 @@ data class CropTimeline(
     val layoutSegments: List<LayoutSegment>,
     val poses: List<CropPose>,
     val directorSummaryTr: String = "",
-    val asdBackendTag: String = "AV-Heuristic"
+    val asdBackendTag: String = "AV-Heuristic",
+    val activeContentRect: NormalizedCropRect = NormalizedCropRect(0f, 0f, 1f, 1f)
 ) {
     val cutPtsUsList: List<Long>
         get() = buildList {
@@ -333,7 +341,8 @@ data class CropTimeline(
                 camDestRect = a.camDestRect,
                 camMaskShape = a.camMaskShape,
                 gameSourceRect = lerpRect(a.gameSourceRect, b.gameSourceRect, t),
-                gameDestRect = a.gameDestRect
+                gameDestRect = a.gameDestRect,
+                activeContentRect = a.activeContentRect
             )
         }
 
@@ -410,7 +419,8 @@ data class CropTimeline(
                 camDestRect = a.camDestRect,
                 camMaskShape = a.camMaskShape,
                 gameSourceRect = lerpRect(a.gameSourceRect, b.gameSourceRect, t),
-                gameDestRect = a.gameDestRect
+                gameDestRect = a.gameDestRect,
+                activeContentRect = a.activeContentRect
             )
         }
     }
