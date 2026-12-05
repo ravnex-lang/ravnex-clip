@@ -470,7 +470,11 @@ private fun ClipCardItem(
                             StatusPill("Kapak JPG ✓", RavnexColors.Success)
                         }
                         if (!info.healthCheckPassed) {
-                            StatusPill("Kare Uyarısı ⚠", RavnexColors.Error)
+                            StatusPill(info.qcStatusLabel.ifBlank { "Kare/QC Hatası ✕" }, RavnexColors.Error)
+                        } else if (info.qcWarnings.isNotEmpty()) {
+                            StatusPill(info.qcStatusLabel.ifBlank { "Kalite Uyarısı ⚠" }, RavnexColors.Warning)
+                        } else if (info.qcStatusLabel.isNotBlank()) {
+                            StatusPill(info.qcStatusLabel, RavnexColors.Success)
                         }
                     }
                     Spacer(Modifier.height(4.dp))

@@ -117,6 +117,7 @@ object StudioPreferencesStore {
             put("transitionSmoothness", c.cropSettings.transitionSmoothness.toDouble())
             put("maxPanSpeedPerSec", c.cropSettings.maxPanSpeedPerSec.toDouble())
             put("webcamScaleFraction", c.cropSettings.webcamScaleFraction.toDouble())
+            put("smartEmphasisZoomEnabled", c.cropSettings.smartEmphasisZoomEnabled)
         })
         put("manualFocusX", c.manualFocusX.toDouble())
         put("manualFocusY", c.manualFocusY.toDouble())
@@ -137,6 +138,8 @@ object StudioPreferencesStore {
             .put("denoiseStrength", c.enhancement.denoiseStrength.toDouble())
             .put("colorProfile", c.enhancement.colorProfile.id))
         put("generateSeoAndCover", c.generateSeoAndCover)
+        put("seoLanguage", c.seoLanguage.code)
+        put("prefsMinorVersion", 8)
         put("allowCloudVideoUpload", c.allowCloudVideoUpload)
         if (c.customGlossaryText.isNotBlank()) put("customGlossaryText", c.customGlossaryText)
         put("clipOrderMode", c.clipOrderMode.id)
@@ -173,7 +176,8 @@ object StudioPreferencesStore {
                 trackingProfile = TrackingProfile.fromIdOrName(csObj.optString("trackingProfile", TrackingProfile.CLASSIC_SAFE.id)),
                 transitionSmoothness = csObj.optDouble("transitionSmoothness", 0.55).toFloat().coerceIn(0.20f, 0.95f),
                 maxPanSpeedPerSec = csObj.optDouble("maxPanSpeedPerSec", 0.42).toFloat().coerceIn(0.18f, 0.75f),
-                webcamScaleFraction = csObj.optDouble("webcamScaleFraction", 0.31).toFloat().coerceIn(0.22f, 0.42f)
+                webcamScaleFraction = csObj.optDouble("webcamScaleFraction", 0.31).toFloat().coerceIn(0.22f, 0.42f),
+                smartEmphasisZoomEnabled = csObj.optBoolean("smartEmphasisZoomEnabled", false)
             )
         } else SmartCropSettings()
 
@@ -199,6 +203,9 @@ object StudioPreferencesStore {
 
         val minSec = o.optInt("minDurationSec", 10).coerceIn(5, 180)
         val maxSec = o.optInt("maxDurationSec", 60).coerceIn(minSec, 240)
+        val parsedSeoLang = LanguageOption.fromCodeOrName(o.optString("seoLanguage", LanguageOption.TURKISH.code))
+            .takeIf { it == LanguageOption.ENGLISH || it == LanguageOption.TURKISH }
+            ?: LanguageOption.TURKISH
 
         return ExportConfig(
             autoProMode = o.optBoolean("autoProMode", true),
@@ -232,6 +239,7 @@ object StudioPreferencesStore {
             aiQualityProfile = AiQualityProfile.fromIdOrName(o.optString("aiQualityProfile", AiQualityProfile.BALANCED.id)),
             enhancement = enhancement,
             generateSeoAndCover = o.optBoolean("generateSeoAndCover", true),
+            seoLanguage = parsedSeoLang,
             allowCloudVideoUpload = o.optBoolean("allowCloudVideoUpload", false),
             customGlossaryText = o.optString("customGlossaryText", ""),
             clipOrderMode = ClipOrderMode.fromIdOrName(o.optString("clipOrderMode", ClipOrderMode.RECOMMENDED.id)),

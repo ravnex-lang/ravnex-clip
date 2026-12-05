@@ -1338,6 +1338,22 @@ fun StudioScreen(
                     valueRange = 1.0f..1.8f,
                     onValueChange = { v -> ClipPipelineController.updateConfig { it.copy(cropSettings = it.cropSettings.copy(maxAutoZoom = v, trackingProfile = com.ravnex.clip.model.TrackingProfile.CUSTOM)) } }
                 )
+                Spacer(Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Akıllı Vurgu Yakınlaştırma (İsteğe Bağlı)", color = RavnexColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                        Text("Varsayılan KAPALI. Yalnızca ≥720p tek konuşmacılı sahnelerde belirgin ses vurgularında yumuşak yakınlaştırma (≤1.18x) uygular.", color = RavnexColors.TextSecondary, fontSize = 10.sp)
+                    }
+                    Switch(
+                        checked = cfg.cropSettings.smartEmphasisZoomEnabled,
+                        onCheckedChange = { on -> ClipPipelineController.updateConfig { it.copy(cropSettings = it.cropSettings.copy(smartEmphasisZoomEnabled = on)) } },
+                        colors = SwitchDefaults.colors(checkedTrackColor = RavnexColors.Accent)
+                    )
+                }
 
                 if (cfg.cropMode == CropMode.MANUAL || cfg.cropSettings.lockManualFraming) {
                     Spacer(Modifier.height(8.dp))
@@ -1617,6 +1633,17 @@ fun StudioScreen(
                         checked = cfg.generateSeoAndCover,
                         onCheckedChange = { on -> ClipPipelineController.updateConfig { it.copy(generateSeoAndCover = on) } },
                         colors = SwitchDefaults.colors(checkedTrackColor = RavnexColors.Success)
+                    )
+                }
+                if (cfg.generateSeoAndCover) {
+                    Spacer(Modifier.height(6.dp))
+                    Text("SEO Dili", color = RavnexColors.TextSecondary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.height(4.dp))
+                    ChoiceChipRow(
+                        items = listOf(LanguageOption.TURKISH, LanguageOption.ENGLISH),
+                        selected = if (cfg.seoLanguage == LanguageOption.ENGLISH) LanguageOption.ENGLISH else LanguageOption.TURKISH,
+                        label = { if (it == LanguageOption.ENGLISH) "English" else "Türkçe" },
+                        onSelect = { lang -> ClipPipelineController.updateConfig { it.copy(seoLanguage = lang) } }
                     )
                 }
 

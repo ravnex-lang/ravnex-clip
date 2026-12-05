@@ -32,6 +32,30 @@ object CoverFrameExtractor {
 
     private const val TAG = "CoverFrameExtractor"
 
+    /**
+     * V4.8 Pure-Kotlin Cover Frame Candidate Scorer (100% JVM unit-testable!):
+     * Combines real frame sharpness, balanced exposure, in-frame face presence, open-eye quality
+     * (strongly penalizing mid-blink eyes!), and OCR/caption-zone collision avoidance.
+     */
+    fun scoreCoverCandidate(
+        sharpness: Float,
+        meanLuma: Float,
+        faceInFrameScore: Float = 0f,
+        eyeOpenScore: Float = 0.5f,
+        ocrOverlapPenalty: Float = 0f
+    ): Float {
+        if (meanLuma < 24f) return (sharpness * 0.10f).coerceAtLeast(0f)
+        val exposureScore = (1f - abs(meanLuma - 130f) / 145f).coerceIn(0.05f, 1f)
+        val faceBonus = faceInFrameScore.coerceIn(0f, 1f) * 28f
+        val eyeAdjustment = if (faceInFrameScore > 0.1f) {
+            val e = eyeOpenScore.coerceIn(0f, 1f)
+            if (e < 0.30f) -18f * (1f - e / 0.30f) // strongly penalize blinking/closed eyes!
+            else (e - 0.30f) * 22f
+        } else 0f
+        val ocrPenalty = ocrOverlapPenalty.coerceIn(0f, 1f) * 16f
+        return (sharpness * 0.78f + exposureScore * 42f + faceBonus + eyeAdjustment - ocrPenalty).coerceAtLeast(0f)
+    }
+
     /** Pure geometry helper choosing safe headline Y anchor [0.06..0.74] avoiding detected face vertical intervals. */
     fun chooseFaceSafeHeadlineY(faceTopBottomNormalized: List<Pair<Float, Float>>): Float {
         if (faceTopBottomNormalized.isEmpty()) return 0.09f
@@ -61,13 +85,33 @@ object CoverFrameExtractor {
         var bestTimeMs = (safeDur * 0.25).toLong()
         var bestScore = -1f
 
+        val eyeDetector = runCatching {
+            FaceDetection.getClient(
+                FaceDetectorOptions.Builder()
+                    .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_FAST)
+                    .setClassificationMode(FaceDetectorOptions.CLASSIFICATION_MODE_ALL)
+                    .setMinFaceSize(0.08f)
+                    .build()
+            )
+        }.getOrNull()
+
         try {
             retriever.setDataSource(mp4File.absolutePath)
-            val fractions = floatArrayOf(0.12f, 0.30f, 0.50f, 0.70f, 0.85f)
+            val fractions = floatArrayOf(0.12f, 0.28f, 0.48f, 0.68f, 0.85f)
             for (f in fractions) {
                 val tsMs = (safeDur * f).toLong().coerceIn(100L, (safeDur - 100L).coerceAtLeast(100L))
-                val thumb = extractFrame(retriever, tsMs * 1000L, 240) ?: continue
-                val score = scoreCoverFrame(thumb)
+                val thumb = extractFrame(retriever, tsMs * 1000L, 280) ?: continue
+                val (meanEdge, meanLuma) = measureSharpnessAndLuma(thumb)
+                val (faceScore, eyeScore) = if (eyeDetector != null && meanLuma >= 24f) {
+                    measureFaceAndEyeScore(eyeDetector, thumb)
+                } else 0f to 0.5f
+                val score = scoreCoverCandidate(
+                    sharpness = meanEdge,
+                    meanLuma = meanLuma,
+                    faceInFrameScore = faceScore,
+                    eyeOpenScore = eyeScore,
+                    ocrOverlapPenalty = 0f
+                )
                 thumb.recycle()
                 if (score > bestScore) {
                     bestScore = score
@@ -77,10 +121,35 @@ object CoverFrameExtractor {
         } catch (e: Throwable) {
             Log.w(TAG, "Best cover scan failed: ${e.message}")
         } finally {
+            runCatching { eyeDetector?.close() }
             runCatching { retriever.release() }
         }
 
         return renderCoverAtTimestamp(mp4File, bestTimeMs, headline, outFile)
+    }
+
+    private fun measureFaceAndEyeScore(
+        detector: com.google.mlkit.vision.face.FaceDetector,
+        bmp: Bitmap
+    ): Pair<Float, Float> {
+        return try {
+            val faces = Tasks.await(detector.process(InputImage.fromBitmap(bmp, 0)), 900L, TimeUnit.MILLISECONDS)
+            val primary = faces.maxByOrNull { it.boundingBox.width() * it.boundingBox.height() } ?: return 0f to 0.5f
+            val areaRatio = ((primary.boundingBox.width() * primary.boundingBox.height()).toFloat() /
+                (bmp.width * bmp.height).coerceAtLeast(1)).coerceIn(0f, 1f)
+            val faceScore = (areaRatio * 6f).coerceIn(0.25f, 1f)
+            val leftOpen = primary.leftEyeOpenProbability
+            val rightOpen = primary.rightEyeOpenProbability
+            val eyeScore = when {
+                leftOpen != null && rightOpen != null -> ((leftOpen + rightOpen) * 0.5f).coerceIn(0f, 1f)
+                leftOpen != null -> leftOpen.coerceIn(0f, 1f)
+                rightOpen != null -> rightOpen.coerceIn(0f, 1f)
+                else -> 0.65f
+            }
+            faceScore to eyeScore
+        } catch (_: Throwable) {
+            0f to 0.5f
+        }
     }
 
     fun renderCoverAtTimestamp(
@@ -171,11 +240,11 @@ object CoverFrameExtractor {
         }
     }
 
-    /** Scores frame sharpness + balanced exposure (strongly penalizes dark/black or blurry frames). */
-    private fun scoreCoverFrame(bmp: Bitmap): Float {
+    /** Measures mean edge gradient (sharpness) and mean luma for cover frame scoring. */
+    private fun measureSharpnessAndLuma(bmp: Bitmap): Pair<Float, Float> {
         val w = bmp.width
         val h = bmp.height
-        if (w < 8 || h < 8) return 0f
+        if (w < 8 || h < 8) return 0f to 0f
         var sumLuma = 0.0
         var edgeSum = 0.0
         var count = 0
@@ -196,13 +265,8 @@ object CoverFrameExtractor {
             }
             y += stepY
         }
-        if (count == 0) return 0f
-        val meanLuma = (sumLuma / count).toFloat()
-        val meanEdge = (edgeSum / count).toFloat()
-        // Reject near-black frames strongly
-        if (meanLuma < 24f) return meanEdge * 0.1f
-        val exposureScore = (1f - abs(meanLuma - 130f) / 145f).coerceIn(0.05f, 1f)
-        return meanEdge * 0.78f + exposureScore * 42f
+        if (count == 0) return 0f to 0f
+        return (edgeSum / count).toFloat() to (sumLuma / count).toFloat()
     }
 
     private fun luma(c: Int): Float {

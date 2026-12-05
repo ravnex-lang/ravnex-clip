@@ -298,7 +298,9 @@ object JobHistoryStore {
                 .put("renderMs", inf.renderDurationMs)
                 .put("aspectLabel", inf.aspectRatioLabel)
                 .put("audioMode", inf.audioModeUsed)
-                .put("targetBr", inf.targetBitrateKbps))
+                .put("targetBr", inf.targetBitrateKbps)
+                .put("qcStatus", inf.qcStatusLabel)
+                .put("ptsMono", inf.ptsMonotonic))
         }
         c.cropMetrics?.let { cm ->
             put("cropMetrics", JSONObject()
@@ -390,7 +392,9 @@ object JobHistoryStore {
                 renderDurationMs = it.optLong("renderMs", 0L),
                 aspectRatioLabel = it.optString("aspectLabel", "9:16"),
                 audioModeUsed = it.optString("audioMode", ""),
-                targetBitrateKbps = it.optInt("targetBr", 0)
+                targetBitrateKbps = it.optInt("targetBr", 0),
+                qcStatusLabel = it.optString("qcStatus", ""),
+                ptsMonotonic = it.optBoolean("ptsMono", true)
             )
         }
 

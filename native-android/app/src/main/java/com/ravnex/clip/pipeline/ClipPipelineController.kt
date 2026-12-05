@@ -1817,7 +1817,7 @@ object ClipPipelineController {
                 val enableFace = effectiveClipMode != com.ravnex.clip.model.CropMode.OBJECT_TRACK
                 val reusableShots = cachedShotIndex?.takeIf { it.sourceFingerprint == src.fingerprint }
                 val cachedObs = if (needsVisualScan) {
-                    observationCache.get(src.fingerprint, clip.startMs, clip.endMs, enableFace)
+                    observationCache.get(src.fingerprint, clip.startMs, clip.endMs, enableFace, rotationDegrees = src.rotationDegrees)
                         ?: cropEngine.extractClipObservations(
                             sourcePath = src.localFilePath,
                             startMs = clip.startMs,
@@ -1847,7 +1847,9 @@ object ClipPipelineController {
                                     )
                                 }
                             }
-                        ).also { observationCache.put(src.fingerprint, clip.startMs, clip.endMs, enableFace, it) }
+                        ).also {
+                            observationCache.put(src.fingerprint, clip.startMs, clip.endMs, enableFace, it, rotationDegrees = src.rotationDegrees)
+                        }
                 } else null
 
                 updateIfCurrent(jobSeq) { s ->
@@ -2051,13 +2053,13 @@ object ClipPipelineController {
         if (cfg.generateSeoAndCover && readyClips.isNotEmpty()) {
             updatePhase(appCtx, jobSeq, "SEO yayın paketi ve yüz-güvenli kapak kareleri hazırlanıyor…", 0.93f)
             val seoMap = runCatching {
-                SeoGenerator.generateBatch(readyClips, cfg.targetPlatform, orchestrator)
+                SeoGenerator.generateBatch(readyClips, cfg.targetPlatform, orchestrator, cfg.seoLanguage)
             }.getOrDefault(emptyMap())
 
             for (i in updatedClips.indices) {
                 val c = updatedClips[i]
                 if (c.status != ClipStatus.READY || c.outputFile == null) continue
-                val baseSeo = seoMap[c.id] ?: SeoGenerator.buildLocalFallback(c, cfg.targetPlatform)
+                val baseSeo = seoMap[c.id] ?: SeoGenerator.buildLocalFallback(c, cfg.targetPlatform, cfg.seoLanguage)
                 val seo = com.ravnex.clip.ai.ClipOrderingEngine.applyPartToSeo(baseSeo, c.resolvedPartLabel)
                 val coverFile = File(coversDir, "cover_${jobId}_clip${c.index}_${c.aspectRatio.fileTag}.jpg")
                 val generatedCover = CoverFrameExtractor.generateBestCover(
@@ -2108,7 +2110,7 @@ object ClipPipelineController {
                 val editTargetAspect = safeEdited.outputWidth.toFloat() / safeEdited.outputHeight.toFloat().coerceAtLeast(1f)
                 val reusableShots = cachedShotIndex?.takeIf { it.sourceFingerprint == src.fingerprint }
                 val enableFace = safeEdited.cropMode != com.ravnex.clip.model.CropMode.OBJECT_TRACK
-                val cachedObs = observationCache.get(src.fingerprint, safeEdited.startMs, safeEdited.endMs, enableFace)
+                val cachedObs = observationCache.get(src.fingerprint, safeEdited.startMs, safeEdited.endMs, enableFace, rotationDegrees = src.rotationDegrees)
                 val plan = cropEngine.analyzeCropPlan(
                     sourcePath = src.localFilePath,
                     startMs = safeEdited.startMs,

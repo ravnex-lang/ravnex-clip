@@ -178,7 +178,7 @@ class BoundedClipObservationCache(
     private val maxEntries: Int = 8
 ) {
     companion object {
-        const val ANALYZER_CACHE_VERSION = 47
+        const val ANALYZER_CACHE_VERSION = 48
     }
 
     private val map = object : LinkedHashMap<String, ClipObservationSet>(maxEntries + 1, 0.75f, true) {
@@ -189,23 +189,45 @@ class BoundedClipObservationCache(
     private var activeSourceFingerprint: String = ""
 
     @Synchronized
-    fun buildKey(sourceFingerprint: String, startMs: Long, endMs: Long, enableFaceDetection: Boolean): String =
-        "v${ANALYZER_CACHE_VERSION}|$sourceFingerprint|${startMs}_${endMs}|face=$enableFaceDetection"
+    fun buildKey(
+        sourceFingerprint: String,
+        startMs: Long,
+        endMs: Long,
+        enableFaceDetection: Boolean,
+        rotationDegrees: Int = 0,
+        enableOcr: Boolean = true
+    ): String =
+        "v${ANALYZER_CACHE_VERSION}|$sourceFingerprint|${startMs}_${endMs}|face=$enableFaceDetection|rot=$rotationDegrees|ocr=$enableOcr"
 
     @Synchronized
-    fun get(sourceFingerprint: String, startMs: Long, endMs: Long, enableFaceDetection: Boolean): ClipObservationSet? {
+    fun get(
+        sourceFingerprint: String,
+        startMs: Long,
+        endMs: Long,
+        enableFaceDetection: Boolean,
+        rotationDegrees: Int = 0,
+        enableOcr: Boolean = true
+    ): ClipObservationSet? {
         if (sourceFingerprint.isBlank() || sourceFingerprint != activeSourceFingerprint) return null
-        return map[buildKey(sourceFingerprint, startMs, endMs, enableFaceDetection)]
+        return map[buildKey(sourceFingerprint, startMs, endMs, enableFaceDetection, rotationDegrees, enableOcr)]
     }
 
     @Synchronized
-    fun put(sourceFingerprint: String, startMs: Long, endMs: Long, enableFaceDetection: Boolean, value: ClipObservationSet) {
+    fun put(
+        sourceFingerprint: String,
+        startMs: Long,
+        endMs: Long,
+        enableFaceDetection: Boolean,
+        value: ClipObservationSet,
+        rotationDegrees: Int = value.rotationDegrees,
+        enableOcr: Boolean = true
+    ) {
         if (sourceFingerprint.isBlank()) return
         if (activeSourceFingerprint.isNotEmpty() && activeSourceFingerprint != sourceFingerprint) {
             map.clear()
         }
         activeSourceFingerprint = sourceFingerprint
-        map[buildKey(sourceFingerprint, startMs, endMs, enableFaceDetection)] = value
+        map[buildKey(sourceFingerprint, startMs, endMs, enableFaceDetection, rotationDegrees, enableOcr)] = value
     }
 
     @Synchronized

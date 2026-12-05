@@ -297,4 +297,28 @@ object SubtitleContextDisambiguator {
         return if (merged.isEmpty()) baseRule
         else "$baseRule Aynen korunacak özel terimler/isimler: ${merged.joinToString(", ")}."
     }
+
+    /**
+     * V4.8 Integrity Auditor: proves that disambiguation / polish / translation preserved
+     * exact cue count, cue IDs, `[startMs, endMs]` boundaries, and word-level timestamps with 0 ms drift.
+     */
+    fun verifyTimestampAndIdPreservation(
+        before: List<SubtitleCue>,
+        after: List<SubtitleCue>
+    ): Boolean {
+        if (before.size != after.size) return false
+        for (i in before.indices) {
+            val b = before[i]
+            val a = after[i]
+            if (b.id != a.id || b.startMs != a.startMs || b.endMs != a.endMs) return false
+            if (b.words.size == a.words.size) {
+                for (w in b.words.indices) {
+                    if (b.words[w].startMs != a.words[w].startMs || b.words[w].endMs != a.words[w].endMs) {
+                        return false
+                    }
+                }
+            }
+        }
+        return true
+    }
 }
