@@ -1,3 +1,75 @@
+# RAVNEX Clip V4.7.0 — Director & Production Reliability Doğrulama Raporu (5 Aralık 2026)
+
+> **Dürüst Genel Durum: `INCOMPLETE` (TEST APK Hazır — Fiziksel POCO X8 Pro & Canlı GPU/API Onayı Bekleniyor).**
+> Tüm **127/127 JVM birim testi** (111 mevcut V4.6 regresyon testi + 16 yeni V4.7 testi; gerçek `test_studio_bg.jpg` siyah bant ve gerçek `test_face_man.jpg` / `test_face_woman.jpg` 2×40 sn ONNX Runtime LR-ASD benchmark dahil), masaüstü `ffmpeg`/`ffprobe` 1080×1920 24/30/45/60 FPS & letterbox `cropdetect` doğrulaması, `assembleDebug`, `assembleRelease`, `lintVitalRelease`, `aapt2`, `apksigner verify` (V4.5.2 & V4.6.0 ile birebir aynı sertifika `d8bb97d3...`), DEX sembol kontrolü ve GitHub `artifacts/v4.7-antigravity` üzerinden 5 parçanın sıfırdan klonlanıp birleştirilerek `sha256sum -c` (`6/6 OK`) doğrulaması **PASS** olmuştur. Bu VM'de `/dev/kvm`, fiziksel POCO X8 Pro / Android 16 cihazı, kullanıcının özel saha videoları (`6075/6076/6077`), canlı API anahtarları ve kalıcı `RAVNEX_KEYSTORE_*` sırları bulunmadığı için ilgili maddeler açıkça **BLOCKED / NOT TESTED** olarak raporlanmıştır.
+
+## 1. V4.7.0 Dal, Commit Geçmişi ve Derleme Bilgileri
+
+- **Kaynak Dal:** `feature/ravnex-clip-v4.7-antigravity` (taban: V4.6 `c46d2c75ab6f56b210008d995f63ccc8fa60252d`, hiçbir önceki dal/etiket/artifact silinmedi)
+- **Sürüm:** `applicationId = com.ravnex.clip` | `versionName = 4.7.0` | `versionCode = 50` | `minSdk = 26` | `targetSdk = 35` | `compileSdk = 36`
+- **V4.7.0 Kod Commit Listesi:**
+  1. `1e7be79` — Milestone A: `SourceActiveAreaDetector`, `CropTrackMath` + `ClipRenderEngine` `activeContentRect` siyah bant ayıklama, `LayoutDirector` profil-özel öngörülü takip + ivme/kenar güvenliği + `< 900 ms` yer değişimi + sessiz çekim ONNX atlama, `EditorialQualityGate` aktif yüz kırpma onarımı + ayrı `faceCoverageRatio`/`framingQualityScore`, `ActiveSpeakerEstimator` `CROSSTALK_BOTH` ayrımı, `ShotDetectionEngine` `TimeBasedFrameGridSelector` (30 fps → 25 Hz) + `interpolateFaceBoxesAtPts` + tek geçişli `decodeScheduledFramesSequential`, `AudioExtractor` AAC EOS deadlock çözümü + `alignPcmSegmentToWindow`, `PipelineProgressTracker` + `BoundedClipObservationCache`, `HighlightAnalyzer` + `ClipPipelineController` `%23`/`%79` takılma giderimi ve canlı telemetri.
+  2. `01b8291` — Milestone B: `SubtitleRenderer` / `SubtitleLayoutMath` gömülü altyazı çakışma koruması + `computePartBadgeRect` (3 konum, ölçek, renk, üst/alt altyazı çakışma koruması), `ClipEditorDialog` 1:1 manuel kadraj önizlemesi & Part kontrolleri, `StudioScreen` dürüst belirsiz/belirli ilerleme çubuğu & canlı aşama/kuyruk/kare rozetleri, `ClipsScreen` ayrı `Yüz Kapsama` / `Kadraj Kalite` / `Siyah Bant Ayıklandı` / `Kadraj Onarım` rozetleri, 13 dil `strings.xml` dahil eski `V4.5`/`V4.5.2`/`V4.6` etiket temizliği.
+  3. `8dfed3b` — Milestone C: `V47DirectorFramingAndQualityGateTest` (8 test) + `V47AsdWebcamAndReliabilityTest` (8 test) — toplam 16 yeni V4.7 regresyon ve gerçek-fotoğraf benchmark testi.
+
+## 2. V4.7.0 Çalıştırılan Doğrulama Komutları ve Nicel Ölçümler
+
+1. **Tam Sıfırdan Derleme + 127/127 JVM Birim Testi + Vital Lint (Commit `8dfed3b`):**
+   - Komut: `./gradlew :app:testDebugUnitTest :app:assembleDebug :app:assembleRelease :app:lintVitalRelease -PravnexVersionCode=50 -PravnexVersionName=4.7.0 --no-daemon --rerun-tasks`
+   - Sonuç: **`BUILD SUCCESSFUL in 6m 40s`** (`93 actionable tasks: 93 executed`)
+   - Birim Test Dökümü:
+     - `com.ravnex.clip.RavnexCoreUnitTest`: **72 tests (fail=0, err=0, skip=0)**
+     - `com.ravnex.clip.LayoutPolicyRegressionTest`: **8 tests (fail=0, err=0, skip=0)**
+     - `com.ravnex.clip.SubtitleModesAndProperNounTest`: **8 tests (fail=0, err=0, skip=0)**
+     - `com.ravnex.clip.V47DirectorFramingAndQualityGateTest`: **8 tests (fail=0, err=0, skip=0)**
+     - `com.ravnex.clip.V47AsdWebcamAndReliabilityTest`: **8 tests (fail=0, err=0, skip=0)**
+     - `com.ravnex.clip.ClipSelectionAndSubtitleRegressionTest`: **5 tests (fail=0, err=0, skip=0)**
+     - `com.ravnex.clip.ProductionOrderAndSeriesTest`: **5 tests (fail=0, err=0, skip=0)**
+     - `com.ravnex.clip.V46QualityDspAndQueueTest`: **5 tests (fail=0, err=0, skip=0)**
+     - `com.ravnex.clip.AsdAndMannequinRegressionTest`: **4 tests (fail=0, err=0, skip=0)**
+     - `com.ravnex.clip.WebcamAndContentRegressionTest`: **4 tests (fail=0, err=0, skip=0)**
+     - **TOPLAM: `127/127 PASS (fail=0, err=0, skip=0)`**
+
+2. **Nicel Önce / Sonra Benchmark Sonuçları (İzinli Gerçek Fotoğraf Fixture'ları & JVM / FFmpeg):**
+   - **Hızlı Hareket Eden Özne (`fast_move`, 6 sn 16:9→9:16):** Eski gecikmeli takip yüz kapsama **`%42.1`** → V4.7 **`%100.0`** (`metrics.faceInFrame=%100.0`, `framingQuality=%90.8`, `maxCenterErr=0.068`).
+   - **Gerçek Fotoğraf Letterbox Siyah Bant Ayıklama (`verification/fixtures/test_studio_bg.jpg`, %13.3 üst/alt siyah bant):** Eski siyah bant alanı **`%27.9`** → V4.7 **`%0.0`** (`activeRect: top=0.1393, height=0.7213`); masaüstü `ffmpeg cropdetect`: öncesi `1080:1408:0:256` → sonrası **`1080:1920:0:0`**. Karanlık dokulu gece sahnesi ve 4-kare siyaha kararma geçişinde **`0` yanlış pozitif**.
+   - **25 Hz Zaman Tabanlı Izgara (`TimeBasedFrameGridSelector`):** 30 fps kaynak eski **`15.00 Hz`** → V4.7 **`25.25 Hz`** (`24 fps → 24.25 Hz`, `25 fps → 25.00 Hz`, `60 fps → 25.25 Hz`).
+   - **Gerçek Fotoğraf 2×40 sn (2×1000 kare) LR-ASD ONNX Benchmark (`test_face_man.jpg` + `test_face_woman.jpg`, `lr_asd_talkset.onnx`):** Toplam süre **`13,426 ms`** (~6.7 sn/40 sn iz), `20/20` pencere başarılı, konuşan ortalama olasılık **`0.1480`** vs sessiz ortalama **`0.0435`** (`3.4×` ayrım).
+   - **Takip Profili Davranış Ayrımı (`PROFILE DIFF`):** `CINEMA_CALM` rampa gecikme toplamı **`0.262`** vs `DYNAMIC_PRO` **`0.045`** (`5.8×` gerçek hız farkı).
+   - **Masaüstü `ffmpeg`/`ffprobe` 1080×1920 H.264/AAC MP4 Doğrulaması (not: masaüstü FFmpeg aracıdır, Android MediaCodec GPU render yerine geçmez):**
+     - `24fps`: `1080x1920 h264/aac avg_fps=24.00 vdur=2.00s adur=2.00s av_drift=0.0ms size=154375B`
+     - `30fps`: `1080x1920 h264/aac avg_fps=30.00 vdur=2.00s adur=2.00s av_drift=0.0ms size=148328B`
+     - `45fps`: `1080x1920 h264/aac avg_fps=45.00 vdur=2.00s adur=2.00s av_drift=0.0ms size=134371B`
+     - `60fps`: `1080x1920 h264/aac avg_fps=60.00 vdur=2.00s adur=2.00s av_drift=0.0ms size=127977B`
+
+3. **V4.7.0 APK Bütünlük, İmza Uyumu, DEX İçeriği ve GitHub Yeniden İndirme Doğrulaması:**
+   - **Artifact Dalı:** `artifacts/v4.7-antigravity` — Commit SHA: `c556efc0de4fa090f6c743fb357008d03aea278f`
+   - **APK:** `RAVNEX-Clip-V4.7-TEST.apk` | `177,725,486` bayt (`169.49 MiB`)
+   - **APK SHA-256:** `82c440575e597a0e3122bd983bd2b1dc368c40b6d5705d8a23d62cf1af5d0fc7` *(V4.6 `37ebe708...` ile kesinlikle farklı)*
+   - **`aapt2 dump badging`:** `package: name='com.ravnex.clip' versionCode='50' versionName='4.7.0' compileSdkVersion='36' targetSdkVersion:'35' native-code: 'arm64-v8a' 'armeabi-v7a' 'x86_64'`
+   - **`apksigner verify --verbose --print-certs`:** `Verifies` (APK Signature Scheme v2), Signer #1 SHA-256: `d8bb97d34facaacdc37173fe77c135da2ee86111009ee9f8b42b5c7ed060e876` *(**V4.5.2 ve V4.6.0 ile birebir aynı sertifika → POCO X8 Pro'da kaldırmadan yerinde yükseltme uyumlu!**)*
+   - **DEX & Asset Kontrolü:** `SourceActiveAreaDetector`, `PipelineProgressTracker`, `BoundedClipObservationCache`, `TimeBasedFrameGridSelector`, `CROSSTALK_BOTH`, `PartBadgePosition` tümü DEX içinde doğrulandı; `assets/models/lr_asd_talkset.onnx` SHA-256 `3279f26512a10acce439371cce6bcca21354c1ca2147a3ffc4ba22cd73f8d86b` doğrulandı.
+   - **GitHub Yeniden İndirme + Birleştirme Doğrulaması:** `git clone --depth 1 --branch artifacts/v4.7-antigravity` → `cat part001..part005 > RAVNEX-Clip-V4.7-TEST.apk` → `sha256sum -c SHA256SUMS.txt` **6/6 OK**, `aapt2` + `apksigner verify` PASS, `gh api` 7/7 dosya doğrulandı.
+
+## 3. V4.7.0 PASS / FAIL / BLOCKED / NOT TESTED Tablosu
+
+| Alan | Gereksinim | Durum | Kanıt / Açıklama |
+|---|---|---|---|
+| **Siyah Bant Ayıklama (`6076`-sınıfı)** | Letterbox/pillarbox algılama, gece/fade yanlış pozitif reddi, `activeContentRect` + `FIT`/`BLUR_BG` uyumu | **PASS (JVM + FFmpeg)** | `V47DirectorFramingAndQualityGateTest` (`%27.9 → %0.0`), `ffmpeg cropdetect` `1080:1920:0:0` |
+| **Hareketli Özne & Aktif Kalite Kapısı (`6075`-sınıfı)** | Öngörülü takip, kenar güvenliği, `EditorialQualityGate` aktif yüz onarımı, ayrı `Yüz Kapsama` vs `Kadraj Kalite`, profil farkı | **PASS (JVM)** | `V47DirectorFramingAndQualityGateTest` (`%42.1 → %100.0`, `calmLag 0.262` vs `dynLag 0.045`) |
+| **25 Hz / PTS-Senkron ASD & Crosstalk** | 30 fps → 25 Hz ızgara, `alignPcmSegmentToWindow`, `CROSSTALK_BOTH` vs `UNCERTAIN_OFFSCREEN`, sessiz çekimde ONNX atlama, 2×40 sn ONNX benchmark | **PASS (JVM + ONNX)** | `V47AsdWebcamAndReliabilityTest` (`25.25 Hz`, `13.4 sn`, `3.4×` ayrım) |
+| **`%23` / `%79` Takılma & Kuyruk Güvenilirliği** | AAC EOS kilidi çözümü, tek geçişli sıralı kare tarama, stall watchdog'lar, `PipelineProgressTracker` + `BoundedClipObservationCache`, dürüst belirsiz çubuk | **PASS (JVM + Kod)** | `1e7be79` + `V47AsdWebcamAndReliabilityTest` (canlı Android MediaCodec GPU zamanlaması cihaz onayı bekler) |
+| **Gömülü Altyazı Koruması, Part Etiketi & 1:1 Önizleme** | OCR gömülü bant kaçınma (manuel Y kilidi korunur), 3 Part konumu/ölçek/renk + TOP/BOTTOM altyazı çakışma koruması, 1:1 kırpılmış önizleme, eski sürüm etiket temizliği | **PASS (JVM)** | `01b8291` + `V47AsdWebcamAndReliabilityTest` + 13-dil XML parity (`RavnexCoreUnitTest` #67) |
+| **Geriye Dönük Uyum & Migrasyon** | V4.6 tüm `111/111` regresyon testleri, v6→v7 kayıpsız ayar/yedek migrasyonu (`v452_safe` alias), sıfır düz metin API anahtarı | **PASS (JVM)** | Toplam **`127/127 PASS (fail=0, err=0, skip=0)`** |
+| **Derleme, Lint & GitHub APK Teslimatı** | `assembleDebug`, `assembleRelease`, `lintVitalRelease`, `aapt2`, `apksigner` (V4.5.2/V4.6 sertifika eşleşmesi), DEX/ONNX kontrolü, GitHub yeniden indirme `6/6 OK` | **PASS** | `c556efc`, `177,725,486 B`, `82c44057...`, sertifika `d8bb97d3...` |
+| **Masaüstü 1080p 24/30/45/60 FPS MP4** | Gerçek fotoğraf fixture'larıyla H.264/AAC MP4 & `ffprobe` A/V doğrulama | **PASS (FFmpeg masaüstü)** | `24/30/45/60 fps` `1080x1920`, `av_drift=0.0ms` (Android GPU render yerine geçmez) |
+| **GitHub Release Upload & Actions CI** | Tek dosya GitHub Release upload & Actions CI | **BLOCKED** | VM proxy `uploads.github.com` kısıtı & GitHub Free Actions kotası (`[skip ci]` + `artifacts/v4.7-antigravity` uygulandı) |
+| **Emülatör Android GPU E2E** | KVM üzerinde MediaCodec/OpenGL canlı MP4 render & Android UI testi | **BLOCKED** | VM'de `/dev/kvm` yok |
+| **Fiziksel POCO X8 Pro, Özel `6075/6076/6077` & Canlı API** | Yerinde yükseltme, gerçek cihaz MediaCodec/EGL render hızı ve `%23`/`%79` saha doğrulaması, canlı ASR/çeviri, 2K/4K/90/120 FPS | **NOT TESTED** | Fiziksel cihaz, özel kullanıcı videoları ve canlı API anahtarları bu ortamda yok |
+| **Kalıcı Ticari İmza (`RELEASE-FINAL`)** | Kalıcı keystore imzası | **BLOCKED** | Depoda `RAVNEX_KEYSTORE_*` sırları yok (`TEST` imzasıyla sunuldu) |
+
+---
+
 # RAVNEX Clip V4.6.0 — Advanced Production Doğrulama Raporu (4 Aralık 2026)
 
 > **Dürüst Genel Durum: `INCOMPLETE` (TEST APK Hazır — Fiziksel POCO X8 Pro & Canlı GPU/Çeviri Onayı Bekleniyor).**

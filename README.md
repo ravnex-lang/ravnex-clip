@@ -1,3 +1,31 @@
+# RAVNEX Clip V4.7.0 — Director & Production Reliability (5 Aralık 2026)
+
+Reklamsız, filigransız, bilgisayar veya zorunlu ücretli abonelik gerektirmeden Android üzerinde (**POCO X8 Pro** / Android 8–16, `arm64-v8a` / `armeabi-v7a` / `x86_64`) çalışan bağımsız Kotlin + Jetpack Compose + OpenGL ES 2.0 + MediaCodec video üretim stüdyosu. V4.6'nın tüm çalışan özellikleri korunarak saha kadraj/takip sorunları (`6075/6076/6077` sınıfı) ve `%23` / `%79` uzun bekleme kök nedenleri giderilmiştir.
+
+> **Dürüst Durum Notu (`INCOMPLETE` — Fiziksel POCO X8 Pro Kabul Testi Bekleniyor):** V4.7.0 (`feature/ravnex-clip-v4.7-antigravity`, `versionName = 4.7.0`, `versionCode = 50`, `applicationId = com.ravnex.clip`) **127/127 JVM birim testi** (111 mevcut regresyon + 16 yeni V4.7 testi + gerçek fotoğraf `SourceActiveAreaDetector` & 40 sn LR-ASD ONNX benchmark), `ffmpeg`/`ffprobe` 1080p 24/30/45/60 FPS + letterbox doğrulaması, `assembleDebug`, `assembleRelease`, `lintVitalRelease`, `aapt2`, `apksigner verify` ve GitHub `artifacts/v4.7-antigravity` 5-parça yeniden indirme/birleştirme (`6/6 OK`) doğrulamasından geçti. Bu VM'de `/dev/kvm`, fiziksel POCO X8 Pro cihazı, canlı API anahtarları, kullanıcının özel saha videoları ve kalıcı `RAVNEX_KEYSTORE_*` sırları bulunmadığı için **nihai ticari sürüm (`RELEASE-FINAL`)** değil, açıkça etiketli **`RAVNEX-Clip-V4.7-TEST.apk`** olarak sunulmaktadır.
+
+## V4.7.0 Temel İyileştirmeler (V4.6'nın Tamamı Korunarak)
+
+- **Kaynak Siyah Bant Ayıklama (`SourceActiveAreaDetector` + `CropTrackMath` + `ClipRenderEngine`):** Kaynak videoda gömülü letterbox / pillarbox siyah şeritleri çoklu kare oylaması (`>= %75` kalıcılık + iç dikiş kontrastı) ile algılar; karanlık gece sahneleri ve siyaha kararma geçişlerinde yanlış pozitif üretmez. `FIT`, `BLUR_BG`, `SPLIT_SCREEN` ve tekli kadrajda siyah bant sızıntısını `%27.9 → %0.0` seviyesine indirir.
+- **Yönetmen Takibi & Ön-Render Aktif Onarım (`LayoutDirector` + `EditorialQualityGate`):** Profil-özel (`Sakin` / `Kararlı` / `Gelişmiş Dinamik`) öngörülü takip, ivme sınırlama, sert yüz-kenar güvenliği, tripod kilidi öncesi sıfır yüz kesilmesi kontrolü, `< 900 ms` kısa yüz kaybı sonrası aynı oda yer değişimi yakalama ve GPU render öncesi kırpılan yüzleri aktif olarak geri toplayan `EditorialQualityGate`. `Yüz Kapsama` ve `Kadraj Kalite` metrikleri artık ayrı hesaplanıp ayrı gösterilir.
+- **Gerçek 25 Hz / PTS-Senkron ASD (`ShotDetectionEngine` + `AudioExtractor` + `ActiveSpeakerEstimator`):** `TimeBasedFrameGridSelector` ile 30 fps kaynaklarda 15 Hz'e düşme hatası giderildi (`30 fps → 25.25 Hz`, `24/25/60 fps` & VFR uyumlu); `alignPcmSegmentToWindow` ile `±40–80 ms` ses ön-dolgu kayması sıfırlandı; eşzamanlı konuşma (`CROSSTALK_BOTH`) ekran-dışı sesten (`UNCERTAIN_OFFSCREEN`) ayrıldı; sessiz çok-yüzlü çekimlerde gereksiz CPU ONNX çağrısı atlanır.
+- **`%23` ve `%79` Takılma / Yavaşlık Kök Neden Çözümleri:** `AudioExtractor.transcodeSegmentToAacM4a` AAC EOS kilitlenmesi giderildi + `20 sn` stall koruyucu; `ShotDetectionEngine.decodeScheduledFramesSequential` + offscreen EGL tek geçişli tarama ile klip başına `~185×` rastgele GOP seek kaldırıldı; `ClipRenderEngine` canlı kare telemetrisi (`Kare X/Y · Z sn`) + `25 sn` watchdog + ön-swap encoder tahliyesi eklendi; `PipelineProgressTracker` + `BoundedClipObservationCache(max=8)` ile `%23` sabitlenmesi kaldırıldı, harici API beklemesi dürüst belirsiz (`indeterminate`) çubukla gösterilir.
+- **Gömülü Altyazı Çakışma Koruması, Özelleştirilebilir Part Etiketi & 1:1 Önizleme:** `OnDeviceOcrEngine.detectEmbeddedSubtitleBand` + `SubtitleLayoutMath.resolveBurnedTextSafeStyle` kaynakta yakılı altyazıyı silmeden yeni altyazıyı güvenli boş banda kaydırır (kullanıcı manuel Y seçtiyse kilitli kalır). Opsiyonel Part etiketi için konum (`Sol Üst / Sağ Üst / Sol Alt`), boyut (`0.75x–1.45x`), metin/arka plan rengi ve üst/alt altyazı çakışma koruması eklendi. `ClipEditorDialog` manuel kadrajda 1:1 kırpılmış önizleme gösterir; arayüzdeki eski sürüm etiketleri (`V4.5` / `V4.5.2` / `V4.6`) temizlendi.
+
+## İndirilebilir V4.7.0 TEST APK (`artifacts/v4.7-antigravity`, Commit `c556efc`)
+
+- **Manifest & Checksumlar:** `https://github.com/ravnex-lang/ravnex-clip/blob/c556efc0de4fa090f6c743fb357008d03aea278f/MANIFEST.md`
+- **APK Boyutu:** `177,725,486` bayt (`169.49 MiB`) | **APK SHA-256:** `82c440575e597a0e3122bd983bd2b1dc368c40b6d5705d8a23d62cf1af5d0fc7`
+- **İmza Sertifikası SHA-256:** `d8bb97d34facaacdc37173fe77c135da2ee86111009ee9f8b42b5c7ed060e876` *(**V4.5.2 ve V4.6.0 ile birebir aynı sertifika** — POCO X8 Pro'da mevcut V4.5.2/V4.6.0 kurulumunu kaldırmadan doğrudan üzerine kurabilirsiniz!)*
+- **5 Parçalı (≤40 MiB) Değişmez Commit-Sabitli İndirme Bağlantıları (`c556efc0de4fa090f6c743fb357008d03aea278f`):**
+  - `part001`: `https://github.com/ravnex-lang/ravnex-clip/raw/c556efc0de4fa090f6c743fb357008d03aea278f/RAVNEX-Clip-V4.7-TEST.apk.part001`
+  - `part002`: `https://github.com/ravnex-lang/ravnex-clip/raw/c556efc0de4fa090f6c743fb357008d03aea278f/RAVNEX-Clip-V4.7-TEST.apk.part002`
+  - `part003`: `https://github.com/ravnex-lang/ravnex-clip/raw/c556efc0de4fa090f6c743fb357008d03aea278f/RAVNEX-Clip-V4.7-TEST.apk.part003`
+  - `part004`: `https://github.com/ravnex-lang/ravnex-clip/raw/c556efc0de4fa090f6c743fb357008d03aea278f/RAVNEX-Clip-V4.7-TEST.apk.part004`
+  - `part005`: `https://github.com/ravnex-lang/ravnex-clip/raw/c556efc0de4fa090f6c743fb357008d03aea278f/RAVNEX-Clip-V4.7-TEST.apk.part005`
+
+---
+
 # RAVNEX Clip V4.6.0 — Advanced Production (4 Aralık 2026)
 
 Reklamsız, filigransız, bilgisayar veya zorunlu ücretli abonelik gerektirmeden Android üzerinde (**POCO X8 Pro** / Android 8–16, `arm64-v8a` / `armeabi-v7a` / `x86_64`) çalışan bağımsız Kotlin + Jetpack Compose + OpenGL ES 2.0 + MediaCodec video üretim stüdyosu. V4.5.2 üzerine çalışan tüm özellikleri bozmadan yeni üretim seçenekleri eklenmiştir.
