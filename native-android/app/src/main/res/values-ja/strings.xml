@@ -15,7 +15,7 @@
     <string name="nav_accounts">アカウント</string>
     <string name="nav_settings">設定</string>
 
-    <string name="studio_tagline">V4.5 · AI ディレクター</string>
+    <string name="studio_tagline">AI ディレクター</string>
     <string name="studio_guide_short">\? ガイド</string>
     <string name="studio_offline_badge">オフライン</string>
     <string name="studio_free_mode_badge">無料モード ✓</string>
@@ -27,8 +27,8 @@
     <string name="studio_sec_aspect">2. アスペクト比とプラットフォーム設定</string>
     <string name="studio_sec_content">3. コンテンツ種類・クリップ数・長さ</string>
     <string name="studio_sec_quality">4. 解像度・FPS・ビットレート・コーデック・音声</string>
-    <string name="studio_sec_director">5. AI ディレクター＆スマートクロップ V4.5（8 モード）</string>
-    <string name="studio_sec_subtitles">6. プロ字幕 V4.5（26 スタイル・12 言語）＆ SEO</string>
+    <string name="studio_sec_director">5. AI ディレクター＆スマートクロップ（8 モード）</string>
+    <string name="studio_sec_subtitles">6. プロ字幕（26 スタイル・12 言語）＆ SEO</string>
 
     <string name="sub_categories_title">スタイルカテゴリ</string>
     <string name="sub_categories_hint">絞り込みは表示のみを変更し、選択中の字幕プリセットは保持されます。</string>
@@ -65,7 +65,7 @@
     <string name="settings_title">設定と診断</string>
     <string name="settings_language_title">アプリ言語（12 言語＋システム）</string>
     <string name="settings_language_subtitle">実行中の処理を中断せずに即時反映され、再起動後も維持されます。</string>
-    <string name="settings_guest_title">RAVNEX ローカルゲスト（V4.5 基盤）</string>
+    <string name="settings_guest_title">RAVNEX ローカルゲスト</string>
     <string name="settings_guest_subtitle">ログイン不要。ローカルゲスト ID は AI キーとは分離して保存されます（クラウド同期は V5 予定）。</string>
     <string name="settings_guest_save_name">プロフィール名を保存</string>
     <string name="settings_diagnostics_title">安全な診断ログ（マスク済み）</string>
@@ -73,5 +73,5 @@
     <string name="settings_diagnostics_export">ログを共有</string>
     <string name="settings_diagnostics_clear">消去</string>
     <string name="settings_backup_title">安全なバックアップと復元</string>
-    <string name="settings_about_title">RAVNEX Clip V4.5 について</string>
+    <string name="settings_about_title">RAVNEX Clip について</string>
 </resources>

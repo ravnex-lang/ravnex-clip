@@ -895,11 +895,34 @@ fun StudioScreen(
                 )
             }
 
+            if (cfg.subtitleStyle.enabled) {
+                Spacer(Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Gömülü Altyazı Çakışma Koruması", color = RavnexColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                        Text("Kaynakta yakılı altyazı varsa silinmez; yeni altyazı otomatik boş banda kaydırılır.", color = RavnexColors.TextSecondary, fontSize = 10.sp)
+                    }
+                    Switch(
+                        checked = cfg.subtitleStyle.avoidEmbeddedSubtitles,
+                        onCheckedChange = { on ->
+                            ClipPipelineController.updateConfig { cur ->
+                                cur.copy(subtitleStyle = cur.subtitleStyle.copy(avoidEmbeddedSubtitles = on))
+                            }
+                        },
+                        colors = SwitchDefaults.colors(checkedTrackColor = RavnexColors.Accent)
+                    )
+                }
+            }
+
             Spacer(Modifier.height(10.dp))
             HorizontalDivider(thickness = 1.dp, color = RavnexColors.Border)
             Spacer(Modifier.height(10.dp))
 
-            // V4.6 §6.A & §6.B Production Ordering, Selection Strategy & Optional Part 1/2/3 Series
+            // Production Ordering, Selection Strategy & Optional Part 1/2/3 Series
             Text("Üretim Sırası (Seçimden Bağımsız)", color = RavnexColors.TextSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.height(4.dp))
             ChoiceChipRow(
@@ -952,7 +975,7 @@ fun StudioScreen(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text("Videoya Part Etiketi Yak (Opsiyonel)", color = RavnexColors.TextPrimary, fontSize = 12.sp)
-                        Text("Varsayılan kapalı — açılırsa sol üste temiz 'Part 1' etiketi eklenir.", color = RavnexColors.TextSecondary, fontSize = 10.sp)
+                        Text("Varsayılan kapalı — açılırsa seçilen köşeye 'Part 1' etiketi eklenir (konum/boyut/renk klip düzenleyiciden ayarlanabilir).", color = RavnexColors.TextSecondary, fontSize = 10.sp)
                     }
                     Switch(
                         checked = cfg.burnPartBadgeOnVideo,
@@ -1157,7 +1180,7 @@ fun StudioScreen(
                 title = com.ravnex.clip.i18n.appStr(com.ravnex.clip.R.string.studio_sec_director),
                 subtitle = "Hazır takip profilleri, geçiş yumuşaklığı, webcam panel ölçeği ve kontrollü GPU renk profilleri."
             ) {
-                Text("Hazır Takip Profili (Klasik Güvenli = V4.5.2)", color = RavnexColors.TextSecondary, fontSize = 12.sp)
+                Text("Hazır Takip Profili", color = RavnexColors.TextSecondary, fontSize = 12.sp)
                 Spacer(Modifier.height(4.dp))
                 ChoiceChipRow(
                     items = com.ravnex.clip.model.TrackingProfile.entries,
@@ -1658,6 +1681,26 @@ fun StudioScreen(
                         StatusPill(com.ravnex.clip.i18n.appStr(com.ravnex.clip.R.string.status_elapsed, formatMs(elapsedMs)), RavnexColors.Purple)
                     }
                 }
+                if (state.activeStageName != null || state.queueStatusLabel != null || state.lastFrameTelemetry != null || state.fallbackReason != null) {
+                    Spacer(Modifier.height(6.dp))
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        state.activeStageName?.takeIf { it.isNotBlank() }?.let { stageName ->
+                            StatusPill(stageName, RavnexColors.Accent)
+                        }
+                        state.queueStatusLabel?.takeIf { it.isNotBlank() }?.let { qLabel ->
+                            StatusPill(qLabel, RavnexColors.Purple)
+                        }
+                        state.lastFrameTelemetry?.takeIf { it.isNotBlank() }?.let { frameTel ->
+                            StatusPill(frameTel, RavnexColors.Success)
+                        }
+                        state.fallbackReason?.takeIf { it.isNotBlank() }?.let { fb ->
+                            StatusPill("Yedek: $fb", RavnexColors.Warning)
+                        }
+                    }
+                }
                 state.stageDetail?.takeIf { it.isNotBlank() }?.let { detail ->
                     Spacer(Modifier.height(4.dp))
                     Text(detail, color = RavnexColors.TextSecondary, fontSize = 12.sp)
@@ -1678,14 +1721,44 @@ fun StudioScreen(
                     Spacer(Modifier.height(3.dp))
                     Text("Kontrol noktası: $cpLabel", color = RavnexColors.Success, fontSize = 11.sp)
                 }
+                if (!state.isBusy && !state.stageTimingsSummary.isNullOrBlank()) {
+                    Spacer(Modifier.height(3.dp))
+                    Text("Aşama süreleri: ${state.stageTimingsSummary}", color = RavnexColors.TextSecondary, fontSize = 11.sp)
+                }
                 if (state.isBusy) {
                     Spacer(Modifier.height(10.dp))
-                    LinearProgressIndicator(
-                        progress = { state.overallProgress.coerceIn(0f, 1f) },
-                        modifier = Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(4.dp)),
-                        color = RavnexColors.Accent,
-                        trackColor = RavnexColors.SurfaceElevated
-                    )
+                    val pctInt = (state.overallProgress * 100f).toInt().coerceIn(0, 100)
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            if (state.isIndeterminateStage) "Harici yanıt / analiz bekleniyor…" else "Genel ilerleme",
+                            color = RavnexColors.TextSecondary,
+                            fontSize = 11.sp
+                        )
+                        Text(
+                            if (state.isIndeterminateStage) "%$pctInt · Aktif" else "%$pctInt",
+                            color = RavnexColors.Accent,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                    if (state.isIndeterminateStage) {
+                        LinearProgressIndicator(
+                            modifier = Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(4.dp)),
+                            color = RavnexColors.Accent,
+                            trackColor = RavnexColors.SurfaceElevated
+                        )
+                    } else {
+                        LinearProgressIndicator(
+                            progress = { state.overallProgress.coerceIn(0f, 1f) },
+                            modifier = Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(4.dp)),
+                            color = RavnexColors.Accent,
+                            trackColor = RavnexColors.SurfaceElevated
+                        )
+                    }
                     Spacer(Modifier.height(8.dp))
                     OutlinedButton(
                         onClick = { ClipPipelineController.cancel(context) },

@@ -15,7 +15,7 @@
     <string name="nav_accounts">Konten</string>
     <string name="nav_settings">Einstellungen</string>
 
-    <string name="studio_tagline">V4.5 · KI-Regisseur</string>
+    <string name="studio_tagline">KI-Regisseur</string>
     <string name="studio_guide_short">\? Hilfe</string>
     <string name="studio_offline_badge">Offline</string>
     <string name="studio_free_mode_badge">Gratis-Modus ✓</string>
@@ -27,8 +27,8 @@
     <string name="studio_sec_aspect">2. Bildformat &amp; Plattform-Vorlage</string>
     <string name="studio_sec_content">3. Inhaltstyp, Clip-Anzahl &amp; Dauer</string>
     <string name="studio_sec_quality">4. Auflösung, FPS, Bitrate, Codec &amp; Audio</string>
-    <string name="studio_sec_director">5. KI-Regisseur &amp; Smart Crop V4.5 (8 Modi)</string>
-    <string name="studio_sec_subtitles">6. Profi-Untertitel V4.5 (26 Stile · 12 Sprachen) &amp; SEO</string>
+    <string name="studio_sec_director">5. KI-Regisseur &amp; Smart Crop (8 Modi)</string>
+    <string name="studio_sec_subtitles">6. Profi-Untertitel (26 Stile · 12 Sprachen) &amp; SEO</string>
 
     <string name="sub_categories_title">Stilkategorien</string>
     <string name="sub_categories_hint">Der Filter grenzt nur die Liste ein und ändert niemals Ihre aktive Stilvorlage.</string>
@@ -65,7 +65,7 @@
     <string name="settings_title">Einstellungen &amp; Diagnose</string>
     <string name="settings_language_title">App-Sprache (12 Sprachen + System)</string>
     <string name="settings_language_subtitle">Wird sofort ohne Abbruch aktiver Jobs übernommen und bleibt dauerhaft gespeichert.</string>
-    <string name="settings_guest_title">Lokales RAVNEX-Gastprofil (V4.5 Basis)</string>
+    <string name="settings_guest_title">Lokales RAVNEX-Gastprofil</string>
     <string name="settings_guest_subtitle">Keine Anmeldung nötig. Lokale Gast-ID ist strikt von KI-Schlüsseln getrennt; Cloud-Sync folgt ab V5.</string>
     <string name="settings_guest_save_name">Profilnamen speichern</string>
     <string name="settings_diagnostics_title">Sicheres Diagnoseprotokoll (maskiert)</string>
@@ -73,5 +73,5 @@
     <string name="settings_diagnostics_export">Protokoll teilen</string>
     <string name="settings_diagnostics_clear">Leeren</string>
     <string name="settings_backup_title">Sichere Sicherung &amp; Wiederherstellung</string>
-    <string name="settings_about_title">Über RAVNEX Clip V4.5</string>
+    <string name="settings_about_title">Über RAVNEX Clip</string>
 </resources>

@@ -15,7 +15,7 @@
     <string name="nav_accounts">Cuentas</string>
     <string name="nav_settings">Ajustes</string>
 
-    <string name="studio_tagline">V4.5 · Director IA</string>
+    <string name="studio_tagline">Director IA</string>
     <string name="studio_guide_short">\? Guía</string>
     <string name="studio_offline_badge">Sin conexión</string>
     <string name="studio_free_mode_badge">Modo gratuito ✓</string>
@@ -27,8 +27,8 @@
     <string name="studio_sec_aspect">2. Relación de aspecto y plataforma</string>
     <string name="studio_sec_content">3. Tipo de contenido, cantidad y duración</string>
     <string name="studio_sec_quality">4. Resolución, FPS, bitrate, códec y audio</string>
-    <string name="studio_sec_director">5. Director IA y recorte inteligente V4.5 (8 modos)</string>
-    <string name="studio_sec_subtitles">6. Subtítulos Pro V4.5 (26 estilos · 12 idiomas) y SEO</string>
+    <string name="studio_sec_director">5. Director IA y recorte inteligente (8 modos)</string>
+    <string name="studio_sec_subtitles">6. Subtítulos Pro (26 estilos · 12 idiomas) y SEO</string>
 
     <string name="sub_categories_title">Categorías de estilo</string>
     <string name="sub_categories_hint">El filtro solo acota la lista; nunca cambia el estilo preestablecido activo.</string>
@@ -65,7 +65,7 @@
     <string name="settings_title">Ajustes y diagnóstico</string>
     <string name="settings_language_title">Idioma de la app (12 idiomas + sistema)</string>
     <string name="settings_language_subtitle">Se aplica al instante sin cancelar tareas activas y se conserva al reiniciar.</string>
-    <string name="settings_guest_title">Perfil invitado local RAVNEX (base V4.5)</string>
+    <string name="settings_guest_title">Perfil invitado local RAVNEX</string>
     <string name="settings_guest_subtitle">No requiere inicio de sesión. El ID local se guarda separado de tus claves IA; la sincronización en la nube se reserva para V5.</string>
     <string name="settings_guest_save_name">Guardar nombre del perfil</string>
     <string name="settings_diagnostics_title">Registro de diagnóstico seguro (enmascarado)</string>
@@ -73,5 +73,5 @@
     <string name="settings_diagnostics_export">Compartir registro</string>
     <string name="settings_diagnostics_clear">Limpiar</string>
     <string name="settings_backup_title">Copia de seguridad y restauración</string>
-    <string name="settings_about_title">Acerca de RAVNEX Clip V4.5</string>
+    <string name="settings_about_title">Acerca de RAVNEX Clip</string>
 </resources>

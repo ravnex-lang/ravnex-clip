@@ -17,7 +17,7 @@
     <string name="nav_settings">Ayarlar</string>
 
     <!-- Studio Header & Core Sections -->
-    <string name="studio_tagline">V4.5 · AI Yönetmen</string>
+    <string name="studio_tagline">AI Yönetmen</string>
     <string name="studio_guide_short">\? Rehber</string>
     <string name="studio_offline_badge">Çevrimdışı</string>
     <string name="studio_free_mode_badge">Ücretsiz Mod ✓</string>
@@ -29,8 +29,8 @@
     <string name="studio_sec_aspect">2. Video Oranı &amp; Platform Hazır Ayarı</string>
     <string name="studio_sec_content">3. İçerik Türü, Klip Adedi ve Süre</string>
     <string name="studio_sec_quality">4. Çözünürlük, FPS, Bitrate, Codec &amp; Ses</string>
-    <string name="studio_sec_director">5. AI Yönetmen &amp; Akıllı Kadraj V4.5 (8 Mod)</string>
-    <string name="studio_sec_subtitles">6. Profesyonel Altyazı V4.5 (26 Stil · 12 Dil) &amp; SEO</string>
+    <string name="studio_sec_director">5. AI Yönetmen &amp; Akıllı Kadraj (8 Mod)</string>
+    <string name="studio_sec_subtitles">6. Profesyonel Altyazı (26 Stil · 12 Dil) &amp; SEO</string>
 
     <!-- Subtitle Studio Visual Hierarchy (5219 fix) -->
     <string name="sub_categories_title">Stil kategorileri</string>
@@ -71,7 +71,7 @@
     <string name="settings_title">Ayarlar ve Tanılama</string>
     <string name="settings_language_title">Uygulama Dili (12 Dil + Sistem)</string>
     <string name="settings_language_subtitle">Değişiklik aktif işlemleri iptal etmeden anında uygulanır ve kalıcı olarak saklanır.</string>
-    <string name="settings_guest_title">RAVNEX Yerel Misafir Profili (V4.5 Altyapısı)</string>
+    <string name="settings_guest_title">RAVNEX Yerel Misafir Profili</string>
     <string name="settings_guest_subtitle">Giriş zorunlu değildir. Yerel misafir kimliği AI anahtarlarınızdan bağımsız saklanır; bulut eşitleme V5 kapsamındadır.</string>
     <string name="settings_guest_save_name">Profil Adını Kaydet</string>
     <string name="settings_diagnostics_title">Güvenli Tanılama Günlüğü (Maskeli)</string>
@@ -79,5 +79,5 @@
     <string name="settings_diagnostics_export">Günlüğü Paylaş</string>
     <string name="settings_diagnostics_clear">Temizle</string>
     <string name="settings_backup_title">Güvenli Yedekleme &amp; Geri Yükleme</string>
-    <string name="settings_about_title">RAVNEX Clip V4.5 Hakkında</string>
+    <string name="settings_about_title">RAVNEX Clip Hakkında</string>
 </resources>

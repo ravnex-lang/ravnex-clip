@@ -15,7 +15,7 @@
     <string name="nav_accounts">계정</string>
     <string name="nav_settings">설정</string>
 
-    <string name="studio_tagline">V4.5 · AI 디렉터</string>
+    <string name="studio_tagline">AI 디렉터</string>
     <string name="studio_guide_short">\? 가이드</string>
     <string name="studio_offline_badge">오프라인</string>
     <string name="studio_free_mode_badge">무료 모드 ✓</string>
@@ -27,8 +27,8 @@
     <string name="studio_sec_aspect">2. 화면 비율 및 플랫폼 프리셋</string>
     <string name="studio_sec_content">3. 콘텐츠 유형, 클립 수 및 길이</string>
     <string name="studio_sec_quality">4. 해상도, FPS, 비트레이트, 코덱 및 오디오</string>
-    <string name="studio_sec_director">5. AI 디렉터 및 스마트 크롭 V4.5 (8가지 모드)</string>
-    <string name="studio_sec_subtitles">6. 프로 자막 V4.5 (26종 스타일 · 12개 언어) 및 SEO</string>
+    <string name="studio_sec_director">5. AI 디렉터 및 스마트 크롭 (8가지 모드)</string>
+    <string name="studio_sec_subtitles">6. 프로 자막 (26종 스타일 · 12개 언어) 및 SEO</string>
 
     <string name="sub_categories_title">스타일 카테고리</string>
     <string name="sub_categories_hint">필터링은 목록만 좁히며 선택된 프리셋을 변경하지 않습니다.</string>
@@ -65,7 +65,7 @@
     <string name="settings_title">설정 및 진단</string>
     <string name="settings_language_title">앱 언어 (12개 언어 + 시스템)</string>
     <string name="settings_language_subtitle">진행 중인 작업을 중단하지 않고 즉시 적용되며 재시작 후에도 유지됩니다.</string>
-    <string name="settings_guest_title">RAVNEX 로컬 게스트 프로필 (V4.5 기반)</string>
+    <string name="settings_guest_title">RAVNEX 로컬 게스트 프로필</string>
     <string name="settings_guest_subtitle">로그인 불필요. 로컬 게스트 ID는 AI 키와 분리되어 저장됩니다(클라우드 동기화는 V5 예정).</string>
     <string name="settings_guest_save_name">프로필 이름 저장</string>
     <string name="settings_diagnostics_title">보안 진단 로그 (마스킹됨)</string>
@@ -73,5 +73,5 @@
     <string name="settings_diagnostics_export">로그 공유</string>
     <string name="settings_diagnostics_clear">지우기</string>
     <string name="settings_backup_title">안전 백업 및 복원</string>
-    <string name="settings_about_title">RAVNEX Clip V4.5 정보</string>
+    <string name="settings_about_title">RAVNEX Clip 정보</string>
 </resources>

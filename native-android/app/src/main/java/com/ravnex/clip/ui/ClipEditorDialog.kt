@@ -125,15 +125,19 @@ fun ClipEditorDialog(
     var savedPresets by remember { mutableStateOf(styleStore.listCustomPresets()) }
     var selectedCategory by remember { mutableStateOf("Tümü") }
     var backdropFrame by remember(clip.id) { mutableStateOf<Bitmap?>(null) }
+    var backdropIsFromSource by remember(clip.id) { mutableStateOf(false) }
 
-    // Extract a real video frame from the exported clip (or source video) so WYSIWYG preview shows real footage!
-    LaunchedEffect(clip.id, clip.outputFile?.absolutePath, source.localFilePath, startMs) {
+    // Extract a real video frame: use source frame when Manual crop is active or clip not yet exported,
+    // so dragging manual focus/zoom gives exact 1:1 crop geometry parity with the rendered MP4!
+    LaunchedEffect(clip.id, clip.outputFile?.absolutePath, source.localFilePath, startMs, cropMode) {
+        val useSource = cropMode == CropMode.MANUAL || clip.outputFile?.exists() != true
+        backdropIsFromSource = useSource
         backdropFrame = withContext(Dispatchers.IO) {
             val retriever = MediaMetadataRetriever()
             try {
-                val targetPath = clip.outputFile?.takeIf { it.exists() }?.absolutePath ?: source.localFilePath
+                val targetPath = if (useSource) source.localFilePath else clip.outputFile!!.absolutePath
                 retriever.setDataSource(targetPath)
-                val sampleUs = if (targetPath == source.localFilePath) (startMs + 800L) * 1000L else 1_200_000L
+                val sampleUs = if (useSource) (startMs + 800L) * 1000L else 1_200_000L
                 retriever.getFrameAtTime(sampleUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
             } catch (_: Throwable) {
                 null
@@ -141,6 +145,24 @@ fun ClipEditorDialog(
                 runCatching { retriever.release() }
             }
         }
+    }
+
+    val croppedBackdrop = remember(backdropFrame, backdropIsFromSource, focusX, focusY, zoom, clipAspect) {
+        val bg = backdropFrame ?: return@remember null
+        if (!backdropIsFromSource || bg.width <= 4 || bg.height <= 4) return@remember bg
+        val rect = com.ravnex.clip.crop.CropTrackMath.toNormalizedCropRect(
+            srcDisplayW = bg.width,
+            srcDisplayH = bg.height,
+            focusX = focusX,
+            focusY = focusY,
+            zoom = zoom,
+            targetAspect = clipAspect
+        )
+        val x = (rect.left * bg.width).roundToInt().coerceIn(0, (bg.width - 2).coerceAtLeast(0))
+        val y = (rect.top * bg.height).roundToInt().coerceIn(0, (bg.height - 2).coerceAtLeast(0))
+        val w = (rect.width * bg.width).roundToInt().coerceIn(2, (bg.width - x).coerceAtLeast(1))
+        val h = (rect.height * bg.height).roundToInt().coerceIn(2, (bg.height - y).coerceAtLeast(1))
+        runCatching { Bitmap.createBitmap(bg, x, y, w, h) }.getOrDefault(bg)
     }
 
     val previewCue = remember(cues, subStyle, previewW, previewH) {
@@ -229,7 +251,7 @@ fun ClipEditorDialog(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
-                if (clip.partNumber != null || customPartLabel.isNotBlank()) {
+                if (clip.partNumber != null || customPartLabel.isNotBlank() || burnPartBadge) {
                     Spacer(Modifier.height(8.dp))
                     OutlinedTextField(
                         value = customPartLabel,
@@ -243,8 +265,33 @@ fun ClipEditorDialog(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("Part Etiketini Videoya Yak (Sol Üst)", color = RavnexColors.TextPrimary, fontSize = 12.sp)
+                        Text("Part Etiketini Videoya Yak", color = RavnexColors.TextPrimary, fontSize = 12.sp)
                         Switch(checked = burnPartBadge, onCheckedChange = { burnPartBadge = it })
+                    }
+                    if (burnPartBadge) {
+                        Spacer(Modifier.height(4.dp))
+                        Text("Part Etiketi Konumu (Üst altyazıyla çakışmayı otomatik önler)", color = RavnexColors.TextSecondary, fontSize = 11.sp)
+                        Spacer(Modifier.height(4.dp))
+                        ChoiceChipRow(
+                            items = com.ravnex.clip.model.PartBadgePosition.entries,
+                            selected = subStyle.partBadgePosition,
+                            label = { it.labelTr },
+                            onSelect = { pos -> subStyle = subStyle.copy(partBadgePosition = pos) }
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Text("Part Etiketi Boyutu: ${"%.2f".format(subStyle.partBadgeSizeScale)}x", color = RavnexColors.TextSecondary, fontSize = 11.sp)
+                        Slider(
+                            value = subStyle.partBadgeSizeScale.coerceIn(0.75f, 1.45f),
+                            valueRange = 0.75f..1.45f,
+                            onValueChange = { sc -> subStyle = subStyle.copy(partBadgeSizeScale = sc) }
+                        )
+                        ColorSwatchRow("Etiket Metin", textColorChoices.take(4), subStyle.partBadgeTextColor) {
+                            subStyle = subStyle.copy(partBadgeTextColor = it)
+                        }
+                        Spacer(Modifier.height(4.dp))
+                        ColorSwatchRow("Etiket Arka Plan", bgColorChoices.take(4), subStyle.partBadgeBgColor) {
+                            subStyle = subStyle.copy(partBadgeBgColor = it)
+                        }
                     }
                 }
                 Spacer(Modifier.height(10.dp))
@@ -358,8 +405,8 @@ fun ClipEditorDialog(
                 }
             }
 
-            // Full V4.6 Subtitle Styler (4 Output Modes + Real-Frame WYSIWYG Preview + Custom Preset Save + Cue Editor)
-            SectionCard(title = "Profesyonel Altyazı Motoru V4.6 (Önizleme = Gerçek MP4)") {
+            // Subtitle Styler (4 Output Modes + Real-Frame WYSIWYG Preview + Custom Preset Save + Cue Editor)
+            SectionCard(title = "Profesyonel Altyazı Motoru (Önizleme = Gerçek MP4)") {
                 Text("Altyazı Çıktı Modu", color = RavnexColors.TextSecondary, fontSize = 12.sp)
                 Spacer(Modifier.height(4.dp))
                 ChoiceChipRow(
@@ -387,11 +434,11 @@ fun ClipEditorDialog(
                             .clip(RoundedCornerShape(12.dp))
                             .background(Color(0xFF181C2B))
                     ) {
-                        backdropFrame?.let { bg ->
+                        croppedBackdrop?.let { bg ->
                             Image(
                                 bitmap = bg.asImageBitmap(),
                                 contentDescription = "Video Karesi",
-                                contentScale = ContentScale.Crop,
+                                contentScale = ContentScale.FillBounds,
                                 modifier = Modifier.fillMaxSize()
                             )
                         }
@@ -482,6 +529,20 @@ fun ClipEditorDialog(
                         Switch(
                             checked = subStyle.speakerColorCoding,
                             onCheckedChange = { subStyle = subStyle.copy(speakerColorCoding = it) }
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Kaynak Gömülü Altyazısından Kaçın", color = RavnexColors.TextPrimary, fontSize = 12.sp)
+                            Text("Kaynakta yakılı yazı varsa silinmez; yeni altyazı boş banda kaydırılır (manuel Y kilitli kalır).", color = RavnexColors.TextSecondary, fontSize = 10.sp)
+                        }
+                        Switch(
+                            checked = subStyle.avoidEmbeddedSubtitles,
+                            onCheckedChange = { subStyle = subStyle.copy(avoidEmbeddedSubtitles = it) }
                         )
                     }
 

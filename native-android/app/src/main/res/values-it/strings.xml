@@ -15,7 +15,7 @@
     <string name="nav_accounts">Account</string>
     <string name="nav_settings">Impostazioni</string>
 
-    <string name="studio_tagline">V4.5 · Regista IA</string>
+    <string name="studio_tagline">Regista IA</string>
     <string name="studio_guide_short">\? Guida</string>
     <string name="studio_offline_badge">Offline</string>
     <string name="studio_free_mode_badge">Modalità gratuita ✓</string>
@@ -27,8 +27,8 @@
     <string name="studio_sec_aspect">2. Formato video e preset piattaforma</string>
     <string name="studio_sec_content">3. Tipo di contenuto, numero e durata clip</string>
     <string name="studio_sec_quality">4. Risoluzione, FPS, bitrate, codec e audio</string>
-    <string name="studio_sec_director">5. Regista IA e ritaglio smart V4.5 (8 modalità)</string>
-    <string name="studio_sec_subtitles">6. Sottotitoli Pro V4.5 (26 stili · 12 lingue) e SEO</string>
+    <string name="studio_sec_director">5. Regista IA e ritaglio smart (8 modalità)</string>
+    <string name="studio_sec_subtitles">6. Sottotitoli Pro (26 stili · 12 lingue) e SEO</string>
 
     <string name="sub_categories_title">Categorie di stile</string>
     <string name="sub_categories_hint">Il filtro restringe solo l\'elenco e non modifica lo stile predefinito attivo.</string>
@@ -65,7 +65,7 @@
     <string name="settings_title">Impostazioni e diagnostica</string>
     <string name="settings_language_title">Lingua app (12 lingue + sistema)</string>
     <string name="settings_language_subtitle">Si applica subito senza annullare i lavori attivi e resta salvata al riavvio.</string>
-    <string name="settings_guest_title">Profilo ospite locale RAVNEX (base V4.5)</string>
+    <string name="settings_guest_title">Profilo ospite locale RAVNEX</string>
     <string name="settings_guest_subtitle">Nessun accesso richiesto. L\'ID ospite locale è separato dalle chiavi IA; la sincronizzazione cloud è riservata alla V5.</string>
     <string name="settings_guest_save_name">Salva nome profilo</string>
     <string name="settings_diagnostics_title">Log diagnostico sicuro (oscurato)</string>
@@ -73,5 +73,5 @@
     <string name="settings_diagnostics_export">Condividi log</string>
     <string name="settings_diagnostics_clear">Cancella</string>
     <string name="settings_backup_title">Backup sicuro e ripristino</string>
-    <string name="settings_about_title">Informazioni su RAVNEX Clip V4.5</string>
+    <string name="settings_about_title">Informazioni su RAVNEX Clip</string>
 </resources>

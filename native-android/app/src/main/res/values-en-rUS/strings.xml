@@ -17,7 +17,7 @@
     <string name="nav_settings">Settings</string>
 
     <!-- Studio Header & Core Sections -->
-    <string name="studio_tagline">V4.5 · AI Director</string>
+    <string name="studio_tagline">AI Director</string>
     <string name="studio_guide_short">\? Guide</string>
     <string name="studio_offline_badge">Offline</string>
     <string name="studio_free_mode_badge">Free Mode ✓</string>
@@ -29,8 +29,8 @@
     <string name="studio_sec_aspect">2. Aspect Ratio &amp; Platform Preset</string>
     <string name="studio_sec_content">3. Content Type, Clip Count &amp; Duration</string>
     <string name="studio_sec_quality">4. Resolution, FPS, Bitrate, Codec &amp; Audio</string>
-    <string name="studio_sec_director">5. AI Director &amp; Smart Crop V4.5 (8 Modes)</string>
-    <string name="studio_sec_subtitles">6. Pro Subtitles V4.5 (26 Styles · 12 Languages) &amp; SEO</string>
+    <string name="studio_sec_director">5. AI Director &amp; Smart Crop (8 Modes)</string>
+    <string name="studio_sec_subtitles">6. Pro Subtitles (26 Styles · 12 Languages) &amp; SEO</string>
 
     <!-- Subtitle Studio Visual Hierarchy (US spelling: Center, Color, Optimize, Program) -->
     <string name="sub_categories_title">Style categories</string>
@@ -71,7 +71,7 @@
     <string name="settings_title">Settings &amp; Diagnostics</string>
     <string name="settings_language_title">App Language (12 Languages + System)</string>
     <string name="settings_language_subtitle">Applies immediately without canceling active jobs and persists across restarts.</string>
-    <string name="settings_guest_title">RAVNEX Local Guest Profile (V4.5 Foundation)</string>
+    <string name="settings_guest_title">RAVNEX Local Guest Profile</string>
     <string name="settings_guest_subtitle">No sign-in required. Local guest ID is isolated from your AI keys; cloud sync is reserved for V5 program.</string>
     <string name="settings_guest_save_name">Save Profile Name</string>
     <string name="settings_diagnostics_title">Redacted Diagnostic Log</string>
@@ -79,5 +79,5 @@
     <string name="settings_diagnostics_export">Share Log</string>
     <string name="settings_diagnostics_clear">Clear</string>
     <string name="settings_backup_title">Safe Backup &amp; Restore</string>
-    <string name="settings_about_title">About RAVNEX Clip V4.5</string>
+    <string name="settings_about_title">About RAVNEX Clip</string>
 </resources>

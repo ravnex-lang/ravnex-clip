@@ -15,7 +15,7 @@
     <string name="nav_accounts">الحسابات</string>
     <string name="nav_settings">الإعدادات</string>
 
-    <string name="studio_tagline">V4.5 · المخرج الذكي</string>
+    <string name="studio_tagline">المخرج الذكي</string>
     <string name="studio_guide_short">\? الدليل</string>
     <string name="studio_offline_badge">دون إنترنت</string>
     <string name="studio_free_mode_badge">الوضع المجاني ✓</string>
@@ -27,8 +27,8 @@
     <string name="studio_sec_aspect">2. نسبة العرض وإعداد المنصة</string>
     <string name="studio_sec_content">3. نوع المحتوى وعدد المقاطع والمدة</string>
     <string name="studio_sec_quality">4. الدقة ومعدل الإطارات ومعدل البت والصوت</string>
-    <string name="studio_sec_director">5. المخرج الذكي والاقتصاص التلقائي V4.5 (8 أوضاع)</string>
-    <string name="studio_sec_subtitles">6. الترجمة الاحترافية V4.5 (26 نمطاً · 12 لغة) وSEO</string>
+    <string name="studio_sec_director">5. المخرج الذكي والاقتصاص التلقائي (8 أوضاع)</string>
+    <string name="studio_sec_subtitles">6. الترجمة الاحترافية (26 نمطاً · 12 لغة) وSEO</string>
 
     <string name="sub_categories_title">فئات الأنماط</string>
     <string name="sub_categories_hint">التصفية تقلص القائمة فقط ولا تغير النمط المختار حالياً.</string>
@@ -65,7 +65,7 @@
     <string name="settings_title">الإعدادات والتشخيص</string>
     <string name="settings_language_title">لغة التطبيق (12 لغة + النظام)</string>
     <string name="settings_language_subtitle">تُطبق فوراً دون إلغاء المهام الجارية وتُحفظ بعد إعادة التشغيل.</string>
-    <string name="settings_guest_title">ملف الضيف المحلي في RAVNEX (بنية V4.5)</string>
+    <string name="settings_guest_title">ملف الضيف المحلي في RAVNEX</string>
     <string name="settings_guest_subtitle">لا يتطلب تسجيل دخول. يُحفظ معرف الضيف المحلي بمعزل عن مفاتيح AI؛ المزامنة السحابية مخصصة للإصدار V5.</string>
     <string name="settings_guest_save_name">حفظ اسم الملف</string>
     <string name="settings_diagnostics_title">سجل التشخيص الآمن (مُخفى البيانات الحساسة)</string>
@@ -73,5 +73,5 @@
     <string name="settings_diagnostics_export">مشاركة السجل</string>
     <string name="settings_diagnostics_clear">مسح</string>
     <string name="settings_backup_title">النسخ الاحتياطي الآمن والاستعادة</string>
-    <string name="settings_about_title">حول RAVNEX Clip V4.5</string>
+    <string name="settings_about_title">حول RAVNEX Clip</string>
 </resources>

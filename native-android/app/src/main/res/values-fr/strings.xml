@@ -15,7 +15,7 @@
     <string name="nav_accounts">Comptes</string>
     <string name="nav_settings">Paramètres</string>
 
-    <string name="studio_tagline">V4.5 · Réalisateur IA</string>
+    <string name="studio_tagline">Réalisateur IA</string>
     <string name="studio_guide_short">\? Guide</string>
     <string name="studio_offline_badge">Hors ligne</string>
     <string name="studio_free_mode_badge">Mode gratuit ✓</string>
@@ -27,8 +27,8 @@
     <string name="studio_sec_aspect">2. Format vidéo et préréglage plateforme</string>
     <string name="studio_sec_content">3. Type de contenu, nombre et durée</string>
     <string name="studio_sec_quality">4. Résolution, FPS, débit, codec et audio</string>
-    <string name="studio_sec_director">5. Réalisateur IA et cadrage intelligent V4.5 (8 modes)</string>
-    <string name="studio_sec_subtitles">6. Sous-titres Pro V4.5 (26 styles · 12 langues) et SEO</string>
+    <string name="studio_sec_director">5. Réalisateur IA et cadrage intelligent (8 modes)</string>
+    <string name="studio_sec_subtitles">6. Sous-titres Pro (26 styles · 12 langues) et SEO</string>
 
     <string name="sub_categories_title">Catégories de style</string>
     <string name="sub_categories_hint">Le filtre réduit uniquement la liste et ne modifie jamais votre style sélectionné.</string>
@@ -65,7 +65,7 @@
     <string name="settings_title">Paramètres et diagnostic</string>
     <string name="settings_language_title">Langue de l\'application (12 langues + système)</string>
     <string name="settings_language_subtitle">Appliquée immédiatement sans annuler les tâches actives et conservée après redémarrage.</string>
-    <string name="settings_guest_title">Profil invité local RAVNEX (socle V4.5)</string>
+    <string name="settings_guest_title">Profil invité local RAVNEX</string>
     <string name="settings_guest_subtitle">Aucune connexion requise. L\'ID invité local est isolé de vos clés IA ; la synchronisation cloud est prévue en V5.</string>
     <string name="settings_guest_save_name">Enregistrer le nom du profil</string>
     <string name="settings_diagnostics_title">Journal de diagnostic sécurisé (masqué)</string>
@@ -73,5 +73,5 @@
     <string name="settings_diagnostics_export">Partager le journal</string>
     <string name="settings_diagnostics_clear">Effacer</string>
     <string name="settings_backup_title">Sauvegarde et restauration sécurisées</string>
-    <string name="settings_about_title">À propos de RAVNEX Clip V4.5</string>
+    <string name="settings_about_title">À propos de RAVNEX Clip</string>
 </resources>

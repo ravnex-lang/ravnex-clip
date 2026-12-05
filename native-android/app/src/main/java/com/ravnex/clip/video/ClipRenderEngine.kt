@@ -1296,7 +1296,7 @@ class ClipRenderEngine {
                     (subtitleRenderer.style.wordHighlightAnimation ||
                         subtitleRenderer.style.animation == SubtitleAnimation.WORD_HIGHLIGHT ||
                         subtitleRenderer.style.animation == SubtitleAnimation.KARAOKE_POP)
-                val activeWordIdx = if (useWordAnim && activeCue != null && activeCue.words.isNotEmpty()) {
+                val activeWordIdx = if (useWordAnim && activeCue.words.isNotEmpty()) {
                     activeCue.words.indexOfFirst { clipTimeMs in it.startMs..it.endMs }
                         .takeIf { it >= 0 }
                         ?: activeCue.words.indexOfLast { clipTimeMs >= it.startMs }.coerceAtLeast(-1)

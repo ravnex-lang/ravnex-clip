@@ -374,7 +374,7 @@ fun SettingsScreen(
         }
 
         SectionCard(
-            title = "İmza Durumu, Sürüm ve Geri Dönüş (V1 / V2 / V3 / V4 / V4.2 / V4.5)",
+            title = "İmza Durumu, Sürüm ve Uyumluluk",
             subtitle = "Şeffaf sertifika, TEST/RELEASE ayrımı ve veri koruma durumu"
         ) {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {

@@ -423,22 +423,34 @@ private fun ClipCardItem(
                                 if (info.avSyncDriftMs <= 180L) RavnexColors.Success else RavnexColors.Warning
                             )
                         }
-                        clip.cropMetrics?.takeIf { it.totalFaceFrames > 0 || it.detectedShotCount > 1 || it.sceneCount > 1 }?.let { cm ->
+                        clip.cropMetrics?.takeIf { it.totalFaceFrames > 0 || it.detectedShotCount > 1 || it.sceneCount > 1 || it.framingQualityScore > 0f || it.sourceBlackBarDetected }?.let { cm ->
                             val shots = maxOf(cm.detectedShotCount, cm.sceneCount)
-                            val sceneTag = if (shots > 1) " · $shots çekim" else ""
-                            val sharpTag = if (cm.avgSharpAreaRatio < 0.96f) " · Net %${(cm.avgSharpAreaRatio * 100).toInt()}" else ""
                             if (cm.totalFaceFrames > 0) {
                                 val pct = (cm.faceInFrameRatio * 100f).toInt().coerceIn(0, 100)
                                 val inCount = ((cm.faceInFrameRatio * cm.totalFaceFrames) + 0.5f).toInt().coerceIn(0, cm.totalFaceFrames)
                                 StatusPill(
-                                    "Yüz Kapsama: %$pct ($inCount/${cm.totalFaceFrames} kare)$sceneTag$sharpTag",
+                                    "Yüz Kapsama: %$pct ($inCount/${cm.totalFaceFrames} kare)",
                                     if (pct >= 85) RavnexColors.Success else RavnexColors.Warning
                                 )
-                            } else {
+                            }
+                            if (cm.framingQualityScore > 0f) {
+                                val qPct = (cm.framingQualityScore * 100f).toInt().coerceIn(0, 100)
                                 StatusPill(
-                                    "Çekim: $shots$sharpTag",
-                                    RavnexColors.Accent
+                                    "Kadraj Kalite: %$qPct",
+                                    if (qPct >= 80) RavnexColors.Success else RavnexColors.Warning
                                 )
+                            }
+                            if (shots > 1) {
+                                StatusPill("Çekim: $shots", RavnexColors.Accent)
+                            }
+                            if (cm.avgSharpAreaRatio < 0.96f) {
+                                StatusPill("Net Alan: %${(cm.avgSharpAreaRatio * 100f).toInt()}", RavnexColors.TextSecondary)
+                            }
+                            if (cm.sourceBlackBarDetected) {
+                                StatusPill("Siyah Bant Ayıklandı ✓", RavnexColors.Success)
+                            }
+                            if (cm.faceClipViolationsRepaired > 0) {
+                                StatusPill("Kadraj Onarım: ${cm.faceClipViolationsRepaired}", RavnexColors.Purple)
                             }
                         }
                         if (!clip.subtitleStyle.enabled) {

@@ -6,6 +6,8 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Typeface
+import com.ravnex.clip.model.NormalizedCropRect
+import com.ravnex.clip.model.PartBadgePosition
 import com.ravnex.clip.model.SubtitleAnimation
 import com.ravnex.clip.model.SubtitleCue
 import com.ravnex.clip.model.SubtitlePosition
@@ -129,13 +131,52 @@ object SubtitleLayoutMath {
 
     /**
      * Automatically protects newly burned RAVNEX subtitles from colliding with existing burned-in captions
-     * detected on the source video (`BOTTOM` or `TOP`), ONLY when the user has not set a manual `customVerticalY`!
+     * detected on the source video (`BOTTOM` / `TOP` or exact OCR [embeddedSubtitleBoxes]).
+     *
+     * Rules:
+     *  - Never alters or erases source burned-in pixels (only shifts our newly rendered subtitle band).
+     *  - Respects user override: does nothing when `!style.enabled`, `!style.avoidEmbeddedSubtitles`,
+     *    or when the user explicitly locked `style.customVerticalY != null`.
      */
     fun resolveBurnedTextSafeStyle(
         style: SubtitleStyle,
-        detectedZone: com.ravnex.clip.video.MediaInspector.BurnedTextZone
+        detectedZone: com.ravnex.clip.video.MediaInspector.BurnedTextZone,
+        embeddedSubtitleBoxes: List<NormalizedCropRect> = emptyList()
     ): Pair<SubtitleStyle, String?> {
-        if (!style.enabled || style.customVerticalY != null) return style to null
+        if (!style.enabled || !style.avoidEmbeddedSubtitles || style.customVerticalY != null) {
+            return style to null
+        }
+
+        if (embeddedSubtitleBoxes.isNotEmpty()) {
+            val bandTop = embeddedSubtitleBoxes.minOf { it.top }.coerceIn(0f, 1f)
+            val bandBottom = embeddedSubtitleBoxes.maxOf { it.top + it.height }.coerceIn(bandTop, 1f)
+            val targetY = style.position.defaultYFraction
+            val collides = targetY >= (bandTop - 0.08f) && targetY <= (bandBottom + 0.08f)
+            if (collides) {
+                return when {
+                    bandTop >= 0.52f -> {
+                        val safeY = (bandTop - 0.11f).coerceIn(0.24f, 0.70f)
+                        style.copy(customVerticalY = safeY) to
+                            "Kaynakta alt gömülü altyazı algılandı (silinmez) -> yeni altyazı otomatik Y=%${(safeY * 100f).toInt()} güvenli banda taşındı."
+                    }
+                    bandBottom <= 0.42f -> {
+                        val safeY = (bandBottom + 0.12f).coerceIn(0.32f, 0.80f)
+                        style.copy(customVerticalY = safeY) to
+                            "Kaynakta üst gömülü altyazı algılandı (silinmez) -> yeni altyazı otomatik Y=%${(safeY * 100f).toInt()} güvenli banda taşındı."
+                    }
+                    else -> {
+                        val safeY = if (bandTop > 0.30f) {
+                            (bandTop - 0.10f).coerceIn(0.18f, 0.68f)
+                        } else {
+                            (bandBottom + 0.12f).coerceIn(0.55f, 0.82f)
+                        }
+                        style.copy(customVerticalY = safeY) to
+                            "Kaynakta gömülü yazı algılandı (silinmez) -> yeni altyazı otomatik Y=%${(safeY * 100f).toInt()} güvenli banda taşındı."
+                    }
+                }
+            }
+        }
+
         return when (detectedZone) {
             com.ravnex.clip.video.MediaInspector.BurnedTextZone.BOTTOM -> {
                 if (style.position == SubtitlePosition.BOTTOM) {
@@ -151,6 +192,69 @@ object SubtitleLayoutMath {
             }
             com.ravnex.clip.video.MediaInspector.BurnedTextZone.NONE -> style to null
         }
+    }
+
+    /**
+     * Pure JVM-testable geometry for the opt-in Series Part badge (`TOP_LEFT`, `TOP_RIGHT`, `BOTTOM_LEFT`).
+     * Automatically prevents overlap with TOP or BOTTOM burned subtitles while keeping the badge inside
+     * the platform safe area (never colliding with Shorts/Reels right-hand UI controls).
+     */
+    fun computePartBadgeRect(
+        canvasW: Float,
+        canvasH: Float,
+        textWidthPx: Float,
+        textHeightPx: Float,
+        padX: Float,
+        padY: Float,
+        style: SubtitleStyle
+    ): NormalizedCropRect {
+        val w = canvasW.coerceAtLeast(1f)
+        val h = canvasH.coerceAtLeast(1f)
+        val boxW = (textWidthPx + padX * 2f).coerceIn(1f, w * 0.72f)
+        val boxH = (textHeightPx + padY * 2f).coerceIn(1f, h * 0.18f)
+        val marginX = w * 0.052f
+        val marginY = h * 0.052f
+        val subY = (style.customVerticalY ?: style.position.defaultYFraction).coerceIn(0.08f, 0.90f)
+        val topSubCollides = style.enabled && subY < 0.24f && ((marginY + boxH) / h) > (subY - 0.06f)
+
+        val leftPx: Float
+        val topPx: Float
+        when (style.partBadgePosition) {
+            PartBadgePosition.TOP_LEFT -> {
+                leftPx = marginX
+                topPx = if (topSubCollides) {
+                    // Subtitle occupies top band -> cleanly relocate badge to safe lower-left band above Shorts UI
+                    (h * 0.81f - boxH).coerceIn(h * 0.55f, h - boxH - marginY)
+                } else {
+                    marginY
+                }
+            }
+            PartBadgePosition.TOP_RIGHT -> {
+                leftPx = (w - marginX - boxW).coerceAtLeast(marginX)
+                topPx = if (topSubCollides) {
+                    (h * 0.81f - boxH).coerceIn(h * 0.55f, h - boxH - marginY)
+                } else {
+                    marginY
+                }
+            }
+            PartBadgePosition.BOTTOM_LEFT -> {
+                leftPx = marginX
+                val defaultBottomTop = (h * 0.83f - boxH).coerceIn(marginY, h - boxH - marginY)
+                val bottomSubCollides = style.enabled && subY in 0.68f..0.90f
+                topPx = if (bottomSubCollides) {
+                    // Keep badge in lower-left zone, safely above bottom subtitle block
+                    ((subY - 0.14f) * h - boxH).coerceIn(h * 0.52f, h * 0.72f - boxH)
+                } else {
+                    defaultBottomTop
+                }
+            }
+        }
+
+        val leftN = (leftPx / w).coerceIn(0.02f, 0.96f)
+        val topN = (topPx / h).coerceIn(0.02f, 0.96f)
+        val widthN = (boxW / w).coerceIn(0.02f, (0.98f - leftN).coerceAtLeast(0.02f))
+        val heightN = (boxH / h).coerceIn(0.02f, (0.98f - topN).coerceAtLeast(0.02f))
+        return NormalizedCropRect(leftN, topN, widthN, heightN)
     }
 
     data class SubtitleCoverageStats(
@@ -809,8 +913,10 @@ class SubtitleRenderer(var style: SubtitleStyle = SubtitleStyle()) {
     }
 
     /**
-     * V4.6 Opt-in top-left Series Part badge overlay (ONLY called when user explicitly enables
+     * Opt-in Series Part badge overlay (ONLY called when user explicitly enables
      * `burnPartBadgeOnVideo`; default OFF — NEVER burns unsolicited overlays or watermarks!).
+     * Honors `partBadgePosition` (TOP_LEFT / TOP_RIGHT / BOTTOM_LEFT), `partBadgeSizeScale`,
+     * `partBadgeTextColor`, and `partBadgeBgColor`, with automatic TOP/BOTTOM subtitle collision avoidance.
      */
     fun drawPartBadge(canvas: Canvas, partLabel: String) {
         val clean = partLabel.trim().take(24)
@@ -818,24 +924,35 @@ class SubtitleRenderer(var style: SubtitleStyle = SubtitleStyle()) {
         val w = canvas.width.toFloat()
         val h = canvas.height.toFloat()
         if (w <= 0f || h <= 0f) return
-        val scale = SubtitleLayoutMath.shortEdgeScale(w, h)
+        val scale = SubtitleLayoutMath.shortEdgeScale(w, h) * style.partBadgeSizeScale.coerceIn(0.75f, 1.45f)
+        val badgeTextColor = style.partBadgeTextColor
         val badgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             typeface = Typeface.create("sans-serif-black", Typeface.BOLD)
             textSize = 36f * scale
-            color = Color.WHITE
+            color = badgeTextColor
             textAlign = Paint.Align.LEFT
         }
+        val bgRgb = style.partBadgeBgColor
         val pillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.argb(190, 14, 16, 26)
+            color = Color.argb(200, Color.red(bgRgb), Color.green(bgRgb), Color.blue(bgRgb))
         }
         val textW = badgePaint.measureText(clean)
         val fm = badgePaint.fontMetrics
         val textH = fm.descent - fm.ascent
         val padX = 20f * scale
         val padY = 10f * scale
-        val left = w * 0.055f
-        val top = h * 0.055f
-        val rect = RectF(left, top, left + textW + padX * 2f, top + textH + padY * 2f)
+        val norm = SubtitleLayoutMath.computePartBadgeRect(
+            canvasW = w,
+            canvasH = h,
+            textWidthPx = textW,
+            textHeightPx = textH,
+            padX = padX,
+            padY = padY,
+            style = style
+        )
+        val left = norm.left * w
+        val top = norm.top * h
+        val rect = RectF(left, top, (norm.left + norm.width) * w, (norm.top + norm.height) * h)
         canvas.drawRoundRect(rect, 14f * scale, 14f * scale, pillPaint)
         canvas.drawText(clean, left + padX, top + padY - fm.ascent, badgePaint)
     }

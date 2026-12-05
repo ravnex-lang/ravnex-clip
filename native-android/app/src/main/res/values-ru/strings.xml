@@ -15,7 +15,7 @@
     <string name="nav_accounts">Аккаунты</string>
     <string name="nav_settings">Настройки</string>
 
-    <string name="studio_tagline">V4.5 · ИИ-режиссёр</string>
+    <string name="studio_tagline">ИИ-режиссёр</string>
     <string name="studio_guide_short">\? Гид</string>
     <string name="studio_offline_badge">Офлайн</string>
     <string name="studio_free_mode_badge">Бесплатный режим ✓</string>
@@ -27,8 +27,8 @@
     <string name="studio_sec_aspect">2. Формат видео и пресет платформы</string>
     <string name="studio_sec_content">3. Тип контента, число клипов и длительность</string>
     <string name="studio_sec_quality">4. Разрешение, FPS, битрейт, кодек и звук</string>
-    <string name="studio_sec_director">5. ИИ-режиссёр и умное кадрирование V4.5 (8 режимов)</string>
-    <string name="studio_sec_subtitles">6. Про-субтитры V4.5 (26 стилей · 12 языков) и SEO</string>
+    <string name="studio_sec_director">5. ИИ-режиссёр и умное кадрирование (8 режимов)</string>
+    <string name="studio_sec_subtitles">6. Про-субтитры (26 стилей · 12 языков) и SEO</string>
 
     <string name="sub_categories_title">Категории стилей</string>
     <string name="sub_categories_hint">Фильтр только сужает список и не меняет выбранный стиль субтитров.</string>
@@ -65,7 +65,7 @@
     <string name="settings_title">Настройки и диагностика</string>
     <string name="settings_language_title">Язык приложения (12 языков + система)</string>
     <string name="settings_language_subtitle">Применяется мгновенно без отмены текущих задач и сохраняется после перезапуска.</string>
-    <string name="settings_guest_title">Локальный гостевой профиль RAVNEX (база V4.5)</string>
+    <string name="settings_guest_title">Локальный гостевой профиль RAVNEX</string>
     <string name="settings_guest_subtitle">Вход не требуется. Локальный ID гостя хранится отдельно от API-ключей; облачная синхронизация зарезервирована для V5.</string>
     <string name="settings_guest_save_name">Сохранить имя профиля</string>
     <string name="settings_diagnostics_title">Безопасный журнал диагностики (с маской)</string>
@@ -73,5 +73,5 @@
     <string name="settings_diagnostics_export">Поделиться журналом</string>
     <string name="settings_diagnostics_clear">Очистить</string>
     <string name="settings_backup_title">Безопасное резервное копирование</string>
-    <string name="settings_about_title">О RAVNEX Clip V4.5</string>
+    <string name="settings_about_title">О RAVNEX Clip</string>
 </resources>
