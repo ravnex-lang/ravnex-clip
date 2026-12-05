@@ -356,8 +356,8 @@ object ActiveSpeakerEstimator {
         if (frameResults.isEmpty()) return emptyList()
 
         val allowEditorialCuts = editMode == DirectorEditMode.PRO_DIRECTOR || editMode == DirectorEditMode.SPEAKER_CUT
-        val minEvidenceUs = if (editMode == DirectorEditMode.SPEAKER_CUT) 300_000L else 380_000L
-        val minDwellUs = if (editMode == DirectorEditMode.SPEAKER_CUT) 850_000L else 1_150_000L
+        val minEvidenceUs = if (editMode == DirectorEditMode.SPEAKER_CUT) 260_000L else 320_000L
+        val minDwellUs = if (editMode == DirectorEditMode.SPEAKER_CUT) 850_000L else 1_050_000L
 
         // Initial speaker chosen via 1.2s offline look-ahead weighted strictly toward real speech evidence!
         val startPtsUs = frameResults.first().ptsUs
@@ -407,7 +407,13 @@ object ActiveSpeakerEstimator {
             ) {
                 val elapsedDwellUs = r.ptsUs - currentTurnStartUs
                 val currentSilentUs = r.ptsUs - currentLastActiveUs
-                val decisiveSilenceTakeover = currentSilentUs >= 650_000L && r.certainty == SpeakerCertainty.SPEAKING_HIGH
+                val candScore = r.speechScoreByTrack[candId] ?: r.confidence
+                val curScoreNow = currentSpeakerId?.let { r.speechScoreByTrack[it] } ?: 0f
+                val clearDominance = r.certainty == SpeakerCertainty.SPEAKING_HIGH &&
+                    candScore >= 0.56f &&
+                    candScore >= (curScoreNow * 2.2f).coerceAtLeast(0.45f)
+                val decisiveSilenceTakeover = (currentSilentUs >= 480_000L && r.certainty == SpeakerCertainty.SPEAKING_HIGH) ||
+                    (currentSilentUs >= 360_000L && clearDominance && elapsedDwellUs >= 700_000L)
                 val dwellMet = elapsedDwellUs >= minDwellUs || decisiveSilenceTakeover
 
                 if (dwellMet) {
@@ -428,8 +434,10 @@ object ActiveSpeakerEstimator {
                         j++
                     }
 
+                    val fastDominantMinUs = (minEvidenceUs * 0.62f).toLong().coerceAtLeast(160_000L)
                     val confirmedTurn = (supportWindowUs >= minEvidenceUs && supportCount >= 2) ||
-                        (strongHits >= 2 && supportCount >= 2 && supportWindowUs >= (minEvidenceUs * 0.70f).toLong())
+                        (strongHits >= 2 && supportCount >= 2 && supportWindowUs >= (minEvidenceUs * 0.70f).toLong()) ||
+                        (clearDominance && strongHits >= 2 && supportWindowUs >= fastDominantMinUs)
                     if (confirmedTurn) {
                         currentSpeakerId = candId
                         currentTurnStartUs = r.ptsUs

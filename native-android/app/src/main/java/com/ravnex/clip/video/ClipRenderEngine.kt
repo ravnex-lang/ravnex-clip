@@ -754,7 +754,8 @@ class ClipRenderEngine {
                 encoderUsed = actualEncoderName,
                 expectedAspect = outAspect,
                 aspectRatioLabel = req.aspectRatio.shortLabel,
-                audioModeUsed = resolvedAudioMode
+                audioModeUsed = resolvedAudioMode,
+                sourceHasAudio = (audioSourceTrack >= 0)
             ) ?: run {
                 candidateFile.delete()
                 return ClipRenderResult(false, null, errorMessage = "MP4 dosyası oluşturuldu ancak doğrulanamadı.")

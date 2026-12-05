@@ -106,13 +106,98 @@ object MediaInspector {
         )
     }
 
+    /**
+     * V4.8 Post-Render Quality Control (QC) Verdict:
+     * Explicitly separates critical container/file corruption (`passed = false`, preventing overwrite of any good MP4)
+     * from non-fatal quality warnings (`passed = true`, `warnings.isNotEmpty()`, `statusLabel = "Kalite Uyarısı ⚠"`).
+     */
+    data class PostRenderQcResult(
+        val passed: Boolean,
+        val criticalFailures: List<String>,
+        val warnings: List<String>,
+        val ptsMonotonic: Boolean,
+        val nonMonotonicPtsCount: Int,
+        val statusLabel: String
+    )
+
+    /** Pure-Kotlin post-render QC evaluator (100% JVM unit-testable!). */
+    fun evaluatePostRenderQc(
+        width: Int,
+        height: Int,
+        expectedAspect: Float?,
+        durationMs: Long,
+        videoFrameCount: Int,
+        nonMonotonicPtsCount: Int,
+        hasAudio: Boolean,
+        sourceHasAudio: Boolean,
+        audioMuted: Boolean = false,
+        avDriftMs: Long,
+        frameHealthOk: Boolean,
+        frameNote: String = "",
+        aspectRatioLabel: String = "${width}×${height}"
+    ): PostRenderQcResult {
+        val critical = mutableListOf<String>()
+        val warnings = mutableListOf<String>()
+
+        if (width <= 0 || height <= 0) critical += "Geçersiz video çözünürlüğü (${width}×${height})"
+        if (durationMs < 400L) critical += "Çıktı süresi çok kısa (${durationMs}ms)"
+        if (videoFrameCount < 2) critical += "Yetersiz video karesi ($videoFrameCount)"
+
+        val nonMonoRatio = if (videoFrameCount > 0) nonMonotonicPtsCount.toFloat() / videoFrameCount else 0f
+        if (nonMonoRatio > 0.10f) {
+            critical += "Bozuk zaman damgası (PTS gerilemesi %${(nonMonoRatio * 100).toInt()})"
+        } else if (nonMonotonicPtsCount > 0) {
+            warnings += "Hafif PTS düzensizliği ($nonMonotonicPtsCount kare)"
+        }
+
+        if (sourceHasAudio && !audioMuted && !hasAudio) {
+            critical += "Kaynak sesli olmasına rağmen çıktı MP4 dosyasında ses izi eksik"
+        }
+
+        val actualAspect = if (height > 0) width.toFloat() / height.toFloat() else 0f
+        val targetAspect = expectedAspect ?: actualAspect
+        val aspectDev = if (maxOf(actualAspect, targetAspect) > 0.1f) {
+            kotlin.math.abs(actualAspect - targetAspect) / maxOf(actualAspect, targetAspect)
+        } else 0f
+        if (aspectDev > 0.04f) {
+            critical += "$aspectRatioLabel en-boy oranı sapması (%${(aspectDev * 100).toInt()})"
+        }
+
+        if (hasAudio && avDriftMs > 650L) {
+            critical += "Yüksek ses/görüntü süre sapması (${avDriftMs}ms)"
+        } else if (hasAudio && avDriftMs > 220L) {
+            warnings += "Orta düzey A/V süre sapması (${avDriftMs}ms)"
+        }
+
+        if (!frameHealthOk) {
+            critical += frameNote.ifBlank { "Kodlanan kare sağlık denetiminden geçemedi" }
+        }
+
+        val passed = critical.isEmpty()
+        val label = when {
+            !passed -> "Bozuk/Başarısız ✕"
+            warnings.isNotEmpty() -> "Kalite Uyarısı ⚠"
+            else -> "Doğrulandı ✓"
+        }
+        return PostRenderQcResult(
+            passed = passed,
+            criticalFailures = critical,
+            warnings = warnings,
+            ptsMonotonic = nonMonotonicPtsCount == 0,
+            nonMonotonicPtsCount = nonMonotonicPtsCount,
+            statusLabel = label
+        )
+    }
+
     /** Verifies a finished MP4 file on disk and extracts real encoded stream metrics for ANY aspect ratio. */
     fun verifyExportedMp4(
         file: File,
         encoderUsed: String,
         expectedAspect: Float? = null,
         aspectRatioLabel: String? = null,
-        audioModeUsed: String = ""
+        audioModeUsed: String = "",
+        sourceHasAudio: Boolean = false,
+        audioMuted: Boolean = false
     ): ExportedVideoInfo? {
         if (!file.exists() || file.length() < 16_384L) return null
         val extractor = MediaExtractor()
@@ -125,6 +210,8 @@ object MediaInspector {
 
         var videoDurMs = 0L
         var audioDurMs = 0L
+        var count = 0
+        var nonMonotonicPts = 0
 
         try {
             extractor.setDataSource(file.absolutePath)
@@ -156,15 +243,17 @@ object MediaInspector {
             }
             if (videoTrack < 0 || width <= 0 || height <= 0) return null
 
-            // Measure actual average FPS directly from sample timestamps in the MP4 container!
+            // Measure actual average FPS + PTS monotonicity directly from sample timestamps in ONE pass!
             extractor.selectTrack(videoTrack)
-            var count = 0
             var firstTs = -1L
             var lastTs = -1L
+            var maxSeenTs = -1L
             while (true) {
                 val ts = extractor.sampleTime
                 if (ts < 0) break
                 if (firstTs < 0) firstTs = ts
+                if (maxSeenTs >= 0L && ts < maxSeenTs) nonMonotonicPts++
+                if (ts > maxSeenTs) maxSeenTs = ts
                 lastTs = ts
                 count++
                 if (!extractor.advance()) break
@@ -186,17 +275,27 @@ object MediaInspector {
         val bitrateKbps = if (durationMs > 0) ((file.length() * 8L) / durationMs).toInt() else 0
         val avDriftMs = if (hasAudio && audioDurMs > 0L && videoDurMs > 0L) kotlin.math.abs(videoDurMs - audioDurMs) else 0L
         val (frameOk, frameNote) = runFrameHealthCheck(file, durationMs)
-        val actualAspect = width.toFloat() / height.toFloat().coerceAtLeast(1f)
-        val targetAspect = expectedAspect ?: actualAspect
-        val aspectOk = kotlin.math.abs(actualAspect - targetAspect) / maxOf(actualAspect, targetAspect).coerceAtLeast(0.1f) <= 0.04f
-        val syncOk = avDriftMs <= 650L
-        val combinedOk = frameOk && aspectOk && syncOk
         val resolvedLabel = aspectRatioLabel ?: "${width}×${height}"
+        val qc = evaluatePostRenderQc(
+            width = width,
+            height = height,
+            expectedAspect = expectedAspect,
+            durationMs = durationMs,
+            videoFrameCount = count,
+            nonMonotonicPtsCount = nonMonotonicPts,
+            hasAudio = hasAudio,
+            sourceHasAudio = sourceHasAudio,
+            audioMuted = audioMuted,
+            avDriftMs = avDriftMs,
+            frameHealthOk = frameOk,
+            frameNote = frameNote,
+            aspectRatioLabel = resolvedLabel
+        )
         val combinedNote = buildString {
             append(frameNote)
             if (hasAudio) append(" · A/V sapma=${avDriftMs}ms")
-            if (!aspectOk) append(" · UYARI: $resolvedLabel en-boy sapması")
-            if (!syncOk) append(" · UYARI: Ses/görüntü süre sapması yüksek")
+            if (qc.criticalFailures.isNotEmpty()) append(" · KRİTİK: ${qc.criticalFailures.joinToString("; ")}")
+            if (qc.warnings.isNotEmpty()) append(" · UYARI: ${qc.warnings.joinToString("; ")}")
         }
         return ExportedVideoInfo(
             width = width,
@@ -208,11 +307,14 @@ object MediaInspector {
             hasAudio = hasAudio,
             videoCodec = videoCodec,
             encoderUsed = encoderUsed,
-            healthCheckPassed = combinedOk,
+            healthCheckPassed = qc.passed,
             healthNote = combinedNote,
             avSyncDriftMs = avDriftMs,
             aspectRatioLabel = resolvedLabel,
-            audioModeUsed = audioModeUsed
+            audioModeUsed = audioModeUsed,
+            qcStatusLabel = qc.statusLabel,
+            qcWarnings = qc.warnings + qc.criticalFailures,
+            ptsMonotonic = qc.ptsMonotonic
         )
     }
 

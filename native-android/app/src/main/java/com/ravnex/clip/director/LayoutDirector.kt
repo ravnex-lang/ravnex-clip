@@ -353,11 +353,18 @@ object LayoutDirector {
             }
         }
 
-        // 4. Pre-render Director Plan Validator + V4.7 EditorialQualityGate (active face-coverage repair + LayoutPolicy):
-        val (validatedSegments, validatedPoses) = validateAndSanitizePlan(
+        // 4. Pre-render Director Plan Validator + V4.8 Opt-In Smart Emphasis Zoom + EditorialQualityGate:
+        val (validatedSegments, validatedPosesRaw) = validateAndSanitizePlan(
             shots = normalizedShots,
             segments = allSegments,
             poses = ensureMonotonicPoses(allPoses)
+        )
+        val validatedPoses = applySmartEmphasisZoom(
+            poses = validatedPosesRaw,
+            obsSet = obsSet,
+            cropSettings = cropSettings,
+            targetAspect = targetAspect,
+            activeRect = activeRect
         )
         val anyNeuralAsdUsed = totalAsdWinSucceeded > 0
         val asdBackendTag = if (anyNeuralAsdUsed) "LR-ASD-ONNX" else "AV-Heuristic"
@@ -1652,12 +1659,18 @@ object LayoutDirector {
                 var patchY = lookAheadFocus.second
                 val rawPts = ArrayList<Triple<Long, Float, Float>>(spanObs.size)
                 var reliableMotionCount = 0
+                var reliableOcrUiCount = 0
                 var reliableInteriorCount = 0
                 val interiorSamplesX = ArrayList<Float>(spanObs.size)
+                val ocrSamplesX = ArrayList<Float>(spanObs.size)
+                val ocrSamplesY = ArrayList<Float>(spanObs.size)
                 for ((idx, obs) in spanObs.withIndex()) {
                     val posePtsUs = if (idx == 0) spanStartUs else obs.ptsUs
                     val curRgb = rgbByPtsUs[obs.ptsUs]
                     val frameScreenCenter = screenCenter
+                    val ocrUiCenter = if (frameScreenCenter == null && obs.ocrBoxes.isNotEmpty()) {
+                        computeMeaningfulOcrClusterCenter(obs.ocrBoxes, activeRect, obsSet.embeddedSubtitleBoxes)
+                    } else null
 
                     var targetX: Float? = null
                     var targetY: Float? = null
@@ -1666,6 +1679,16 @@ object LayoutDirector {
                         targetY = frameScreenCenter.second
                         reliableInteriorCount++
                         interiorSamplesX += targetX
+                    } else if (ocrUiCenter != null) {
+                        // V4.8 P0 Non-face OCR/UI content cluster priority: anchors cleanly onto meaningful
+                        // slide/UI/code/chart text clusters instead of drifting to lamps, walls, or edge motion!
+                        targetX = ocrUiCenter.first
+                        targetY = ocrUiCenter.second
+                        reliableOcrUiCount++
+                        reliableInteriorCount++
+                        interiorSamplesX += targetX
+                        ocrSamplesX += targetX
+                        ocrSamplesY += targetY
                     } else if (isInteriorSubjectPoint(obs.motionPos, activeRect)) {
                         targetX = obs.motionPos!!.first
                         targetY = obs.motionPos!!.second
@@ -1704,15 +1727,28 @@ object LayoutDirector {
                     }
                     sum / (interiorSamplesX.size - 1)
                 } else 0f
+                val hasPersistentOcrUi = ocrSamplesX.size >= 2 &&
+                    reliableOcrUiCount.toFloat() / spanObs.size.coerceAtLeast(1) >= 0.30f
                 val isCoherentMotion = reliableMotionCount.toFloat() / spanObs.size.coerceAtLeast(1) >= 0.35f &&
                     avgStepJumpX <= 0.14f
-                val hasReliableSignal = screenCenter != null || isCoherentMotion
-                val medX = if (screenCenter != null) screenCenter.first else if (hasReliableSignal) medianOf(rawPts.map { it.second }) else actCenterX
-                val medY = if (screenCenter != null) screenCenter.second else if (hasReliableSignal) medianOf(rawPts.map { it.third }) else actCenterY
+                val hasReliableSignal = screenCenter != null || hasPersistentOcrUi || isCoherentMotion
+                val medX = when {
+                    screenCenter != null -> screenCenter.first
+                    hasPersistentOcrUi -> medianOf(ocrSamplesX)
+                    hasReliableSignal -> medianOf(rawPts.map { it.second })
+                    else -> actCenterX
+                }
+                val medY = when {
+                    screenCenter != null -> screenCenter.second
+                    hasPersistentOcrUi -> medianOf(ocrSamplesY)
+                    hasReliableSignal -> medianOf(rawPts.map { it.third })
+                    else -> actCenterY
+                }
                 val p90Dx = percentileOf(rawPts.map { abs(it.second - medX) }, 0.90f)
                 val p90Dy = percentileOf(rawPts.map { abs(it.third - medY) }, 0.90f)
                 val tripodLock = screenCenter != null || !hasReliableSignal ||
                     cropSettings.editMode == DirectorEditMode.LOCKED_FRAME ||
+                    (hasPersistentOcrUi && p90Dx <= 0.11f && p90Dy <= 0.11f) ||
                     (p90Dx <= 0.085f && p90Dy <= 0.085f)
 
                 val fOX = OneEuroFilter1D(minCutoff = 0.22f * speed, beta = 0.55f * speed)
@@ -1741,6 +1777,7 @@ object LayoutDirector {
                     prevX = fx; prevY = fy; prevPtsUs = pt.first
                     val reasonLabel = when {
                         screenCenter != null -> "${chosen.reason} (ekran kilitli)"
+                        hasPersistentOcrUi -> "${chosen.reason} (ekran/UI metin odağı)"
                         !hasReliableSignal -> "${chosen.reason} (sakin merkez koruma)"
                         tripodLock -> "${chosen.reason} (sabit tripod)"
                         else -> chosen.reason
@@ -1750,7 +1787,12 @@ object LayoutDirector {
                         activeMode = CropMode.OBJECT_TRACK,
                         centerX = fx, centerY = fy, zoom = 1f,
                         interpolation = if (idx == 0) InterpolationMode.STEP_HOLD else InterpolationMode.SMOOTH,
-                        confidence = if (screenCenter != null) 0.88f else if (isCoherentMotion && spanObs[idx].motionPos != null) 0.78f else 0.55f,
+                        confidence = when {
+                            screenCenter != null -> 0.88f
+                            hasPersistentOcrUi -> 0.84f
+                            isCoherentMotion && spanObs[idx].motionPos != null -> 0.78f
+                            else -> 0.55f
+                        },
                         decisionReason = reasonLabel,
                         sharpAreaRatio = 1f,
                         activeContentRect = poseActiveRect
@@ -2400,6 +2442,205 @@ object LayoutDirector {
             } else {
                 out += p
             }
+        }
+        return out
+    }
+
+    /**
+     * V4.8 P0 Non-face OCR/UI Cluster Framing Helper:
+     * Filters out tiny peripheral corner watermarks (`area < 0.0025` near corners) and detected embedded
+     * subtitle bands, then computes an area-weighted center of clustered interior UI/content boxes so
+     * non-face screen/slide/code shots focus cleanly on readable content rather than drifting to ceilings or lamps!
+     */
+    fun computeMeaningfulOcrClusterCenter(
+        ocrBoxes: List<OcrBoxSample>,
+        activeRect: NormalizedCropRect = NormalizedCropRect(0f, 0f, 1f, 1f),
+        embeddedSubtitleBoxes: List<NormalizedCropRect> = emptyList()
+    ): Pair<Float, Float>? {
+        if (ocrBoxes.isEmpty()) return null
+        val meaningful = ocrBoxes.filter { box ->
+            val area = box.width * box.height
+            val cx = box.centerX
+            val cy = box.centerY
+            val inActive = cx in (activeRect.left + activeRect.width * 0.05f)..(activeRect.left + activeRect.width * 0.95f) &&
+                cy in (activeRect.top + activeRect.height * 0.06f)..(activeRect.top + activeRect.height * 0.92f)
+            if (!inActive) return@filter false
+            val isCornerWatermark = area < 0.0045f &&
+                (cx < activeRect.left + activeRect.width * 0.16f || cx > activeRect.left + activeRect.width * 0.84f) &&
+                (cy < activeRect.top + activeRect.height * 0.16f || cy > activeRect.top + activeRect.height * 0.84f)
+            if (isCornerWatermark) return@filter false
+            // Exclude bottom-band embedded subtitles so we focus on UI/content rather than bottom caption strip
+            val overlapsEmbeddedSub = embeddedSubtitleBoxes.any { sub ->
+                val interW = (min(box.right, sub.left + sub.width) - max(box.left, sub.left)).coerceAtLeast(0f)
+                val interH = (min(box.bottom, sub.top + sub.height) - max(box.top, sub.top)).coerceAtLeast(0f)
+                interW * interH > area * 0.35f
+            }
+            if (overlapsEmbeddedSub) return@filter false
+            val cleanText = box.text.trim()
+            cleanText.length >= 2 && area >= 0.0012f
+        }
+        if (meaningful.isEmpty()) return null
+        // Require either >= 2 interior boxes OR 1 prominent text block (>= 1.2% frame area) so stray 1-word noise never hijacks crop
+        val totalArea = meaningful.sumOf { (it.width * it.height).toDouble() }.toFloat()
+        if (meaningful.size < 2 && totalArea < 0.012f) return null
+
+        var sumWx = 0f
+        var sumWy = 0f
+        var sumW = 0f
+        for (b in meaningful) {
+            val w = ((b.width * b.height).coerceIn(0.0012f, 0.25f) * (1f + (b.text.trim().length.coerceAtMost(24) / 24f)))
+            sumWx += b.centerX * w
+            sumWy += b.centerY * w
+            sumW += w
+        }
+        if (sumW <= 1e-6f) return null
+        val cx = (sumWx / sumW).coerceIn(activeRect.left + activeRect.width * 0.12f, activeRect.left + activeRect.width * 0.88f)
+        val cy = (sumWy / sumW).coerceIn(activeRect.top + activeRect.height * 0.14f, activeRect.top + activeRect.height * 0.84f)
+        return cx to cy
+    }
+
+    /**
+     * V4.8 P1 Opt-In Smart Emphasis Zoom (strictly default OFF!):
+     *  - Applies smooth cubic ease-in/hold/ease-out micro zoom (`1.0x -> min(1.18f, maxAutoZoom)`) ONLY during
+     *    sustained vocal energy peaks (`>= 550ms`) on clear single-subject `FACE_TRACK` shots.
+     *  - Strict safety invariants:
+     *      * Completely bypassed when `smartEmphasisZoomEnabled == false`, `lockManualFraming == true`,
+     *        or source resolution `< 720p` (prevents visible upscaling softness).
+     *      * NEVER touches `SPLIT_SCREEN`, `GAMING_FACECAM`, `BLUR_BG`, `FIT`, or `MANUAL` poses.
+     *      * Respects face margin (`faceW * (1 + 2 * faceSafeMargin) <= baseCropW / zoom`), >= 3.5s cooldown,
+     *        and resets cleanly at every `STEP_HOLD` shot/speaker cut!
+     */
+    fun applySmartEmphasisZoom(
+        poses: List<CropPose>,
+        obsSet: ClipObservationSet,
+        cropSettings: SmartCropSettings,
+        targetAspect: Float,
+        activeRect: NormalizedCropRect = NormalizedCropRect(0f, 0f, 1f, 1f)
+    ): List<CropPose> {
+        if (!cropSettings.smartEmphasisZoomEnabled ||
+            cropSettings.lockManualFraming ||
+            poses.size < 6 ||
+            obsSet.srcDisplayH < 720 ||
+            cropSettings.maxAutoZoom <= 1.03f
+        ) {
+            return poses
+        }
+        val obsSorted = obsSet.observations.sortedBy { it.ptsUs }
+        if (obsSorted.isEmpty()) return poses
+
+        val rmsValues = obsSorted.map { it.audioRms }.filter { it.isFinite() }
+        if (rmsValues.size < 4) return poses
+        val medianRms = medianOf(rmsValues)
+        val peakThreshold = max(0.62f, (medianRms + 0.16f).coerceAtMost(0.84f))
+
+        // Base 1.0x crop width in normalized upright source coordinates
+        val srcAspect = (obsSet.srcDisplayW.toFloat() * activeRect.width) /
+            (obsSet.srcDisplayH.toFloat() * activeRect.height).coerceAtLeast(1f)
+        val baseCropW = if (srcAspect > targetAspect) {
+            (targetAspect / srcAspect) * activeRect.width
+        } else {
+            activeRect.width
+        }.coerceIn(0.25f, 1f)
+
+        val hardZoomCap = min(1.18f, cropSettings.maxAutoZoom.coerceIn(1.0f, 1.50f))
+        val out = poses.toMutableList()
+        var lastSwellEndUs = -10_000_000L
+
+        // Scan contiguous same-shot, same-layout FACE_TRACK spans independently
+        var spanStart = 0
+        while (spanStart < out.size) {
+            val first = out[spanStart]
+            if (first.activeMode != CropMode.FACE_TRACK) {
+                spanStart++
+                continue
+            }
+            var spanEnd = spanStart + 1
+            while (spanEnd < out.size &&
+                out[spanEnd].shotId == first.shotId &&
+                out[spanEnd].layoutId == first.layoutId &&
+                out[spanEnd].activeMode == CropMode.FACE_TRACK &&
+                out[spanEnd].interpolation != InterpolationMode.STEP_HOLD
+            ) {
+                spanEnd++
+            }
+
+            // Detect sustained vocal peak runs inside [spanStart .. spanEnd)
+            var idx = spanStart
+            while (idx < spanEnd) {
+                val p = out[idx]
+                if (p.ptsUs - lastSwellEndUs < 3_500_000L) {
+                    idx++
+                    continue
+                }
+                val nearObs = obsSorted.minByOrNull { abs(it.ptsUs - p.ptsUs) }
+                val isPeak = nearObs != null && abs(nearObs.ptsUs - p.ptsUs) <= 450_000L && nearObs.audioRms >= peakThreshold
+                val faceClear = p.primaryFaceW in 0.05f..0.42f && p.primaryFaceH in 0.07f..0.52f && p.confidence >= 0.70f
+                if (!isPeak || !faceClear) {
+                    idx++
+                    continue
+                }
+
+                // Measure contiguous peak run
+                var runEnd = idx + 1
+                while (runEnd < spanEnd) {
+                    val rp = out[runEnd]
+                    val ro = obsSorted.minByOrNull { abs(it.ptsUs - rp.ptsUs) }
+                    val stillHigh = ro != null && abs(ro.ptsUs - rp.ptsUs) <= 450_000L && ro.audioRms >= (peakThreshold - 0.08f)
+                    if (!stillHigh || rp.primaryFaceW > 0.44f || rp.confidence < 0.65f) break
+                    runEnd++
+                }
+
+                val peakStartUs = out[idx].ptsUs
+                val peakEndUs = out[runEnd - 1].ptsUs
+                if (peakEndUs - peakStartUs >= 550_000L) {
+                    val swellStartUs = (peakStartUs - 200_000L).coerceAtLeast(out[spanStart].ptsUs)
+                    val easeInUs = 450_000L
+                    val holdEndUs = max(peakEndUs, swellStartUs + easeInUs + 1_500_000L)
+                        .coerceAtMost(swellStartUs + 3_200_000L)
+                        .coerceAtMost(out[spanEnd - 1].ptsUs)
+                    val easeOutUs = 550_000L
+                    val swellEndUs = (holdEndUs + easeOutUs).coerceAtMost(out[spanEnd - 1].ptsUs)
+
+                    // Compute strict face-safe zoom cap across the swell window
+                    val maxFaceWInSwell = (spanStart until spanEnd)
+                        .filter { out[it].ptsUs in swellStartUs..swellEndUs }
+                        .maxOfOrNull { out[it].primaryFaceW }
+                        ?: p.primaryFaceW
+                    val reqWidth = maxFaceWInSwell * (1f + 2f * cropSettings.faceSafeMargin.coerceIn(0.24f, 0.50f))
+                    val faceSafeCap = if (reqWidth > 0.05f) (baseCropW / reqWidth).coerceIn(1.0f, hardZoomCap) else hardZoomCap
+                    val targetPeakZoom = min(hardZoomCap, faceSafeCap)
+
+                    if (targetPeakZoom >= 1.04f && swellEndUs > swellStartUs + easeInUs) {
+                        for (k in spanStart until spanEnd) {
+                            val kp = out[k]
+                            if (kp.ptsUs < swellStartUs || kp.ptsUs > swellEndUs) continue
+                            val tFrac = when {
+                                kp.ptsUs < swellStartUs + easeInUs -> {
+                                    val u = ((kp.ptsUs - swellStartUs).toFloat() / easeInUs).coerceIn(0f, 1f)
+                                    u * u * (3f - 2f * u) // smoothstep cubic ease-in
+                                }
+                                kp.ptsUs <= holdEndUs -> 1f
+                                else -> {
+                                    val u = ((swellEndUs - kp.ptsUs).toFloat() / easeOutUs.coerceAtLeast(1L)).coerceIn(0f, 1f)
+                                    u * u * (3f - 2f * u) // smoothstep cubic ease-out
+                                }
+                            }
+                            val zoomed = (1.0f + (targetPeakZoom - 1.0f) * tFrac).coerceIn(1.0f, targetPeakZoom)
+                            if (zoomed > kp.zoom + 0.002f) {
+                                out[k] = kp.copy(
+                                    zoom = zoomed,
+                                    decisionReason = "${kp.decisionReason} (vurgu yakınlaştırma)"
+                                )
+                            }
+                        }
+                        lastSwellEndUs = swellEndUs
+                    }
+                    idx = runEnd
+                } else {
+                    idx = runEnd
+                }
+            }
+            spanStart = spanEnd
         }
         return out
     }

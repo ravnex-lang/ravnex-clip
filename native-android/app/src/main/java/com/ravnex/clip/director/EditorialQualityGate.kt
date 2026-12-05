@@ -5,6 +5,7 @@ import com.ravnex.clip.crop.FrameObservation
 import com.ravnex.clip.model.CropMode
 import com.ravnex.clip.model.InterpolationMode
 import com.ravnex.clip.model.NormalizedCropRect
+import com.ravnex.clip.model.SubtitleCue
 import com.ravnex.clip.model.SubtitlePosition
 import com.ravnex.clip.model.SubtitleStyle
 import kotlin.math.abs
@@ -27,7 +28,11 @@ data class QualityGateReport(
     val faceClipViolationsDetected: Int = 0,
     val faceClipViolationsRepaired: Int = 0,
     val excessiveVelocitySpikesFixed: Int = 0,
-    val unfitMultiSubjectIntervalsCount: Int = 0
+    val unfitMultiSubjectIntervalsCount: Int = 0,
+    /** V4.8 Explicit separation of source-inherent limitations vs engine-detected defects. */
+    val sourceDefects: List<String> = emptyList(),
+    val engineDefects: List<String> = emptyList(),
+    val subtitleTimingIssuesCount: Int = 0
 )
 
 /**
@@ -60,7 +65,9 @@ object EditorialQualityGate {
         srcDisplayH: Int = 1080,
         faceSafeMargin: Float = 0.36f,
         activeContentRect: NormalizedCropRect = timeline.activeContentRect,
-        embeddedSubtitleBoxes: List<NormalizedCropRect> = emptyList()
+        embeddedSubtitleBoxes: List<NormalizedCropRect> = emptyList(),
+        cues: List<SubtitleCue> = emptyList(),
+        clipDurationMs: Long = (timeline.clipEndUs / 1000L).coerceAtLeast(0L)
     ): QualityGateReport {
         if (timeline.poses.isEmpty()) {
             return QualityGateReport(
@@ -78,6 +85,9 @@ object EditorialQualityGate {
 
         val repairs = mutableListOf<String>()
         val warnings = mutableListOf<String>()
+        val sourceDefects = mutableListOf<String>()
+        val engineDefects = mutableListOf<String>()
+        var subtitleTimingIssues = 0
         var oobFixed = 0
         var flickerRemoved = 0
         var doubleCamDetected = false
@@ -484,6 +494,43 @@ object EditorialQualityGate {
             if (mutablePoses[i].ptsUs < mutablePoses[i - 1].ptsUs) {
                 monotonicOk = false
                 warnings += "Non-monotonic pose timestamp at #$i"
+                engineDefects += "Monotonik olmayan kadraj zaman damgası (#$i)"
+            }
+        }
+
+        // V4.8 Explicit separation of source-inherent limitations vs engine-detected defects
+        if (hasCustomActive) {
+            sourceDefects += "Kaynak videoda gömülü siyah bant (letterbox/pillarbox) tespit edildi ve kadraj dışına ayıklandı."
+        }
+        if (doubleCamDetected) {
+            sourceDefects += "Kaynak oyunda gömülü webcam oyun paneliyle kısmen örtüşüyor (kaynak piksel sınırı)."
+        }
+        if (embeddedSubtitleBoxes.isNotEmpty()) {
+            sourceDefects += "Kaynak videoda gömülü altyazı/alt bant tespit edildi."
+        }
+        val unrepairedFaceClips = (faceViolationsDetected - faceViolationsRepaired).coerceAtLeast(0)
+        if (unrepairedFaceClips > 0) {
+            engineDefects += "$unrepairedFaceClips karede yüz kadraj sınırında kaldı."
+        }
+
+        // V4.8 Subtitle timing sanity check against clip duration (strictly detects negative/inverted/overflowing cues)
+        if (cues.isNotEmpty()) {
+            var prevEnd = -1L
+            for (c in cues) {
+                if (c.startMs < 0L || c.endMs <= c.startMs) {
+                    subtitleTimingIssues++
+                }
+                if (clipDurationMs > 0L && c.startMs > clipDurationMs + 250L) {
+                    subtitleTimingIssues++
+                }
+                if (prevEnd > 0L && c.startMs < prevEnd - 60L) {
+                    subtitleTimingIssues++
+                }
+                prevEnd = maxOf(prevEnd, c.endMs)
+            }
+            if (subtitleTimingIssues > 0) {
+                engineDefects += "$subtitleTimingIssues altyazı zamanlama sınır/çakışma uyarısı tespit edildi."
+                warnings += "Altyazı zamanlama sınır denetimi: $subtitleTimingIssues satırda taşma/çakışma uyarısı."
             }
         }
 
@@ -502,7 +549,10 @@ object EditorialQualityGate {
             faceClipViolationsDetected = faceViolationsDetected,
             faceClipViolationsRepaired = faceViolationsRepaired,
             excessiveVelocitySpikesFixed = velocitySpikesFixed,
-            unfitMultiSubjectIntervalsCount = unfitMultiSubjectCount
+            unfitMultiSubjectIntervalsCount = unfitMultiSubjectCount,
+            sourceDefects = sourceDefects,
+            engineDefects = engineDefects,
+            subtitleTimingIssuesCount = subtitleTimingIssues
         )
     }
 

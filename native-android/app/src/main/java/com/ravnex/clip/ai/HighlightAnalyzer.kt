@@ -499,10 +499,18 @@ object HighlightSelectionMath {
                         else -> 0.08f
                     }
                     val deadAirPenalty = deadAirPenaltyRaw * (1f - (visualEvt / 100f).coerceIn(0f, 0.85f))
+                    val narrCheck = scoreNarrativeCompleteness(
+                        startMs = snappedStart,
+                        endMs = snappedEnd,
+                        cues = cues,
+                        rmsEnvelope = rmsEnvelope,
+                        windowMs = windowMs
+                    )
                     val baseScore = narrFactor * wNarr + hookFactor * wHook + payoffFactor * wPayoff +
                         avFactor * wAv + uniqFactor * wUniq
                     val rawScore = (baseScore * (1f - visualWeight) + visualEvt * visualWeight +
-                        (if (visualEvt >= 55f) visualEvt * 0.08f else 0f) -
+                        (if (visualEvt >= 55f) visualEvt * 0.08f else 0f) +
+                        narrCheck.netAdjustment -
                         deadAirPenalty - midSpeechCutPenalty).coerceIn(32f, 96f)
 
                     val topOcr = ocrEvents
@@ -511,6 +519,8 @@ object HighlightSelectionMath {
                     val reason = when {
                         topOcr != null && topOcr.weight >= 0.6f -> "Ekran olayı: ${topOcr.label} (OCR) + görsel hareket zirvesi"
                         visualEvt >= 60f && activeSpeechRatio < 0.25f -> "Konuşmasız yüksek aksiyon / görsel hareket zirvesi"
+                        narrCheck.hasDialogue && narrCheck.hasStrongOpening && narrCheck.hasCompleteClosing ->
+                            "Tamamlanmış giriş-kapanış konuşma bütünlüğü + dengeli vurgu"
                         hookEnergy > 0.52f && sceneCount >= 1 -> "Güçlü giriş, aktif konuşma yoğunluğu ve sahne geçişi"
                         variance > 0.42f && (hasStartPause || hasEndPause) -> "Doğal duraklama sınırları ve dinamik ses vurgusu"
                         sceneCount >= 2 -> "Görsel açıdan hareketli sahne akışı"
@@ -612,6 +622,120 @@ object HighlightSelectionMath {
     private val TR_DANGLING_ENDERS = setOf(
         "ve", "ama", "fakat", "ancak", "çünkü", "ile", "için", "bir", "bu", "şu", "o", "ki", "ya", "hem", "diye", "gibi", "kadar", "veya"
     )
+    private val TR_FILLER_OPENING_PREFIXES = listOf(
+        "merhaba arkadaşlar", "selam arkadaşlar", "hoş geldiniz", "evet arkadaşlar", "şimdi arkadaşlar",
+        "arkadaşlar bugün", "evet şimdi", "eee ", "şey ", "yani şöyle"
+    )
+    private val HOOK_SIGNAL_WORDS = setOf(
+        "neden", "nasıl", "aslında", "dikkat", "sakın", "en", "büyük", "hata", "gerçek", "sır",
+        "fark", "kural", "önemli", "kritik", "burada", "işte", "bakın", "dinle", "dur", "why", "how", "never", "secret"
+    )
+
+    /** V4.8 Transparent breakdown of narrative hook & closing completeness for a candidate clip window. */
+    data class NarrativeScoreBreakdown(
+        val hasDialogue: Boolean,
+        val leadingDeadAirMs: Long,
+        val hasStrongOpening: Boolean,
+        val hasMidSentenceStart: Boolean,
+        val hasFillerOpening: Boolean,
+        val hasCompleteClosing: Boolean,
+        val hasDanglingEnding: Boolean,
+        val netAdjustment: Float
+    )
+
+    /**
+     * V4.8 Pure-Kotlin Narrative Hook & Closing Completeness Evaluator:
+     *  - Dialogue clips: rewards clean sentence starts, direct hooks, and complete terminal punctuation/pause endings;
+     *    penalizes leading dead air (> 650 ms before first spoken cue), mid-sentence starts (`ve/ama/çünkü`),
+     *    filler greetings, and dangling conjunction cutoffs.
+     *  - Non-dialogue / gaming / visual clips (`cues.isEmpty()` or speech coverage < 15%): returns neutral `0f`
+     *    so silent action/montage clips are NEVER unfairly penalized!
+     */
+    fun scoreNarrativeCompleteness(
+        startMs: Long,
+        endMs: Long,
+        cues: List<SubtitleCue>,
+        rmsEnvelope: FloatArray = FloatArray(0),
+        windowMs: Int = 50
+    ): NarrativeScoreBreakdown {
+        val durMs = (endMs - startMs).coerceAtLeast(1L)
+        if (cues.isEmpty()) {
+            return NarrativeScoreBreakdown(
+                hasDialogue = false, leadingDeadAirMs = 0L, hasStrongOpening = false,
+                hasMidSentenceStart = false, hasFillerOpening = false,
+                hasCompleteClosing = false, hasDanglingEnding = false, netAdjustment = 0f
+            )
+        }
+        val inside = cues.filter { it.endMs > startMs + 150L && it.startMs < endMs - 150L }.sortedBy { it.startMs }
+        if (inside.isEmpty()) {
+            return NarrativeScoreBreakdown(
+                hasDialogue = false, leadingDeadAirMs = 0L, hasStrongOpening = false,
+                hasMidSentenceStart = false, hasFillerOpening = false,
+                hasCompleteClosing = false, hasDanglingEnding = false, netAdjustment = 0f
+            )
+        }
+        val coveredMs = inside.sumOf { (minOf(it.endMs, endMs) - maxOf(it.startMs, startMs)).coerceAtLeast(0L) }
+        val speechCoverage = coveredMs.toFloat() / durMs.toFloat()
+        if (speechCoverage < 0.15f) {
+            // Non-dialogue fairness: mostly visual/action clip -> zero narrative penalty
+            return NarrativeScoreBreakdown(
+                hasDialogue = false, leadingDeadAirMs = 0L, hasStrongOpening = false,
+                hasMidSentenceStart = false, hasFillerOpening = false,
+                hasCompleteClosing = false, hasDanglingEnding = false, netAdjustment = 0f
+            )
+        }
+
+        val firstCue = inside.first()
+        val lastCue = inside.last()
+        val leadingDeadAir = (firstCue.startMs - startMs).coerceAtLeast(0L)
+        val firstTrim = firstCue.text.trim()
+        val firstLower = firstTrim.lowercase(TR_LOCALE)
+        val firstWord = firstLower.replace(Regex("[^a-zçğıöşü0-9\\s]"), " ").trim().substringBefore(' ')
+        val firstTokens = firstLower.replace(Regex("[^a-zçğıöşü0-9\\s]"), " ").split(Regex("\\s+")).filter { it.isNotEmpty() }
+
+        // Check if start sliced mid-cue (> 450 ms into the first cue!)
+        val slicedFirstCue = firstCue.startMs < startMs - 450L
+        val midSentenceStart = slicedFirstCue || firstWord in TR_CONTINUATION_STARTERS
+        val fillerOpening = TR_FILLER_OPENING_PREFIXES.any { firstLower.startsWith(it) }
+        val strongOpening = !midSentenceStart && !fillerOpening && leadingDeadAir <= 650L &&
+            (firstTrim.contains('?') || firstTrim.contains('!') || firstTokens.take(5).any { it in HOOK_SIGNAL_WORDS })
+
+        val lastTrim = lastCue.text.trim()
+        val lastLower = lastTrim.lowercase(TR_LOCALE)
+        val lastWord = lastLower.replace(Regex("[^a-zçğıöşü0-9\\s]"), " ").trim().substringAfterLast(' ')
+        val slicedLastCue = lastCue.endMs > endMs + 450L
+        val endsWithTerminalPunct = lastTrim.lastOrNull() in setOf('.', '!', '?', '…')
+        val trailingGapMs = (endMs - lastCue.endMs).coerceAtLeast(0L)
+        val danglingEnding = slicedLastCue || (lastWord in TR_DANGLING_ENDERS && !endsWithTerminalPunct)
+        val completeClosing = !danglingEnding && (endsWithTerminalPunct || trailingGapMs >= 220L)
+
+        var adj = 0f
+        if (strongOpening) adj += 5.5f
+        else if (!midSentenceStart && !fillerOpening && leadingDeadAir <= 650L) adj += 2.0f
+        if (leadingDeadAir > 1_200L) adj -= 6.0f
+        else if (leadingDeadAir > 650L) adj -= 3.0f
+        if (midSentenceStart) adj -= 7.5f
+        if (fillerOpening) adj -= 4.5f
+        if (completeClosing) adj += 5.0f
+        if (danglingEnding) adj -= 7.0f
+
+        // Bonus if acoustic energy also confirms quiet lead-out rather than abrupt loud mid-word cut
+        if (rmsEnvelope.isNotEmpty() && windowMs > 0) {
+            val endBin = ((endMs - 80L).coerceAtLeast(0L) / windowMs).toInt().coerceIn(0, rmsEnvelope.lastIndex)
+            if (rmsEnvelope[endBin] < 0.14f && completeClosing) adj += 1.5f
+        }
+
+        return NarrativeScoreBreakdown(
+            hasDialogue = true,
+            leadingDeadAirMs = leadingDeadAir,
+            hasStrongOpening = strongOpening,
+            hasMidSentenceStart = midSentenceStart,
+            hasFillerOpening = fillerOpening,
+            hasCompleteClosing = completeClosing,
+            hasDanglingEnding = danglingEnding,
+            netAdjustment = adj.coerceIn(-16f, 12f)
+        )
+    }
 
     /**
      * Snaps AI/local start/end timestamps cleanly to complete Turkish sentence boundaries (terminal punctuation
@@ -713,13 +837,16 @@ object HighlightSelectionMath {
         }
 
         // First validate AI proposals strictly via ClipBoundaryValidator (AI priority over fallback)
+        // V4.8 gently rewards complete hook+payoff boundaries when re-ranking competing AI proposals.
         val aiCandidates = dedupedAi.map { p ->
             val reasonPrefix = if (p.hookType.isNotBlank()) "[${p.hookType}] " else ""
+            val narr = scoreNarrativeCompleteness(p.startMs, p.endMs, cues)
+            val adjScore = (p.score + narr.netAdjustment * 0.35f).coerceIn(30f, 99f)
             CandidateInterval(
                 title = p.title,
                 startMs = p.startMs,
                 endMs = p.endMs,
-                score = p.score,
+                score = adjScore,
                 reason = "$reasonPrefix${p.reason}",
                 source = aiLabel,
                 hookType = p.hookType

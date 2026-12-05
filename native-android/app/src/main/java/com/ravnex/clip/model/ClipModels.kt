@@ -514,7 +514,9 @@ data class SmartCropSettings(
     /** Max horizontal pan speed in normalized frame width/sec [0.18..0.75]. */
     val maxPanSpeedPerSec: Float = 0.42f,
     /** Adjustable webcam panel height/size ratio in gaming split/PiP [0.22..0.42]. */
-    val webcamScaleFraction: Float = 0.31f
+    val webcamScaleFraction: Float = 0.31f,
+    /** V4.8 Opt-in smart emphasis zoom on sustained vocal peaks (default OFF; bounded & face-safe). */
+    val smartEmphasisZoomEnabled: Boolean = false
 ) {
     fun withProfile(profile: TrackingProfile): SmartCropSettings =
         if (profile == TrackingProfile.CUSTOM) copy(trackingProfile = profile)
@@ -1197,7 +1199,11 @@ data class ExportedVideoInfo(
     val bitrateModeUsed: String = "VBR",
     val encoderBitrateNote: String = "",
     val asdBackendUsed: String = "",
-    val detectedContentLabel: String = ""
+    val detectedContentLabel: String = "",
+    /** V4.8 Post-render QC classification separating healthy MP4 vs quality warnings vs critical failure. */
+    val qcStatusLabel: String = "",
+    val qcWarnings: List<String> = emptyList(),
+    val ptsMonotonic: Boolean = true
 )
 
 data class ClipCandidate(
@@ -1311,6 +1317,8 @@ data class ExportConfig(
     val aiQualityProfile: com.ravnex.clip.ai.AiQualityProfile = com.ravnex.clip.ai.AiQualityProfile.BALANCED,
     val enhancement: EnhancementConfig = EnhancementConfig(),
     val generateSeoAndCover: Boolean = true,
+    /** V4.8 Selectable SEO output language (Turkish or English; defaults to Turkish). */
+    val seoLanguage: LanguageOption = LanguageOption.TURKISH,
     /** V4.5+ Explicit opt-in for sending short candidate video clips to Gemini Video Understanding API. */
     val allowCloudVideoUpload: Boolean = false,
     /** V4.5+ Optional user glossary terms (comma/newline separated) for Tor/Thor & proper-noun subtitle accuracy. */
