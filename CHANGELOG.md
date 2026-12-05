@@ -1,5 +1,23 @@
 # CHANGELOG — RAVNEX Clip
 
+## [4.8.0] (versionCode 51) — 2026-12-06 (`feature/ravnex-clip-v4.8-antigravity`)
+**Professional Production & Quality Güncellemesi (TEST APK — V4.5.2/V4.6.0/V4.7.0 ile aynı imza sertifikasıyla yerinde yükseltme uyumlu; fiziksel POCO X8 Pro onayı bekleniyor)**
+
+### P0 Zorunlu Düzeltmeler & İyileştirmeler
+- **Altyazı Başlangıç Zamanlaması & Ses PTS Eşitliği (`60fee9e`):** Yeni `SubtitleTimingEngine` ve `TimelineClockMapper` eklendi. 50 ms per-sample akustik RMS zarfıyla Whisper/Groq uzatılmış ilk kelime, konuşma öncesi erken kelime ve segment başlangıçları gerçek ses başlangıcına çekilirken sonraki kelimeler 0 ms bozulmadan korunur (`v47EarlyError=3000ms → v48Error=184ms`); derin sessizlik hayaletleri temizlenir, kısık sesli uzun konuşmalar korunur (`uncertainLowVadCuesPreserved`). `SubtitleParser.sliceForClip` ve `SubtitleLayoutMath.paginateCuesByPixelWidth` tüm satırlarda `cue.startMs == words.first().startMs` kilidini uygular; `AudioExtractor` `SEEK_TO_PREVIOUS_SYNC`, `actualAudioOriginMs`, `computeLeadingSilenceFrames` ve gürültü tabanı korumalı (`rms < 0.012`) DSP ile yükseltildi; `ClipRenderEngine` + `SubtitleRenderer` tek `SubtitleLayoutMath` doğruluk kaynağına bağlandı.
+- **Yönetmen OCR/UI Odağı, Daha Hızlı ASD Geçişi & Anlamlı Klip Bütünlüğü (`fd6704e`):** `ActiveSpeakerEstimator.planEditorialSpeakerTurns` baskın konuşmacı geçişlerinde tepkiyi hızlandırıp kısa gülüş histerezisini korur; `LayoutDirector.computeMeaningfulOcrClusterCenter` yüzsüz ekran/slayt çekimlerinde köşe filigranı ve gömülü altyazıyı eleyip UI metin kümesine odaklanır; `HighlightSelectionMath.scoreNarrativeCompleteness` giriş kancası, ölü sessizlik ve kapanış bütünlüğünü konuşmasız klipleri cezalandırmadan puanlar; `EditorialQualityGate` kaynak kusurları ile motor kusurlarını ayrı raporlar ve altyazı sınır denetimi yapar.
+
+### P1 Üretim Kalitesi İyileştirmeleri
+- **İsteğe Bağlı Akıllı Vurgu Yakınlaştırma & Render Sonrası QC (`fd6704e`, `3ed441f`):** `LayoutDirector.applySmartEmphasisZoom` (varsayılan KAPALI, ≥720p tek konuşmacı, ≤1.18x, yüz marjı + 3.5 sn bekleme); `MediaInspector.evaluatePostRenderQc` PTS monotonluğu, kaynak ses varlığı ve A/V sapmasını denetler (bozuk dosya sağlam MP4'ün üzerine yazılmaz, `ClipsScreen` `Kalite Uyarısı ⚠` rozetini kritik hatadan ayırır).
+- **Altyazı Bütünlüğü, Çift Dilli Tekrarsız SEO, Akıllı Kapak, Önbellek v48 & Temiz UI (`3ed441f`):** `SubtitleContextDisambiguator.verifyTimestampAndIdPreservation`; `SeoGenerator` Türkçe/İngilizce seçimi + `ensureUniqueBatchTitles` ile toplu başlık/kapak tekrarsızlığı; `CoverFrameExtractor.scoreCoverCandidate` (keskinlik + pozlama + göz-açık yüz + OCR kaçınma); `BoundedClipObservationCache` v48 (`rotationDegrees` + `enableOcr`); `StudioPreferencesStore` / `JobHistoryStore` kayıpsız ayar/geçmiş uyumu; `StudioScreen` temiz opt-in Akıllı Vurgu Yakınlaştırma + SEO Dili seçicisi.
+- **P2 Bilinçli Erteleme:** İsteğe bağlı sessizlik kesme ve intro/outro ekleme canlı Android MediaCodec A/V ekleme doğrulaması yapılamadığı için günlük üretim güvenilirliğini riske atmamak adına V4.8'de kapsam dışı bırakıldı.
+
+### Test & Derleme (`4b59b6f`)
+- `140/140` JVM birim testi PASS (`127` mevcut regresyon + `13` yeni V4.8 testi: `V48SubtitleTimingAndSyncTest` 7, `V48DirectorSelectionAndP1QualityTest` 6 — gerçek masaüstü FFmpeg 18 sn piksel-başlangıç ve 1080p 24/30/45/60 FPS `ffprobe` doğrulaması dahil).
+- `assembleDebug`, `assembleRelease`, `lintVitalRelease`, `aapt2`, `apksigner verify` (V4.5.2/V4.6.0/V4.7.0 ile birebir aynı sertifika `d8bb97d3...`), 8/8 V4.8 DEX sembol/ONNX kontrolü ve GitHub `artifacts/v4.8-antigravity` (`f181bb7`) `6/6 OK` yeniden indirme/birleştirme doğrulaması PASS.
+
+---
+
 ## [4.7.0] (versionCode 50) — 2026-12-05 (`feature/ravnex-clip-v4.7-antigravity`)
 **Director & Production Reliability Güncellemesi (TEST APK — V4.5.2 ve V4.6.0 ile aynı imza sertifikasıyla yerinde yükseltme uyumlu; fiziksel POCO X8 Pro onayı bekleniyor)**
 
