@@ -572,8 +572,8 @@ object SubtitleLayoutMath {
 
             pages.forEachIndexed { pIdx, pageWords ->
                 val pText = pageWords.joinToString(joinSep) { it.text }.trim()
-                val pStart = if (pIdx == 0) cue.startMs else pageWords.first().startMs
-                var pEnd = if (pIdx == pages.lastIndex) cue.endMs else pageWords.last().endMs.coerceAtLeast(pStart + 220L)
+                val pStart = if (pIdx == 0 && !cue.hasRealWordTimestamps) cue.startMs else pageWords.first().startMs
+                var pEnd = if (pIdx == pages.lastIndex && !cue.hasRealWordTimestamps) cue.endMs else pageWords.last().endMs.coerceAtLeast(pStart + 180L)
                 if (pIdx < pages.lastIndex) {
                     val nextPageStart = pages[pIdx + 1].first().startMs
                     val gap = nextPageStart - pEnd
@@ -584,7 +584,7 @@ object SubtitleLayoutMath {
                 if (isTranslatedOnly) {
                     out += SubtitleCue(
                         startMs = pStart,
-                        endMs = pEnd.coerceAtLeast(pStart + 200L),
+                        endMs = pEnd.coerceAtLeast(pStart + 180L),
                         text = cue.text,
                         translatedText = pText,
                         speakerLabel = cue.speakerLabel,
@@ -602,7 +602,7 @@ object SubtitleLayoutMath {
 
                     out += SubtitleCue(
                         startMs = pStart,
-                        endMs = pEnd.coerceAtLeast(pStart + 200L),
+                        endMs = pEnd.coerceAtLeast(pStart + 180L),
                         text = pText,
                         translatedText = pTranslated,
                         speakerLabel = cue.speakerLabel,
@@ -613,6 +613,32 @@ object SubtitleLayoutMath {
             }
         }
         return SubtitleParser.enforceNonOverlapping(out)
+    }
+
+    /**
+     * Single source of truth for active cue lookup across Preview, GPU Burn-In, and JVM tests.
+     * Strictly returns `null` before `cue.startMs` and after `cue.endMs` (zero pre-roll ghost display!).
+     */
+    fun findActiveCue(cues: List<SubtitleCue>, clipTimeMs: Long): SubtitleCue? =
+        cues.firstOrNull { clipTimeMs >= it.startMs && clipTimeMs <= it.endMs }
+
+    /**
+     * Single source of truth for active word index highlight across Preview, GPU Burn-In, and JVM tests:
+     *  - Disabled in `TRANSLATED_ONLY`, when `!cue.hasRealWordTimestamps`, or when animations are OFF.
+     *  - Strictly returns `-1` before `words.first().startMs` (never pre-highlights word 0 during silence!).
+     */
+    fun resolveActiveWordIndex(cue: SubtitleCue, style: SubtitleStyle, clipTimeMs: Long): Int {
+        if (!style.enabled || !cue.hasRealWordTimestamps || cue.words.isEmpty()) return -1
+        if (style.translationMode == TranslationDisplayMode.TRANSLATED_ONLY) return -1
+        val animOff = style.animation == SubtitleAnimation.NONE && !style.wordHighlightAnimation
+        val useWordAnim = !animOff && (style.wordHighlightAnimation ||
+            style.animation == SubtitleAnimation.WORD_HIGHLIGHT ||
+            style.animation == SubtitleAnimation.KARAOKE_POP)
+        if (!useWordAnim) return -1
+        if (clipTimeMs < cue.words.first().startMs) return -1
+        return cue.words.indexOfFirst { clipTimeMs in it.startMs..it.endMs }
+            .takeIf { it >= 0 }
+            ?: cue.words.indexOfLast { clipTimeMs >= it.startMs }.coerceAtLeast(-1)
     }
 
     /**
@@ -887,7 +913,7 @@ class SubtitleRenderer(var style: SubtitleStyle = SubtitleStyle()) {
     )
 
     fun findActiveCue(cues: List<SubtitleCue>, clipTimeMs: Long): SubtitleCue? =
-        cues.firstOrNull { clipTimeMs in it.startMs..it.endMs }
+        SubtitleLayoutMath.findActiveCue(cues, clipTimeMs)
 
     /**
      * Pre-paginates a clip's cues for [canvasWidth] × [canvasHeight] so EVERY cue renders cleanly
@@ -984,19 +1010,7 @@ class SubtitleRenderer(var style: SubtitleStyle = SubtitleStyle()) {
         val (primaryText, secondaryText) = resolveTexts(cue)
         if (primaryText.isBlank() && secondaryText.isBlank()) return
 
-        val animOff = style.animation == SubtitleAnimation.NONE && !style.wordHighlightAnimation
-        val useWordAnim = !animOff && (style.wordHighlightAnimation ||
-            style.animation == SubtitleAnimation.WORD_HIGHLIGHT ||
-            style.animation == SubtitleAnimation.KARAOKE_POP) &&
-            style.translationMode != TranslationDisplayMode.TRANSLATED_ONLY &&
-            cue.hasRealWordTimestamps
-
-        val activeWordIndex = if (useWordAnim && cue.words.isNotEmpty()) {
-            cue.words.indexOfFirst { clipTimeMs in it.startMs..it.endMs }
-                .takeIf { it >= 0 }
-                ?: cue.words.indexOfLast { clipTimeMs >= it.startMs }.coerceAtLeast(-1)
-        } else -1
-
+        val activeWordIndex = SubtitleLayoutMath.resolveActiveWordIndex(cue, style, clipTimeMs)
         val entryProgress = ((clipTimeMs - cue.startMs).coerceAtLeast(0L) / 140f).coerceIn(0f, 1f)
         val alphaMultiplier = if (style.animation == SubtitleAnimation.SOFT_FADE) entryProgress else 1f
         val speakerColorOverride = resolveHonestSpeakerColor(cue.speakerLabel)

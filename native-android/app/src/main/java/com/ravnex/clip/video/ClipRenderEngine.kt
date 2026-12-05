@@ -823,7 +823,7 @@ class ClipRenderEngine {
         try {
             ex.setDataSource(audioPath)
             ex.selectTrack(track)
-            ex.seekTo(startUs, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
+            ex.seekTo(startUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
             val buf = ByteBuffer.allocate(512 * 1024)
             val info = MediaCodec.BufferInfo()
             var lastPts = -1L
@@ -1290,16 +1290,8 @@ class ClipRenderEngine {
             } else null
             val hasBadge = !partBadgeLabel.isNullOrBlank()
             if (activeCue != null || hasBadge) {
-                val useWordAnim = activeCue != null &&
-                    activeCue.hasRealWordTimestamps &&
-                    subtitleRenderer.style.translationMode != com.ravnex.clip.model.TranslationDisplayMode.TRANSLATED_ONLY &&
-                    (subtitleRenderer.style.wordHighlightAnimation ||
-                        subtitleRenderer.style.animation == SubtitleAnimation.WORD_HIGHLIGHT ||
-                        subtitleRenderer.style.animation == SubtitleAnimation.KARAOKE_POP)
-                val activeWordIdx = if (useWordAnim && activeCue.words.isNotEmpty()) {
-                    activeCue.words.indexOfFirst { clipTimeMs in it.startMs..it.endMs }
-                        .takeIf { it >= 0 }
-                        ?: activeCue.words.indexOfLast { clipTimeMs >= it.startMs }.coerceAtLeast(-1)
+                val activeWordIdx = if (activeCue != null) {
+                    com.ravnex.clip.subtitle.SubtitleLayoutMath.resolveActiveWordIndex(activeCue, subtitleRenderer.style, clipTimeMs)
                 } else -1
                 val fadeBucket = if (activeCue != null && subtitleRenderer.style.animation == SubtitleAnimation.SOFT_FADE) {
                     ((clipTimeMs - activeCue.startMs).coerceAtLeast(0L) / 30L).coerceIn(0L, 5L)

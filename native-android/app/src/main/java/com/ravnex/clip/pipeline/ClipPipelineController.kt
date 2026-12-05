@@ -1178,7 +1178,42 @@ object ClipPipelineController {
                     runWarnings += "Kaynak süre/hariç tutma koşulları nedeniyle istenen ${cfg.clipCount} yerine ${baseHighlights.size} benzersiz klip seçilebildi (zorla tekrar doldurulmadı)."
                 }
 
-                // Step 3 (V4.5.2 / V4.6 Clip-Scoped 4-Mode Subtitle Processing):
+                // V4.8 P0: Acoustic Speech-Onset Subtitle Timing Alignment (fixes early first-word / leading-silence ghost text!).
+                // Reuses the already-computed 50 ms RMS envelope (zero extra decode pass), preserving accurate post-onset
+                // words untouched and updating SRT/VTT, preview, and burned MP4 from ONE single source of truth.
+                val audioForTiming = sharedAudio ?: cachedAudioAnalysis?.takeIf { it.first == src.fingerprint }?.second
+                if (globalCues.isNotEmpty() && audioForTiming != null && audioForTiming.rmsEnvelope.isNotEmpty()) {
+                    val timingReport = com.ravnex.clip.subtitle.SubtitleTimingEngine.realignEarlyOnsetsWithAudioVad(
+                        cues = globalCues,
+                        rmsEnvelope = audioForTiming.rmsEnvelope,
+                        windowMs = audioForTiming.windowMs,
+                        maxTimelineMs = src.durationMs,
+                        hasAudioSpeechEnergy = audioForTiming.hasSpeechEnergy
+                    )
+                    if (timingReport.hadAdjustments || timingReport.uncertainLowVadCuesPreserved > 0) {
+                        globalCues = timingReport.cues
+                        baseHighlights = baseHighlights.map { h ->
+                            h.copy(subtitles = SubtitleParser.sliceForClip(globalCues, h.startMs, h.endMs))
+                        }
+                        if (timingReport.summaryTr.isNotBlank()) {
+                            trInfo = "${trInfo.orEmpty()} · ${timingReport.summaryTr}".trim(' ', '·')
+                            com.ravnex.clip.storage.DiagnosticLogStore.record(
+                                appCtx,
+                                "SUBTITLE_TIMING",
+                                timingReport.summaryTr
+                            )
+                        }
+                        updateIfCurrent(jobSeq) {
+                            it.copy(
+                                globalSubtitles = globalCues,
+                                globalSubtitlesFingerprint = src.fingerprint,
+                                transcriptionInfo = trInfo
+                            )
+                        }
+                    }
+                }
+
+                // Step 3 (Clip-Scoped 4-Mode Subtitle Processing):
                 // Strictly respects SubtitleOutputMode (OFF / ORIGINAL_ONLY / TARGET_ONLY / DUAL_BILINGUAL):
                 //  - OFF: burns ZERO subtitles, skips polish & translation, leaves globalCues only for highlight/SEO.
                 //  - ORIGINAL_ONLY: runs offline disambiguation + optional Turkish polish; skips translation completely.

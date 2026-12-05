@@ -399,8 +399,14 @@ object SubtitleParser {
      *     while keeping valid short tail cues (`120..159 ms`, `160 ms`, `180 ms`, etc.) truncated to `clipDur`.
      *  5. Guarantees identical sanitized monotonic cue & word intervals for SRT, WebVTT, and GPU render!
      */
-    fun sliceForClip(globalCues: List<SubtitleCue>, clipStartMs: Long, clipEndMs: Long): List<SubtitleCue> {
-        val clipDur = clipEndMs - clipStartMs
+    fun sliceForClip(
+        globalCues: List<SubtitleCue>,
+        clipStartMs: Long,
+        clipEndMs: Long,
+        sourcePtsOriginMs: Long = 0L
+    ): List<SubtitleCue> {
+        val mapper = TimelineClockMapper(clipStartMs = clipStartMs, clipEndMs = clipEndMs, sourcePtsOriginMs = sourcePtsOriginMs)
+        val clipDur = mapper.clipDurationMs
         if (clipDur <= 0L || globalCues.isEmpty()) return emptyList()
 
         val sliced = globalCues.mapNotNull { cue ->
@@ -410,7 +416,12 @@ object SubtitleParser {
             val validSrcWords = cue.words.filter { it.text.isNotBlank() && it.startMs >= 0L && it.endMs > it.startMs }
                 .sortedWith(compareBy<SubtitleWord> { it.startMs }.thenBy { it.endMs })
             val srcStart = if (cue.startMs >= 0L && cue.endMs > cue.startMs) {
-                cue.startMs
+                if (cue.hasRealWordTimestamps && validSrcWords.isNotEmpty() && validSrcWords.first().startMs > cue.startMs + 60L) {
+                    // V4.8 P0: Never let a stale cue.startMs display ghost text before the first real word!
+                    validSrcWords.first().startMs
+                } else {
+                    cue.startMs
+                }
             } else if (validSrcWords.isNotEmpty()) {
                 validSrcWords.first().startMs
             } else {
@@ -427,15 +438,15 @@ object SubtitleParser {
             // 1. Check strict overlap with [clipStartMs, clipEndMs]
             if (srcEnd <= clipStartMs || srcStart >= clipEndMs) return@mapNotNull null
 
-            var relStart = (srcStart - clipStartMs).coerceIn(0L, clipDur)
-            var relEnd = (srcEnd - clipStartMs).coerceIn(relStart, clipDur)
+            var relStart = mapper.sourceToClipMs(srcStart).coerceIn(0L, clipDur)
+            var relEnd = mapper.sourceToClipMs(srcEnd).coerceIn(relStart, clipDur)
             if (relEnd <= relStart) return@mapNotNull null
 
             // 2. Intersect words strictly with [clipStartMs, clipEndMs] — drop reversed/outside/micro-sliver words
             val relWords = validSrcWords.mapNotNull { w ->
                 if (w.endMs <= clipStartMs || w.startMs >= clipEndMs) return@mapNotNull null
-                val ws = (w.startMs - clipStartMs).coerceIn(0L, clipDur)
-                val we = (w.endMs - clipStartMs).coerceIn(ws, clipDur)
+                val ws = mapper.sourceToClipMs(w.startMs).coerceIn(0L, clipDur)
+                val we = mapper.sourceToClipMs(w.endMs).coerceIn(ws, clipDur)
                 if (we - ws < MIN_WORD_VISIBLE_MS) return@mapNotNull null
                 SubtitleWord(text = w.text, startMs = ws, endMs = we)
             }
@@ -443,11 +454,16 @@ object SubtitleParser {
             // If original cue had word timings and ZERO valid words survived inside clip -> drop ghost sliver
             if (cue.words.isNotEmpty() && relWords.isEmpty()) return@mapNotNull null
 
-            // 3. Re-sync partial boundary cues cleanly WITHOUT EVER exceeding clipDur or fabricating time
+            // 3. Always lock word-timed cue onset to its first surviving real word (prevents pre-speech ghost text!),
+            //    and rebuild text cleanly when sliced mid-cue at a clip boundary.
             val isPartiallySliced = validSrcWords.isNotEmpty() && relWords.isNotEmpty() && relWords.size < validSrcWords.size
-            val syncedText = if (isPartiallySliced) {
+            if (relWords.isNotEmpty() && (isPartiallySliced || cue.hasRealWordTimestamps)) {
                 relStart = maxOf(relStart, relWords.first().startMs).coerceIn(0L, clipDur)
-                relEnd = minOf(relEnd, relWords.last().endMs).coerceIn(relStart, clipDur)
+                if (isPartiallySliced) {
+                    relEnd = minOf(relEnd, relWords.last().endMs).coerceIn(relStart, clipDur)
+                }
+            }
+            val syncedText = if (isPartiallySliced) {
                 relWords.joinToString(" ") { it.text }.replace(Regex("\\s+([,.!?;:…])"), "$1").trim()
             } else {
                 cue.text.trim()

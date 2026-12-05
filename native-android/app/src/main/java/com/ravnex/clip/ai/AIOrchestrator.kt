@@ -683,7 +683,7 @@ class AIOrchestrator(
                         val obj = runCatching { JSONObject(raw) }.getOrNull()
                         val detectedLang = obj?.optString("language")?.takeIf { it.isNotBlank() }
                             ?: if (language == "auto") "tr" else language
-                        val cues = SubtitleParser.parseWhisperVerboseJson(raw, chunk.offsetMs)
+                        val cues = SubtitleParser.parseWhisperVerboseJson(raw, chunk.actualAudioOriginMs)
                         recordUsage(Task.TRANSCRIPTION, p, model, true, "${cues.size} satır ($detectedLang)")
                         return TranscriptionResult(cues, p, model, detectedLang)
                     } catch (e: ApiException) {
@@ -723,7 +723,7 @@ class AIOrchestrator(
                         val raw = executeWithTransientRetry(p, model) {
                             callGemini(base, key, model, prompt, emptyList(), mime to b64)
                         }
-                        val cues = SubtitleParser.parseLlmTranscriptJson(raw, chunk.offsetMs)
+                        val cues = SubtitleParser.parseLlmTranscriptJson(raw, chunk.actualAudioOriginMs)
                         recordUsage(Task.TRANSCRIPTION, p, model, true, "${cues.size} satır")
                         return TranscriptionResult(cues, p, model, if (language == "auto") "tr" else language)
                     } catch (e: ApiException) {

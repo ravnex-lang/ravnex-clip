@@ -14,7 +14,9 @@ import kotlin.math.sqrt
 data class AudioChunk(
     val file: File,
     val offsetMs: Long,
-    val durationMs: Long
+    val durationMs: Long,
+    /** Exact source-timeline ms of sample 0 inside [file] (equals offsetMs unless source audio started later). */
+    val actualAudioOriginMs: Long = offsetMs
 )
 
 data class AudioAnalysisResult(
@@ -35,6 +37,21 @@ object AudioExtractor {
 
     private const val TAG = "AudioExtractor"
     private const val TIMEOUT_US = 10_000L
+
+    /**
+     * Pure JVM-testable leading silence frame calculation when first accepted audio PTS starts after [windowStartUs].
+     * Prevents audio from shifting earlier relative to video/subtitle clock when source audio has a non-zero PTS start!
+     */
+    fun computeLeadingSilenceFrames(
+        firstAudioPtsUs: Long,
+        windowStartUs: Long,
+        sampleRate: Int,
+        maxPadMs: Long = 10_000L
+    ): Int {
+        val gapUs = (firstAudioPtsUs - windowStartUs).coerceIn(0L, maxPadMs * 1000L)
+        if (gapUs < 15_000L || sampleRate <= 0) return 0
+        return ((gapUs.toDouble() * sampleRate) / 1_000_000.0).toInt().coerceAtLeast(0)
+    }
 
     /**
      * Extracts audio track(s) from [sourcePath] into one or more compact M4A files (< maxChunkDurationMs each).
@@ -78,8 +95,13 @@ object AudioExtractor {
         while (offset < totalDur) {
             val end = (offset + maxChunkDurationMs).coerceAtMost(totalDur)
             val chunkFile = File(outDir, "asr_chunk_${System.currentTimeMillis()}_${idx}.m4a")
+            var originMs = offset
             val ok = if (isAac) {
-                copyAacSegmentToM4a(sourcePath, audioTrack, offset * 1000L, end * 1000L, chunkFile)
+                val firstAbsUs = copyAacSegmentToM4a(sourcePath, audioTrack, offset * 1000L, end * 1000L, chunkFile)
+                if (firstAbsUs >= 0L) {
+                    originMs = (firstAbsUs / 1000L).coerceAtLeast(offset)
+                    true
+                } else false
             } else {
                 transcodeSegmentToAacM4a(sourcePath, audioTrack, offset * 1000L, end * 1000L, chunkFile, 48_000)
             }
@@ -89,12 +111,12 @@ object AudioExtractor {
                     val compact = File(outDir, "asr_compact_${System.currentTimeMillis()}_${idx}.m4a")
                     if (transcodeSegmentToAacM4a(sourcePath, audioTrack, offset * 1000L, end * 1000L, compact, 48_000)) {
                         chunkFile.delete()
-                        chunks += AudioChunk(compact, offset, end - offset)
+                        chunks += AudioChunk(compact, offset, end - offset, actualAudioOriginMs = offset)
                     } else {
-                        chunks += AudioChunk(chunkFile, offset, end - offset)
+                        chunks += AudioChunk(chunkFile, offset, end - offset, actualAudioOriginMs = originMs)
                     }
                 } else {
-                    chunks += AudioChunk(chunkFile, offset, end - offset)
+                    chunks += AudioChunk(chunkFile, offset, end - offset, actualAudioOriginMs = originMs)
                 }
             } else {
                 chunkFile.delete()
@@ -107,13 +129,18 @@ object AudioExtractor {
         return chunks
     }
 
+    /**
+     * Copies raw AAC frames in `[startUs, endUs]` into an M4A starting at PTS 0, returning the exact
+     * source-timeline microsecond timestamp of the first written audio sample (or `-1L` on failure)
+     * so Whisper/Gemini ASR timestamps anchor 1:1 to the source video even with non-zero audio PTS starts!
+     */
     private fun copyAacSegmentToM4a(
         sourcePath: String,
         audioTrack: Int,
         startUs: Long,
         endUs: Long,
         outFile: File
-    ): Boolean {
+    ): Long {
         val extractor = MediaExtractor()
         var muxer: MediaMuxer? = null
         var muxerStarted = false
@@ -121,7 +148,7 @@ object AudioExtractor {
             extractor.setDataSource(sourcePath)
             val fmt = extractor.getTrackFormat(audioTrack)
             extractor.selectTrack(audioTrack)
-            extractor.seekTo(startUs, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
+            extractor.seekTo(startUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
 
             muxer = MediaMuxer(outFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
             val muxTrack = muxer.addTrack(fmt)
@@ -130,6 +157,7 @@ object AudioExtractor {
 
             val buf = ByteBuffer.allocate(512 * 1024)
             val info = MediaCodec.BufferInfo()
+            var firstWrittenAbsPtsUs = -1L
             var lastPts = -1L
             var count = 0
             while (true) {
@@ -137,7 +165,8 @@ object AudioExtractor {
                 val ts = extractor.sampleTime
                 if (size < 0 || ts < 0 || ts > endUs) break
                 if (ts >= startUs) {
-                    val shifted = (ts - startUs).coerceAtLeast(if (lastPts >= 0) lastPts + 1 else 0L)
+                    if (firstWrittenAbsPtsUs < 0L) firstWrittenAbsPtsUs = ts
+                    val shifted = (ts - firstWrittenAbsPtsUs).coerceAtLeast(if (lastPts >= 0) lastPts + 1 else 0L)
                     info.set(0, size, shifted, 0)
                     muxer.writeSampleData(muxTrack, buf, info)
                     lastPts = shifted
@@ -147,10 +176,10 @@ object AudioExtractor {
             }
             muxer.stop()
             muxerStarted = false
-            count > 0
+            if (count > 0) firstWrittenAbsPtsUs else -1L
         } catch (e: Exception) {
             Log.w(TAG, "AAC copy failed: ${e.message}")
-            false
+            -1L
         } finally {
             runCatching { if (muxerStarted) muxer?.stop() }
             runCatching { muxer?.release() }
@@ -222,6 +251,7 @@ object AudioExtractor {
             var encoderEosQueued = false
             var encoderDone = false
             var pcmSamplesWritten = 0L
+            var hasPaddedLeadingGap = false
             var lastMuxPts = -1L
             var lastProgressMs = System.currentTimeMillis()
             var decEmptyAfterInputTicks = 0
@@ -262,6 +292,38 @@ object AudioExtractor {
                         val eos = (decInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
                         val decBuf = decoder.getOutputBuffer(outIdx)
                         if (decBuf != null && decInfo.size > 0 && decInfo.presentationTimeUs >= startUs) {
+                            // V4.8 P0: Preserve exact A/V/subtitle origin when source audio starts after startUs!
+                            if (!hasPaddedLeadingGap) {
+                                hasPaddedLeadingGap = true
+                                val padFrames = computeLeadingSilenceFrames(decInfo.presentationTimeUs, startUs, sampleRate)
+                                if (padFrames > 0) {
+                                    var remainingPadBytes = padFrames * outChannels * 2
+                                    val zeroBlock = ByteArray(minOf(remainingPadBytes, 4096))
+                                    while (remainingPadBytes > 0 && !aborted) {
+                                        if (isCancelled() || System.currentTimeMillis() - lastProgressMs > stallTimeoutMs) {
+                                            aborted = true
+                                            break
+                                        }
+                                        val encInIdx = encoder.dequeueInputBuffer(TIMEOUT_US)
+                                        if (encInIdx >= 0) {
+                                            val encInBuf = encoder.getInputBuffer(encInIdx)!!
+                                            encInBuf.clear()
+                                            val chunk = minOf(encInBuf.remaining(), minOf(zeroBlock.size, remainingPadBytes))
+                                            encInBuf.put(zeroBlock, 0, chunk)
+                                            val ptsUs = (pcmSamplesWritten * 1_000_000L) / sampleRate
+                                            encoder.queueInputBuffer(encInIdx, 0, chunk, ptsUs, 0)
+                                            pcmSamplesWritten += chunk / (2 * outChannels)
+                                            remainingPadBytes -= chunk
+                                            lastProgressMs = System.currentTimeMillis()
+                                        }
+                                        val drained = drainAacEncoder(encoder, encInfo, muxer, { fmt ->
+                                            muxTrack = muxer.addTrack(fmt); muxer.start(); muxerStarted = true
+                                        }, { muxTrack }, { muxerStarted }, { p -> lastMuxPts = p }, { lastMuxPts }, { encoderDone = true })
+                                        if (drained) lastProgressMs = System.currentTimeMillis()
+                                    }
+                                }
+                            }
+
                             decBuf.position(decInfo.offset)
                             decBuf.limit(decInfo.offset + decInfo.size)
                             val pcm = ByteArray(decInfo.size)
@@ -402,7 +464,10 @@ object AudioExtractor {
     }
 
     /**
-     * Local PCM Speech-Safe Audio Cleaner, Broadcast Leveler & Soft-Knee Limiter.
+     * Local PCM Speech-Safe Audio Cleaner, Broadcast Leveler & Soft-Knee Limiter (V4.8 P1):
+     *  - `ORIGINAL_PASSTHROUGH` at 0 dB is strictly bit-identical (zero alteration!).
+     *  - Strict silence noise-floor gate (`rms < 0.012`) NEVER artificially amplifies quiet room noise/hiss.
+     *  - Smooth sub-block envelope leveling in `BALANCED_BROADCAST` keeps peak strictly `<= 0.95` with zero pumping.
      */
     internal fun applyAudioDspInPlace(
         pcm: ByteArray,
@@ -447,14 +512,14 @@ object AudioExtractor {
         val isClarity = mode == com.ravnex.clip.model.AudioProcessMode.SPEECH_CLARITY_DENOISE
         val isBroadcast = mode == com.ravnex.clip.model.AudioProcessMode.BALANCED_BROADCAST
 
-        val autoGain = when {
+        // Strict silence noise-floor guard: NEVER boost silent/near-silent hiss (< 0.012 RMS)!
+        val targetAutoGain = when {
+            rms < 0.012 -> if (isClarity) 0.55 else if (isBroadcast) 0.72 else 1.0
             isClarity && rms < 0.018 -> 0.58
-            isBroadcast && rms < 0.015 -> 0.72
             isBroadcast && rms >= 0.015 -> (0.158 / rms).coerceIn(0.85, 1.85)
             rms in 0.025..0.15 -> (0.16 / rms).coerceIn(1.0, 1.65)
             else -> 1.0
         }
-        val totalGain = autoGain * userGain
 
         val knee = if (isBroadcast) 0.78 else 0.82
         val ceiling = if (isBroadcast) 0.95 else 0.96
@@ -463,6 +528,8 @@ object AudioExtractor {
         var hpPrevOut = 0.0
         var presencePrev = 0.0
         val hpAlpha = if (isBroadcast) 0.990 else 0.985
+        var smoothedGain = targetAutoGain * userGain
+        val smoothAlpha = 0.008 // gentle attack/release avoiding abrupt transitions inside mixed silence/speech blocks
 
         for (i in 0 until count) {
             val s = (buf.getShort(i * 2) / 32768.0) - dc
@@ -476,7 +543,18 @@ object AudioExtractor {
                     y + hiDelta * 0.10
                 } else y
             } else s
-            val centered = filtered * totalGain
+            if (isBroadcast && (i and 255) == 0) {
+                val blkEnd = minOf(count, i + 256)
+                var blkSq = 0.0
+                for (k in i until blkEnd) {
+                    val bv = (buf.getShort(k * 2) / 32768.0) - dc
+                    blkSq += bv * bv
+                }
+                val blkRms = sqrt(blkSq / (blkEnd - i).coerceAtLeast(1))
+                val blkAuto = if (blkRms < 0.012) 0.72 else targetAutoGain
+                smoothedGain = smoothedGain * (1.0 - smoothAlpha * 16.0) + (blkAuto * userGain) * (smoothAlpha * 16.0)
+            }
+            val centered = filtered * smoothedGain
             val absN = kotlin.math.abs(centered)
             val finalNorm = if (absN > knee) {
                 val excess = (absN - knee) / head
@@ -490,18 +568,19 @@ object AudioExtractor {
     }
 
     /**
-     * Fast on-device PCM RMS envelope + pause boundary detector for offline intelligent highlight cutting.
-     * V4.7: Adds real progress reporting, cooperative cancellation, and stall watchdog!
+     * Fast on-device 50 ms PCM RMS envelope + pause boundary detector for BOTH highlight cutting
+     * AND V4.8 P0 acoustic subtitle speech-onset alignment (zero extra decode pass!).
      */
     fun analyzeAudioEnergy(
         sourcePath: String,
         durationMs: Long,
-        windowMs: Int = 250,
+        windowMs: Int = 50,
         onProgress: (Float) -> Unit = {},
         isCancelled: () -> Boolean = { false },
         stallTimeoutMs: Long = 25_000L
     ): AudioAnalysisResult {
-        val totalWindows = ((durationMs / windowMs).toInt() + 1).coerceIn(1, 24_000)
+        val safeWinMs = windowMs.coerceIn(20, 500)
+        val totalWindows = ((durationMs / safeWinMs).toInt() + 1).coerceIn(1, 160_000)
         val sumSq = DoubleArray(totalWindows)
         val counts = IntArray(totalWindows)
         val durUs = (durationMs * 1000L).coerceAtLeast(1_000L)
@@ -518,10 +597,13 @@ object AudioExtractor {
             }
             if (audioTrack < 0) {
                 onProgress(1f)
-                return AudioAnalysisResult(windowMs, FloatArray(totalWindows), emptyList(), false)
+                return AudioAnalysisResult(safeWinMs, FloatArray(totalWindows), emptyList(), false)
             }
             val fmt = extractor.getTrackFormat(audioTrack)
             val mime = fmt.getString(MediaFormat.KEY_MIME)!!
+            val sampleRate = if (fmt.containsKey(MediaFormat.KEY_SAMPLE_RATE)) fmt.getInteger(MediaFormat.KEY_SAMPLE_RATE).coerceAtLeast(8000) else 44100
+            val channels = if (fmt.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) fmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceIn(1, 8) else 1
+            val samplesPerMs = (sampleRate * channels) / 1000.0
             extractor.selectTrack(audioTrack)
 
             decoder = MediaCodec.createDecoderByType(mime)
@@ -532,7 +614,7 @@ object AudioExtractor {
             var inputDone = false
             var outputDone = false
             var steps = 0
-            val maxSteps = 200_000
+            val maxSteps = 220_000
             var lastProgressMs = System.currentTimeMillis()
             var lastReportedFrac = 0f
 
@@ -567,20 +649,18 @@ object AudioExtractor {
                     if (buf != null && info.size >= 2) {
                         buf.position(info.offset)
                         buf.limit(info.offset + info.size)
-                        val wIdx = ((info.presentationTimeUs / 1000L) / windowMs).toInt().coerceIn(0, totalWindows - 1)
+                        val baseMs = info.presentationTimeUs / 1000.0
                         val shortBuf = buf.slice().order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
                         val sampleCount = shortBuf.remaining()
-                        var localSq = 0.0
                         var s = 0
-                        var sampled = 0
                         while (s < sampleCount) {
                             val v = shortBuf.get(s) / 32768.0
-                            localSq += v * v
-                            sampled++
+                            val sampleMs = baseMs + (s / samplesPerMs)
+                            val wIdx = (sampleMs / safeWinMs).toInt().coerceIn(0, totalWindows - 1)
+                            sumSq[wIdx] += v * v
+                            counts[wIdx] += 1
                             s += 4
                         }
-                        sumSq[wIdx] += localSq
-                        counts[wIdx] += sampled
                         val frac = (info.presentationTimeUs.toFloat() / durUs.toFloat()).coerceIn(0f, 0.99f)
                         if (frac - lastReportedFrac >= 0.03f) {
                             lastReportedFrac = frac
@@ -616,18 +696,21 @@ object AudioExtractor {
         }
 
         val pauses = mutableListOf<Long>()
+        val minPauseBins = (150 / safeWinMs).coerceAtLeast(1)
         var inPause = false
         var pauseStartIdx = 0
         for (i in rms.indices) {
             if (rms[i] < 0.22f) {
                 if (!inPause) { inPause = true; pauseStartIdx = i }
             } else if (inPause) {
-                val mid = ((pauseStartIdx + i) / 2) * windowMs.toLong()
-                pauses += mid
+                if (i - pauseStartIdx >= minPauseBins) {
+                    val mid = ((pauseStartIdx + i) / 2) * safeWinMs.toLong()
+                    pauses += mid
+                }
                 inPause = false
             }
         }
-        return AudioAnalysisResult(windowMs, rms, pauses, hasEnergy)
+        return AudioAnalysisResult(safeWinMs, rms, pauses, hasEnergy)
     }
 
     /**
