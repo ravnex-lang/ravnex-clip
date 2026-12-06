@@ -258,4 +258,24 @@ object StudioPreferencesStore {
             autoPublishEnabled = o.optBoolean("autoPublishEnabled", false)
         )
     }
+
+    /** V4.9.2 A12: Opt-in cold-start logo animation (default strictly FALSE — fast launch by default). */
+    fun isSplashIntroEnabled(context: Context): Boolean =
+        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getBoolean("v492_splash_intro_enabled", false)
+
+    fun setSplashIntroEnabled(context: Context, enabled: Boolean) {
+        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit().putBoolean("v492_splash_intro_enabled", enabled).apply()
+    }
+
+    /** V4.9.2 A12: Opt-in subtle completion tone (default strictly FALSE; honors silent/vibrate/DND). */
+    fun isSubtleSoundsEnabled(context: Context): Boolean =
+        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getBoolean("v492_subtle_sounds_enabled", false)
+
+    fun setSubtleSoundsEnabled(context: Context, enabled: Boolean) {
+        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit().putBoolean("v492_subtle_sounds_enabled", enabled).apply()
+    }
 }

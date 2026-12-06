@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="conflict_banner_title">Conflit de réglages détecté</string>
+    <string name="conflict_fix_button">Corriger en 1 clic</string>
+    <string name="nav_ai_center">Centre IA</string>
+    <string name="nav_clips_v2">Clips (%1$d)</string>
+    <string name="nav_publish">Publier</string>
+    <string name="nav_settings_v2">Réglages</string>
+    <string name="nav_studio_v2">Studio</string>
+    <string name="publish_calendar_section">Calendrier &amp; File d\'approbation</string>
+    <string name="publish_editors_section">Éditeurs externes (L1 · L2 · L3)</string>
+    <string name="publish_oauth_section">Compte social &amp; YouTube OAuth PKCE</string>
+    <string name="publish_tab_subtitle">OAuth, calendrier de publication, file d\'approbation et éditeurs externes</string>
+    <string name="publish_tab_title">Centre de publication &amp; éditeurs</string>
+    <string name="settings_perf_benchmark_title">Performances &amp; Télémétrie</string>
+    <string name="settings_polish_section">Expérience visuelle &amp; effets</string>
+    <string name="settings_splash_intro_label">Animation du logo au démarrage (DÉSACTIVÉ)</string>
+    <string name="settings_subtle_sounds_label">Son discret de fin (DÉSACTIVÉ)</string>
+    <string name="studio_search_hint">Rechercher un réglage (Alt 2, filigrane, 4K…)</string>
+    <string name="studio_section_audio_video">Audio &amp; Vidéo</string>
+    <string name="studio_section_brand_watermark">Marque &amp; Filigrane</string>
+    <string name="studio_section_content_director">Contenu &amp; Réalisateur</string>
+    <string name="studio_section_engine">Moteur &amp; IA</string>
+    <string name="studio_section_seo_cover">SEO, Miniature &amp; Export</string>
+    <string name="studio_section_subtitles_alt2">Sous-titres &amp; Alt 2</string>
+    <string name="studio_section_webcam_roi">Webcam &amp; ROI manuel</string>
+    <string name="watermark_independent_note">Fonctionne même si les sous-titres sont désactivés · Par défaut DÉSACTIVÉ</string>
+    <string name="watermark_standalone_cta">Modifier le filigrane (Aperçu)</string>
+</resources>

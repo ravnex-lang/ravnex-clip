@@ -11,6 +11,7 @@ import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
@@ -19,6 +20,7 @@ import androidx.compose.material.icons.automirrored.rounded.List
 import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -202,6 +204,29 @@ class MainActivity : ComponentActivity() {
                         )
                     }
 
+                    val reducedMotion = remember {
+                        runCatching {
+                            android.provider.Settings.Global.getFloat(
+                                contentResolver,
+                                android.provider.Settings.Global.ANIMATOR_DURATION_SCALE,
+                                1f
+                            ) == 0f
+                        }.getOrDefault(false)
+                    }
+                    var showSplashOverlay by remember {
+                        mutableStateOf(
+                            !reducedMotion &&
+                                com.ravnex.clip.storage.StudioPreferencesStore.isSplashIntroEnabled(applicationContext)
+                        )
+                    }
+                    LaunchedEffect(showSplashOverlay) {
+                        if (showSplashOverlay) {
+                            delay(550L)
+                            showSplashOverlay = false
+                        }
+                    }
+
+                    Box(modifier = Modifier.fillMaxSize()) {
                     Scaffold(
                         containerColor = RavnexColors.Background,
                         bottomBar = {
@@ -213,17 +238,26 @@ class MainActivity : ComponentActivity() {
                                     ids.size
                                 }
                                 val tabs = listOf(
-                                    Triple(com.ravnex.clip.i18n.appStr(R.string.nav_studio), Icons.Rounded.PlayArrow, 0),
-                                    Triple(com.ravnex.clip.i18n.appStr(R.string.nav_clips_count, totalClips), Icons.AutoMirrored.Rounded.List, 1),
-                                    Triple(com.ravnex.clip.i18n.appStr(R.string.nav_accounts), Icons.Rounded.AccountCircle, 2),
-                                    Triple(com.ravnex.clip.i18n.appStr(R.string.nav_settings), Icons.Rounded.Settings, 3)
+                                    Triple(com.ravnex.clip.i18n.appStr(R.string.nav_studio_v2), Icons.Rounded.PlayArrow, 0),
+                                    Triple(com.ravnex.clip.i18n.appStr(R.string.nav_clips_v2, totalClips), Icons.AutoMirrored.Rounded.List, 1),
+                                    Triple(com.ravnex.clip.i18n.appStr(R.string.nav_ai_center), Icons.Rounded.AccountCircle, 2),
+                                    Triple(com.ravnex.clip.i18n.appStr(R.string.nav_publish), Icons.Rounded.Share, 3),
+                                    Triple(com.ravnex.clip.i18n.appStr(R.string.nav_settings_v2), Icons.Rounded.Settings, 4)
                                 )
                                 tabs.forEach { (label, icon, idx) ->
                                     NavigationBarItem(
                                         selected = activeTab == idx,
                                         onClick = { activeTab = idx },
                                         icon = { Icon(icon, contentDescription = label) },
-                                        label = { Text(label, fontSize = 11.sp, maxLines = 1) },
+                                        label = {
+                                            Text(
+                                                text = label,
+                                                fontSize = 10.sp,
+                                                maxLines = 1,
+                                                softWrap = false,
+                                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                                            )
+                                        },
                                         colors = NavigationBarItemDefaults.colors(
                                             selectedIconColor = Color.White,
                                             selectedTextColor = RavnexColors.Accent,
@@ -236,15 +270,6 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                     ) { padding ->
-                        val reducedMotion = remember {
-                            runCatching {
-                                android.provider.Settings.Global.getFloat(
-                                    contentResolver,
-                                    android.provider.Settings.Global.ANIMATOR_DURATION_SCALE,
-                                    1f
-                                ) == 0f
-                            }.getOrDefault(false)
-                        }
                         var showPublishQueueDialog by remember { mutableStateOf(false) }
                         if (showPublishQueueDialog) {
                             com.ravnex.clip.ui.SocialPublishQueueDialog(onDismiss = { showPublishQueueDialog = false })
@@ -280,7 +305,7 @@ class MainActivity : ComponentActivity() {
                                             com.ravnex.clip.social.PublicationQueueStore.upsert(applicationContext, draft)
                                         }
                                         ClipPipelineController.postToast("${selectedClips.size} klip Yayın Kuyruğu'na eklendi (onay bekliyor) ✓")
-                                        showPublishQueueDialog = true
+                                        activeTab = 3
                                     }
                                 )
                                 2 -> AccountsScreen(
@@ -288,7 +313,12 @@ class MainActivity : ComponentActivity() {
                                     oauthRefreshTick = oauthRefreshTick,
                                     onNavigateToClips = { activeTab = 1 }
                                 )
-                                3 -> SettingsScreen(
+                                3 -> com.ravnex.clip.ui.PublishHubScreen(
+                                    state = state,
+                                    oauthRefreshTick = oauthRefreshTick,
+                                    onNavigateToClips = { activeTab = 1 }
+                                )
+                                4 -> SettingsScreen(
                                     onImportBackupJson = {
                                         pickBackupLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
                                     },
@@ -300,6 +330,26 @@ class MainActivity : ComponentActivity() {
                             }
                             }
                         }
+                    }
+                    // Opt-in Cold-Start Brand Logo Reveal (default OFF, respects system reduced-motion!)
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = showSplashOverlay,
+                        exit = androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(220))
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(RavnexColors.Background),
+                            contentAlignment = androidx.compose.ui.Alignment.Center
+                        ) {
+                            androidx.compose.foundation.layout.Column(
+                                horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally
+                            ) {
+                                Text("RAVNEX CLIP", color = RavnexColors.TextPrimary, fontSize = 28.sp, fontWeight = FontWeight.Black)
+                                Text("Autonomous Local AI Studio · v${BuildConfig.VERSION_NAME}", color = RavnexColors.Accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
                     }
                 }
             }
@@ -321,24 +371,37 @@ class MainActivity : ComponentActivity() {
     private fun handleIncomingIntent(intent: Intent?) {
         if (intent == null) return
 
-        // 1. OpenRouter OAuth 2.0 PKCE callback: ravnexclip://oauth/openrouter?code=...&state=... (strict path + CSRF state check!)
+        // 1. OAuth 2.0 PKCE callbacks: ravnexclip://oauth/openrouter or ravnexclip://oauth/youtube (strict path + CSRF state check!)
         val data: Uri? = intent.data
         if (intent.action == Intent.ACTION_VIEW && data?.scheme == "ravnexclip" && data.host == "oauth") {
-            if (data.path == "/openrouter" && !data.getQueryParameter("code").isNullOrBlank()) {
-                activeTab = 2
-                lifecycleScope.launch {
-                    val result = withContext(Dispatchers.IO) {
-                        runCatching { OAuthPkceManager(ApiKeyStore(applicationContext)).exchangeOpenRouterCallback(data) }
+            when (data.path) {
+                "/openrouter" -> if (!data.getQueryParameter("code").isNullOrBlank()) {
+                    activeTab = 2
+                    lifecycleScope.launch {
+                        val result = withContext(Dispatchers.IO) {
+                            runCatching { OAuthPkceManager(ApiKeyStore(applicationContext)).exchangeOpenRouterCallback(data) }
+                        }
+                        result.onSuccess {
+                            oauthRefreshTick++
+                            ClipPipelineController.postToast("OpenRouter hesabınız OAuth PKCE ile bağlandı ✓")
+                        }.onFailure { e ->
+                            ClipPipelineController.postToast("OpenRouter girişi başarısız: ${e.message}")
+                        }
                     }
-                    result.onSuccess {
+                } else {
+                    ClipPipelineController.postToast("Geçersiz veya eksik OpenRouter OAuth yanıtı reddedildi.")
+                }
+                "/youtube" -> {
+                    activeTab = 3
+                    lifecycleScope.launch {
+                        val outcome = withContext(Dispatchers.IO) {
+                            com.ravnex.clip.social.SocialOAuthManager.handleCallbackUri(data, ApiKeyStore(applicationContext))
+                        }
                         oauthRefreshTick++
-                        ClipPipelineController.postToast("OpenRouter hesabınız OAuth PKCE ile bağlandı ✓")
-                    }.onFailure { e ->
-                        ClipPipelineController.postToast("OpenRouter girişi başarısız: ${e.message}")
+                        ClipPipelineController.postToast(outcome.messageTr)
                     }
                 }
-            } else {
-                ClipPipelineController.postToast("Geçersiz veya eksik OAuth geri dönüş bağlantısı reddedildi.")
+                else -> ClipPipelineController.postToast("Geçersiz veya bilinmeyen OAuth geri dönüş yolu reddedildi.")
             }
             return
         }

@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="conflict_banner_title">Einstellungskonflikt erkannt</string>
+    <string name="conflict_fix_button">Mit 1 Tipp beheben</string>
+    <string name="nav_ai_center">KI-Center</string>
+    <string name="nav_clips_v2">Clips (%1$d)</string>
+    <string name="nav_publish">Veröff.</string>
+    <string name="nav_settings_v2">Optionen</string>
+    <string name="nav_studio_v2">Studio</string>
+    <string name="publish_calendar_section">Veröffentlichungskalender &amp; Warteschlange</string>
+    <string name="publish_editors_section">Externe Editoren (L1 · L2 · L3)</string>
+    <string name="publish_oauth_section">Soziales Konto &amp; YouTube OAuth PKCE</string>
+    <string name="publish_tab_subtitle">OAuth, Veröffentlichungskalender, Freigabe-Warteschlange &amp; externe Editoren</string>
+    <string name="publish_tab_title">Veröffentlichungs- &amp; Editor-Hub</string>
+    <string name="settings_perf_benchmark_title">Leistungs- &amp; Telemetriebericht</string>
+    <string name="settings_polish_section">Visuelle Effekte &amp; Optionen</string>
+    <string name="settings_splash_intro_label">Start-Logo-Animation (Standard AUS)</string>
+    <string name="settings_subtle_sounds_label">Dezenter Abschlusston (Standard AUS)</string>
+    <string name="studio_search_hint">Einstellungen suchen (Alt 2, Wasserzeichen, 4K…)</string>
+    <string name="studio_section_audio_video">Audio &amp; Video</string>
+    <string name="studio_section_brand_watermark">Marke &amp; Wasserzeichen</string>
+    <string name="studio_section_content_director">Inhalt &amp; Regie</string>
+    <string name="studio_section_engine">Verarbeitung &amp; KI</string>
+    <string name="studio_section_seo_cover">SEO, Cover &amp; Export</string>
+    <string name="studio_section_subtitles_alt2">Untertitel &amp; Alt 2</string>
+    <string name="studio_section_webcam_roi">Webcam &amp; Manueller ROI</string>
+    <string name="watermark_independent_note">Funktioniert auch bei deaktivierten Untertiteln · Standard AUS</string>
+    <string name="watermark_standalone_cta">Wasserzeichen bearbeiten (Live)</string>
+</resources>

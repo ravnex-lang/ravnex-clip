@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="conflict_banner_title">تم اكتشاف تعارض في الإعدادات</string>
+    <string name="conflict_fix_button">إصلاح بنقرة واحدة</string>
+    <string name="nav_ai_center">مركز AI</string>
+    <string name="nav_clips_v2">المقاطع (%1$d)</string>
+    <string name="nav_publish">النشر</string>
+    <string name="nav_settings_v2">الإعدادات</string>
+    <string name="nav_studio_v2">الاستوديو</string>
+    <string name="publish_calendar_section">تقويم النشر وقائمة الموافقة</string>
+    <string name="publish_editors_section">المحررات الخارجية (L1 · L2 · L3)</string>
+    <string name="publish_oauth_section">حساب التواصل و YouTube OAuth PKCE</string>
+    <string name="publish_tab_subtitle">ربط OAuth وتقويم النشر وقائمة الموافقة والمحررات الخارجية</string>
+    <string name="publish_tab_title">مركز النشر والمحررات الخارجية</string>
+    <string name="settings_perf_benchmark_title">ملخص الأداء والقياسات</string>
+    <string name="settings_polish_section">المؤثرات البصرية الاختيارية</string>
+    <string name="settings_splash_intro_label">حركة الشعار عند البدء (متوقف)</string>
+    <string name="settings_subtle_sounds_label">نغمة إتمام خفيفة (متوقف)</string>
+    <string name="studio_search_hint">ابحث في الإعدادات (Alt 2، العلامة المائية، 4K…)</string>
+    <string name="studio_section_audio_video">الصوت والفيديو</string>
+    <string name="studio_section_brand_watermark">العلامة التجارية والمائية</string>
+    <string name="studio_section_content_director">المحتوى والمخرج</string>
+    <string name="studio_section_engine">محرك المعالجة و AI</string>
+    <string name="studio_section_seo_cover">SEO والغلاف والنشر</string>
+    <string name="studio_section_subtitles_alt2">الترجمة و Alt 2</string>
+    <string name="studio_section_webcam_roi">الكاميرا ومنطقة الاهتمام</string>
+    <string name="watermark_independent_note">يعمل بشكل مستقل حتى مع إيقاف الترجمة · افتراضياً متوقف</string>
+    <string name="watermark_standalone_cta">تعديل العلامة المائية (معاينة)</string>
+</resources>

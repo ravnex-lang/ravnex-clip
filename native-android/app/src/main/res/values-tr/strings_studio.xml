@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="conflict_banner_title">Çakışan Ayar Algılandı</string>
+    <string name="conflict_fix_button">Tek Dokunuşla Düzelt</string>
+    <string name="nav_ai_center">AI Merkezi</string>
+    <string name="nav_clips_v2">Klipler (%1$d)</string>
+    <string name="nav_publish">Yayın</string>
+    <string name="nav_settings_v2">Ayarlar</string>
+    <string name="nav_studio_v2">Stüdyo</string>
+    <string name="publish_calendar_section">Yayın Takvimi &amp; Onay Kuyruğu</string>
+    <string name="publish_editors_section">Harici Editörler (L1 · L2 · L3)</string>
+    <string name="publish_oauth_section">Sosyal Hesap &amp; YouTube OAuth PKCE</string>
+    <string name="publish_tab_subtitle">OAuth bağlantısı, yayın takvimi, kuyruk onayı, analitik geri bildirim ve editör aktarımı</string>
+    <string name="publish_tab_title">Yayın &amp; Harici Editör Merkezi</string>
+    <string name="settings_perf_benchmark_title">Performans &amp; Telemetri Özeti</string>
+    <string name="settings_polish_section">Görsel Deneyim &amp; İsteğe Bağlı Efektler</string>
+    <string name="settings_splash_intro_label">Başlangıç Logo Animasyonu (Varsayılan KAPALI)</string>
+    <string name="settings_subtle_sounds_label">İnce Tamamlanma Sesi (Sessiz moda uyar · KAPALI)</string>
+    <string name="studio_search_hint">Ayarlarda ara (Alt 2, filigran, webcam, 4K, ses…)</string>
+    <string name="studio_section_audio_video">Ses &amp; Görüntü</string>
+    <string name="studio_section_brand_watermark">Marka ve Filigran</string>
+    <string name="studio_section_content_director">İçerik &amp; Yönetmen</string>
+    <string name="studio_section_engine">İşleme Motoru &amp; AI</string>
+    <string name="studio_section_seo_cover">SEO, Kapak &amp; Yayın</string>
+    <string name="studio_section_subtitles_alt2">Altyazı &amp; Alt 2</string>
+    <string name="studio_section_webcam_roi">Webcam &amp; Manuel ROI</string>
+    <string name="watermark_independent_note">Altyazı kapalıyken de bağımsız çalışır · Varsayılan KAPALI · Sürükle-bırak &amp; PNG Logo</string>
+    <string name="watermark_standalone_cta">Filigranı Düzenle (Canlı Önizleme)</string>
+</resources>

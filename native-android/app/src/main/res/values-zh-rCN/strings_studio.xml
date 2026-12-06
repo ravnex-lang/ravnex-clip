@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="conflict_banner_title">检测到设置冲突</string>
+    <string name="conflict_fix_button">一键修复</string>
+    <string name="nav_ai_center">AI中心</string>
+    <string name="nav_clips_v2">片段(%1$d)</string>
+    <string name="nav_publish">发布</string>
+    <string name="nav_settings_v2">设置</string>
+    <string name="nav_studio_v2">工作室</string>
+    <string name="publish_calendar_section">发布日历与审批队列</string>
+    <string name="publish_editors_section">外部编辑器 (L1 · L2 · L3)</string>
+    <string name="publish_oauth_section">社交账号与 YouTube OAuth PKCE</string>
+    <string name="publish_tab_subtitle">OAuth 连接、发布日历、审批队列与外部编辑器联动</string>
+    <string name="publish_tab_title">发布与外部编辑器中心</string>
+    <string name="settings_perf_benchmark_title">性能与遥测摘要</string>
+    <string name="settings_polish_section">视觉动效与可选设置</string>
+    <string name="settings_splash_intro_label">启动徽标动效（默认关闭）</string>
+    <string name="settings_subtle_sounds_label">轻柔完成提示音（默认关闭）</string>
+    <string name="studio_search_hint">搜索设置 (Alt 2, 水印, 摄像头, 4K…)</string>
+    <string name="studio_section_audio_video">音频与视频</string>
+    <string name="studio_section_brand_watermark">品牌与水印</string>
+    <string name="studio_section_content_director">内容与导演</string>
+    <string name="studio_section_engine">处理引擎与 AI</string>
+    <string name="studio_section_seo_cover">SEO、封面与发布</string>
+    <string name="studio_section_subtitles_alt2">字幕与 Alt 2</string>
+    <string name="studio_section_webcam_roi">摄像头与手动 ROI</string>
+    <string name="watermark_independent_note">即使关闭字幕也可独立使用 · 默认关闭</string>
+    <string name="watermark_standalone_cta">编辑水印（实时预览）</string>
+</resources>

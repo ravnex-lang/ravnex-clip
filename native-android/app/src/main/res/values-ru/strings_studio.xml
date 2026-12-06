@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="conflict_banner_title">Обнаружен конфликт настроек</string>
+    <string name="conflict_fix_button">Исправить в 1 касание</string>
+    <string name="nav_ai_center">ИИ-Центр</string>
+    <string name="nav_clips_v2">Клипы (%1$d)</string>
+    <string name="nav_publish">Публик.</string>
+    <string name="nav_settings_v2">Настр.</string>
+    <string name="nav_studio_v2">Студия</string>
+    <string name="publish_calendar_section">Календарь и очередь публикаций</string>
+    <string name="publish_editors_section">Внешние редакторы (L1 · L2 · L3)</string>
+    <string name="publish_oauth_section">Соцсети и YouTube OAuth PKCE</string>
+    <string name="publish_tab_subtitle">OAuth, календарь публикаций, очередь подтверждения и внешние редакторы</string>
+    <string name="publish_tab_title">Центр публикации и редакторов</string>
+    <string name="settings_perf_benchmark_title">Производительность и телеметрия</string>
+    <string name="settings_polish_section">Визуальные эффекты</string>
+    <string name="settings_splash_intro_label">Анимация логотипа при запуске (ВЫКЛ)</string>
+    <string name="settings_subtle_sounds_label">Тихий звук завершения (ВЫКЛ)</string>
+    <string name="studio_search_hint">Поиск настроек (Alt 2, водяной знак, 4K…)</string>
+    <string name="studio_section_audio_video">Аудио и видео</string>
+    <string name="studio_section_brand_watermark">Бренд и водяной знак</string>
+    <string name="studio_section_content_director">Контент и режиссура</string>
+    <string name="studio_section_engine">Движок и ИИ</string>
+    <string name="studio_section_seo_cover">SEO, обложка и экспорт</string>
+    <string name="studio_section_subtitles_alt2">Субтитры и Alt 2</string>
+    <string name="studio_section_webcam_roi">Вебкамера и ROI</string>
+    <string name="watermark_independent_note">Работает даже без субтитров · По умолчанию ВЫКЛ</string>
+    <string name="watermark_standalone_cta">Настроить водяной знак</string>
+</resources>

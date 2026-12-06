@@ -11,18 +11,27 @@ import android.graphics.Shader
 import android.graphics.Typeface
 import android.media.MediaMetadataRetriever
 import android.os.Build
+import com.google.android.gms.tasks.Tasks
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.segmentation.Segmentation
+import com.google.mlkit.vision.segmentation.selfie.SelfieSegmenterOptions
 import com.ravnex.clip.model.NormalizedCropRect
 import com.ravnex.clip.seo.TurkishCasing
 import com.ravnex.clip.subtitle.SubtitleLayoutMath
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
+import java.util.concurrent.TimeUnit
+import kotlin.math.pow
 
-/** 3 genuinely distinct local cover design templates (§10). */
+/** 6 genuinely distinct local category cover design templates (A07 / §10). */
 enum class CoverTemplateStyle(val id: String, val labelTr: String, val descTr: String) {
     CLEAN_PREMIUM("clean_premium", "Clean Premium", "Koyu sinematik karartma + temiz başlık + ince marka vurgusu"),
-    GAMING_ACTION("gaming_action", "Gaming / Action", "Enerjik neon vurgu çizgileri + rozet + güçlü yüksek kontrast başlık"),
-    CINEMATIC_EDITORIAL("cinematic_editorial", "Cinematic Editorial", "Üst-alt yumuşak vinyet + zarif dergi tipografisi + minimal çizgi");
+    GAMING_ACTION("gaming_action", "Gaming / Action", "Enerjik neon vurgu çerçevesi + rozet + güçlü yüksek kontrast başlık"),
+    CINEMATIC_EDITORIAL("cinematic_editorial", "Cinematic Editorial", "Üst-alt yumuşak vinyet + zarif dergi tipografisi + minimal çizgi"),
+    PODCAST_TALK("podcast_talk", "Podcast / Sohbet", "Sıcak stüdyo vinyeti + dikey vurgu şeridi + ses dalgası motifi"),
+    EDUCATION_TECH("education_tech", "Eğitim / Teknoloji", "Temiz teknik ızgara + köşe çerçeve + net okunaklı başlık"),
+    SPORTS_DYNAMIC("sports_dynamic", "Spor / Dinamik", "Eğimli yüksek enerjili şerit + güçlü vurgu + keskin kontrast");
 
     companion object {
         fun fromId(id: String?): CoverTemplateStyle =
@@ -110,7 +119,7 @@ data class CoverLogoLayer(
 }
 
 /**
- * Editable Layered Local Cover Project (serializable to JSON for lossless editing & undo/reset, §10).
+ * Editable Layered Local Cover Project (serializable to JSON for lossless editing & undo/reset, A07 / §10).
  */
 data class CoverProject(
     val frameTimestampMs: Long = 1_000L,
@@ -121,10 +130,13 @@ data class CoverProject(
     val badgeText: String = "",
     val headline: CoverTextLayer = CoverTextLayer(""),
     val subheadline: CoverTextLayer = CoverTextLayer("", normX = 0.50f, normY = 0.28f, scale = 0.65f),
-    val logo: CoverLogoLayer = CoverLogoLayer()
+    val logo: CoverLogoLayer = CoverLogoLayer(),
+    /** V4.9.2 A07: Local ML Kit Selfie Segmentation softens/dims background while preserving the real human subject untouched! */
+    val subjectSeparationEnabled: Boolean = false,
+    val backgroundBlurDimStrength: Float = 0.55f
 ) {
     fun toJsonString(): String = JSONObject().apply {
-        put("schemaVersion", 1)
+        put("schemaVersion", 2)
         put("frameTimestampMs", frameTimestampMs)
         put("template", template.id)
         put("aspect", aspect.id)
@@ -134,6 +146,8 @@ data class CoverProject(
         put("headline", headline.toJson())
         put("subheadline", subheadline.toJson())
         put("logo", logo.toJson())
+        put("subjectSeparationEnabled", subjectSeparationEnabled)
+        put("backgroundBlurDimStrength", backgroundBlurDimStrength.toDouble())
     }.toString(2)
 
     companion object {
@@ -148,13 +162,15 @@ data class CoverProject(
                 badgeText = o.optString("badgeText", ""),
                 headline = o.optJSONObject("headline")?.let { CoverTextLayer.fromJson(it) } ?: CoverTextLayer(""),
                 subheadline = o.optJSONObject("subheadline")?.let { CoverTextLayer.fromJson(it) } ?: CoverTextLayer("", normX = 0.50f, normY = 0.28f, scale = 0.65f),
-                logo = o.optJSONObject("logo")?.let { CoverLogoLayer.fromJson(it) } ?: CoverLogoLayer()
+                logo = o.optJSONObject("logo")?.let { CoverLogoLayer.fromJson(it) } ?: CoverLogoLayer(),
+                subjectSeparationEnabled = o.optBoolean("subjectSeparationEnabled", false),
+                backgroundBlurDimStrength = o.optDouble("backgroundBlurDimStrength", 0.55).toFloat().coerceIn(0f, 1f)
             )
         }.getOrNull()
     }
 }
 
-/** Pure-Kotlin geometry & safe-zone math for Cover Design Engine (100% JVM unit-testable!). */
+/** Pure-Kotlin geometry, safe-zone & WCAG contrast math for Cover Design Engine (100% JVM unit-testable!). */
 object CoverLayoutMath {
 
     /** Platform crop safe zone (avoids YouTube/Reels/TikTok edge UI overlays & feed crops). */
@@ -187,11 +203,37 @@ object CoverLayoutMath {
             NormalizedCropRect(0f, (1f - cropH) * 0.5f, 1f, cropH)
         }
     }
+
+    /** Pure-Kotlin WCAG 2.1 relative luminance `[0..1]` from ARGB int (no Android Color stub dependency!). */
+    fun relativeLuminance(argb: Int): Float {
+        fun lin(c: Int): Double {
+            val s = (c and 0xFF) / 255.0
+            return if (s <= 0.03928) s / 12.92 else ((s + 0.055) / 1.055).pow(2.4)
+        }
+        val r = lin(argb ushr 16)
+        val g = lin(argb ushr 8)
+        val b = lin(argb)
+        return (0.2126 * r + 0.7152 * g + 0.0722 * b).toFloat().coerceIn(0f, 1f)
+    }
+
+    /** Pure-Kotlin WCAG 2.1 contrast ratio `[1..21]` between foreground and background ARGB colors. */
+    fun contrastRatio(fgArgb: Int, bgArgb: Int): Float {
+        val l1 = relativeLuminance(fgArgb)
+        val l2 = relativeLuminance(bgArgb)
+        val lighter = maxOf(l1, l2)
+        val darker = minOf(l1, l2)
+        return ((lighter + 0.05f) / (darker + 0.05f)).coerceIn(1f, 21f)
+    }
+
+    /** Returns crisp readable text color (white or near-black) for a background luminance value. */
+    fun recommendedTextColorForLuminance(bgLuminance: Float): Int =
+        if (bgLuminance > 0.45f) 0xFF0E111B.toInt() else 0xFFFFFFFF.toInt()
 }
 
 /**
- * Local Android Canvas Layered Cover Exporter (§10).
- * Exports crisp JPG or PNG directly from any clip frame + editable [CoverProject] layers with ZERO video re-encoding!
+ * Local Android Canvas Layered Cover Exporter (A07 / §10).
+ * Exports crisp JPG or PNG directly from any clip frame + editable [CoverProject] layers with ZERO video re-encoding,
+ * optionally applying real on-device ML Kit Selfie Segmentation to soften/dim the background behind the real human subject!
  */
 object CoverDesignEngine {
 
@@ -230,6 +272,11 @@ object CoverDesignEngine {
             val dstRect = android.graphics.Rect(0, 0, outW, outH)
             canvas.drawBitmap(frameBmp, srcRect, dstRect, Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG))
 
+            // 1b. Optional real on-device ML Kit Selfie Segmentation: softens & dims background while keeping human subject sharp & unaltered!
+            if (project.subjectSeparationEnabled && project.backgroundBlurDimStrength > 0.02f) {
+                applyMlKitSubjectSeparation(outBmp, project.backgroundBlurDimStrength)
+            }
+
             // 2. Template-specific gradient scrim, framing accents & lighting
             drawTemplateBackdrop(canvas, outW.toFloat(), outH.toFloat(), project)
 
@@ -264,6 +311,86 @@ object CoverDesignEngine {
         } finally {
             runCatching { frameBmp?.recycle() }
             runCatching { retriever.release() }
+        }
+    }
+
+    /**
+     * Real on-device ML Kit Selfie Segmentation (`com.google.mlkit:segmentation-selfie:16.0.0-beta6`):
+     * Computes foreground confidence mask `[0..1]` on a fast downscaled copy, builds a blurred + dimmed
+     * background copy, and softly blends background vs crisp original subject without altering the subject's face!
+     */
+    private fun applyMlKitSubjectSeparation(targetBmp: Bitmap, strength: Float) {
+        val opts = SelfieSegmenterOptions.Builder()
+            .setDetectorMode(SelfieSegmenterOptions.SINGLE_IMAGE_MODE)
+            .build()
+        val segmenter = Segmentation.getClient(opts)
+        val probeW = 360
+        val probeH = (targetBmp.height.toFloat() * probeW / targetBmp.width.coerceAtLeast(1)).toInt().coerceIn(180, 640)
+        var probeBmp: Bitmap? = null
+        var softBg: Bitmap? = null
+        try {
+            probeBmp = Bitmap.createScaledBitmap(targetBmp, probeW, probeH, true)
+            val mask = Tasks.await(segmenter.process(InputImage.fromBitmap(probeBmp, 0)), 4, TimeUnit.SECONDS)
+            val mw = mask.width
+            val mh = mask.height
+            if (mw <= 0 || mh <= 0) return
+            val buf = mask.buffer
+            buf.rewind()
+            val conf = FloatArray(mw * mh)
+            var fgCount = 0
+            for (i in conf.indices) {
+                val c = buf.float.coerceIn(0f, 1f)
+                conf[i] = c
+                if (c >= 0.55f) fgCount++
+            }
+            // Only apply if a real person occupies at least 4% and at most 92% of the frame
+            val fgFrac = fgCount.toFloat() / conf.size.toFloat()
+            if (fgFrac < 0.04f || fgFrac > 0.92f) return
+
+            // Fast studio background soften + dim (downscale/upscale Gaussian-like blur, zero RenderScript deprecation!)
+            val blurScale = (14f - strength.coerceIn(0.1f, 1f) * 9f).toInt().coerceIn(5, 16)
+            val tinyW = (targetBmp.width / blurScale).coerceAtLeast(24)
+            val tinyH = (targetBmp.height / blurScale).coerceAtLeast(24)
+            val tiny = Bitmap.createScaledBitmap(targetBmp, tinyW, tinyH, true)
+            softBg = Bitmap.createScaledBitmap(tiny, targetBmp.width, targetBmp.height, true)
+            tiny.recycle()
+
+            val bgCanvas = Canvas(softBg)
+            val dimAlpha = (strength.coerceIn(0f, 1f) * 140f).toInt().coerceIn(25, 160)
+            bgCanvas.drawColor(Color.argb(dimAlpha, 8, 12, 24))
+
+            val w = targetBmp.width
+            val h = targetBmp.height
+            val fgRow = IntArray(w)
+            val bgRow = IntArray(w)
+            for (y in 0 until h) {
+                targetBmp.getPixels(fgRow, 0, w, 0, y, w, 1)
+                softBg.getPixels(bgRow, 0, w, 0, y, w, 1)
+                val my = ((y.toLong() * mh) / h).toInt().coerceIn(0, mh - 1)
+                val rowOff = my * mw
+                for (x in 0 until w) {
+                    val mx = ((x.toLong() * mw) / w).toInt().coerceIn(0, mw - 1)
+                    val c = conf[rowOff + mx]
+                    // Smooth feather between 0.35..0.68 so edges look natural, keeping >=0.68 100% crisp subject
+                    val alpha = ((c - 0.35f) / 0.33f).coerceIn(0f, 1f)
+                    if (alpha < 0.99f) {
+                        val fp = fgRow[x]
+                        val bp = bgRow[x]
+                        val inv = 1f - alpha
+                        val r = (Color.red(fp) * alpha + Color.red(bp) * inv).toInt().coerceIn(0, 255)
+                        val g = (Color.green(fp) * alpha + Color.green(bp) * inv).toInt().coerceIn(0, 255)
+                        val b = (Color.blue(fp) * alpha + Color.blue(bp) * inv).toInt().coerceIn(0, 255)
+                        fgRow[x] = Color.rgb(r, g, b)
+                    }
+                }
+                targetBmp.setPixels(fgRow, 0, w, 0, y, w, 1)
+            }
+        } catch (_: Throwable) {
+            // Best-effort local enhancement: never fail cover export if segmentation is unavailable.
+        } finally {
+            runCatching { probeBmp?.recycle() }
+            runCatching { softBg?.recycle() }
+            runCatching { segmenter.close() }
         }
     }
 
@@ -304,6 +431,51 @@ object CoverDesignEngine {
                     strokeWidth = minOf(w, h) * 0.003f
                 }
                 canvas.drawLine(w * 0.14f, h * 0.90f, w * 0.86f, h * 0.90f, linePaint)
+            }
+            CoverTemplateStyle.PODCAST_TALK -> {
+                // Warm studio side accent + minimalist audio equalizer bars near bottom
+                val sidePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = accent }
+                canvas.drawRoundRect(RectF(w * 0.05f, h * 0.10f, w * 0.064f, h * 0.34f), 8f, 8f, sidePaint)
+                val barPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.argb(185, Color.red(accent), Color.green(accent), Color.blue(accent))
+                }
+                val heights = floatArrayOf(0.018f, 0.036f, 0.052f, 0.028f, 0.044f, 0.022f, 0.038f)
+                val baseW = w * 0.014f
+                val startX = w * 0.5f - (heights.size * baseW * 1.9f) * 0.5f
+                heights.forEachIndexed { idx, hf ->
+                    val bx = startX + idx * baseW * 1.9f
+                    val bh = h * hf
+                    canvas.drawRoundRect(RectF(bx, h * 0.91f - bh, bx + baseW, h * 0.91f), baseW * 0.5f, baseW * 0.5f, barPaint)
+                }
+            }
+            CoverTemplateStyle.EDUCATION_TECH -> {
+                // Crisp technical corner brackets + subtle structured divider
+                val strokeW = minOf(w, h) * 0.006f
+                val cornerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.argb(210, 56, 189, 248) // clean cyan-tech accent
+                    style = Paint.Style.STROKE
+                    strokeWidth = strokeW
+                }
+                val pad = minOf(w, h) * 0.05f
+                val arm = minOf(w, h) * 0.08f
+                canvas.drawLine(pad, pad, pad + arm, pad, cornerPaint)
+                canvas.drawLine(pad, pad, pad, pad + arm, cornerPaint)
+                canvas.drawLine(w - pad - arm, pad, w - pad, pad, cornerPaint)
+                canvas.drawLine(w - pad, pad, w - pad, pad + arm, cornerPaint)
+                canvas.drawLine(pad, h - pad, pad + arm, h - pad, cornerPaint)
+                canvas.drawLine(pad, h - pad - arm, pad, h - pad, cornerPaint)
+                canvas.drawLine(w - pad - arm, h - pad, w - pad, h - pad, cornerPaint)
+                canvas.drawLine(w - pad, h - pad - arm, w - pad, h - pad, cornerPaint)
+            }
+            CoverTemplateStyle.SPORTS_DYNAMIC -> {
+                // High-energy angled speed slashes at top & bottom corners
+                val slashPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = accent
+                    strokeWidth = minOf(w, h) * 0.014f
+                    strokeCap = Paint.Cap.ROUND
+                }
+                canvas.drawLine(w * 0.06f, h * 0.08f, w * 0.24f, h * 0.04f, slashPaint)
+                canvas.drawLine(w * 0.76f, h * 0.95f, w * 0.94f, h * 0.91f, slashPaint)
             }
         }
     }
@@ -369,9 +541,10 @@ object CoverDesignEngine {
 
         val baseSize = (if (isHeadline) 74f else 42f) * scale
         val tf = when (template) {
-            CoverTemplateStyle.GAMING_ACTION -> Typeface.create("sans-serif-black", Typeface.BOLD)
+            CoverTemplateStyle.GAMING_ACTION, CoverTemplateStyle.SPORTS_DYNAMIC -> Typeface.create("sans-serif-black", Typeface.BOLD)
             CoverTemplateStyle.CINEMATIC_EDITORIAL -> Typeface.create("serif", Typeface.BOLD)
-            CoverTemplateStyle.CLEAN_PREMIUM -> Typeface.create("sans-serif-medium", Typeface.BOLD)
+            CoverTemplateStyle.EDUCATION_TECH -> Typeface.create("sans-serif-condensed", Typeface.BOLD)
+            CoverTemplateStyle.PODCAST_TALK, CoverTemplateStyle.CLEAN_PREMIUM -> Typeface.create("sans-serif-medium", Typeface.BOLD)
         }
         val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = layer.colorArgb

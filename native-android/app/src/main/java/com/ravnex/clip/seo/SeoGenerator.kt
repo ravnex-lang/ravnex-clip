@@ -383,22 +383,39 @@ object SeoGenerator {
         }
 
         val topTopic = tokens.firstOrNull()?.let { TurkishCasing.capitalizeFirst(it, locale) }
+        val secondTopic = tokens.getOrNull(1)?.let { TurkishCasing.capitalizeFirst(it, locale) }
         val altCandidates = mutableListOf<String>()
         if (isEn) {
+            // 1. Short punchy angle
+            altCandidates += coverWords.take(platform.maxTitleChars)
+            // 2. Descriptive angle
             altCandidates += "$baseTitle | Key Moment".take(platform.maxTitleChars)
+            // 3. Honest curiosity angle
+            if (topTopic != null) altCandidates += "Why $topTopic matters here".take(platform.maxTitleChars)
+            else altCandidates += "Quick Take: $baseTitle".take(platform.maxTitleChars)
+            // 4. Event / second-sentence angle
+            if (secondSentence != null) altCandidates += TurkishCasing.fixStrayAllCapsCommonWords(secondSentence, locale).take(platform.maxTitleChars)
+            else if (topTopic != null && secondTopic != null) altCandidates += "$topTopic & $secondTopic explained".take(platform.maxTitleChars)
+            // 5. Audience / duration angle
+            altCandidates += "${clip.title} (${(clip.durationMs / 1000L)}s ${platform.shortLabel})".take(platform.maxTitleChars)
             altCandidates += "Quick Take: $baseTitle".take(platform.maxTitleChars)
-            if (secondSentence != null) altCandidates += TurkishCasing.fixStrayAllCapsCommonWords(secondSentence, locale).take(platform.maxTitleChars)
-            if (topTopic != null) altCandidates += "$topTopic: $coverWords".take(platform.maxTitleChars)
-            altCandidates += "${clip.title} (${(clip.durationMs / 1000L)}s)".take(platform.maxTitleChars)
         } else {
+            // 1. Kısa vurucu açı
+            altCandidates += coverWords.take(platform.maxTitleChars)
+            // 2. Açıklayıcı açı
             altCandidates += "$baseTitle | Öne Çıkan An".take(platform.maxTitleChars)
-            altCandidates += "Kısa Özet: $baseTitle".take(platform.maxTitleChars)
+            // 3. Dürüst merak açısı
+            if (topTopic != null) altCandidates += "$topTopic neden önemli? Kısa özet".take(platform.maxTitleChars)
+            else altCandidates += "Kısa Özet: $baseTitle".take(platform.maxTitleChars)
+            // 4. Olay / ikinci cümle açısı
             if (secondSentence != null) altCandidates += TurkishCasing.fixStrayAllCapsCommonWords(secondSentence, locale).take(platform.maxTitleChars)
-            if (topTopic != null) altCandidates += "$topTopic hakkında: $coverWords".take(platform.maxTitleChars)
-            altCandidates += "${clip.title} (${(clip.durationMs / 1000L)} sn)".take(platform.maxTitleChars)
+            else if (topTopic != null && secondTopic != null) altCandidates += "$topTopic ve $secondTopic detayı".take(platform.maxTitleChars)
+            // 5. Hedef kitle / süre açısı
+            altCandidates += "${clip.title} (${(clip.durationMs / 1000L)} sn · ${platform.shortLabel})".take(platform.maxTitleChars)
+            altCandidates += "Kısa Özet: $baseTitle".take(platform.maxTitleChars)
         }
         val distinctAlts = altCandidates
-            .map { it.trim() }
+            .map { TurkishCasing.fixStrayAllCapsCommonWords(it.trim(), locale) }
             .filter { it.length >= 6 && !it.equals(baseTitle, ignoreCase = true) }
             .distinctBy { it.lowercase(locale) }
             .take(maxAlternatives.coerceIn(1, 5))

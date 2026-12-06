@@ -17,9 +17,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -328,302 +328,313 @@ fun ClipsScreen(
         }
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(16.dp),
+    val missingParts = remember(state.clips) {
+        val activeSeriesId = state.clips.firstOrNull { !it.seriesId.isNullOrBlank() }?.seriesId
+        com.ravnex.clip.ai.ClipOrderingEngine.detectMissingPartNumbers(state.clips, seriesIdFilter = activeSeriesId)
+    }
+    val fmt = remember { SimpleDateFormat("dd.MM HH:mm", Locale.getDefault()) }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                "${com.ravnex.clip.i18n.appStr(com.ravnex.clip.R.string.clips_title)} ($totalAllClips)",
-                color = RavnexColors.TextPrimary,
-                fontSize = 22.sp,
-                fontWeight = FontWeight.Bold
-            )
-            if (effectiveSelectedIds.isNotEmpty()) {
-                StatusPill("${effectiveSelectedIds.size} seçili", RavnexColors.Accent)
+        item(key = "clips_header") {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    "${com.ravnex.clip.i18n.appStr(com.ravnex.clip.R.string.clips_title)} ($totalAllClips)",
+                    color = RavnexColors.TextPrimary,
+                    fontSize = 22.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                if (effectiveSelectedIds.isNotEmpty()) {
+                    StatusPill("${effectiveSelectedIds.size} seçili", RavnexColors.Accent)
+                }
             }
         }
 
         if (totalAllClips == 0) {
-            SectionCard(title = com.ravnex.clip.i18n.appStr(com.ravnex.clip.R.string.clips_empty_title)) {
-                Text(
-                    "Stüdyo sekmesinden galeriden bir video seçip 'Otomatik Pro Üretimi Başlat' butonuna dokunun.",
-                    color = RavnexColors.TextSecondary,
-                    fontSize = 13.sp
-                )
-                Spacer(Modifier.height(10.dp))
-                Button(
-                    onClick = onGoToStudio,
-                    colors = ButtonDefaults.buttonColors(containerColor = RavnexColors.Accent)
-                ) { Text(com.ravnex.clip.i18n.appStr(com.ravnex.clip.R.string.clips_go_studio)) }
-            }
-            return
-        }
-
-        // V4.9+ Bug B: Unified Search, Filter, Sort & Selection Batch Toolbar (Active + ALL Past Jobs!)
-        SectionCard(
-            title = if (effectiveSelectedIds.isNotEmpty()) {
-                "Toplu İşlemler (${effectiveSelectedIds.size} Seçili Klip)"
-            } else {
-                "Toplu İşlemler & Arşiv Yönetimi (${allVisibleClips.size} Görünür / $totalAllClips Toplam)"
-            },
-            subtitle = "Hem aktif hem geçmiş işlerde çoklu seçimle Galeriye Kaydet, ZIP Oluştur, Yayın Kuyruğuna Ekle veya Toplu Sil."
-        ) {
-            OutlinedTextField(
-                value = searchQuery,
-                onValueChange = { searchQuery = it },
-                label = { Text("Klip veya kaynak video ara…") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
-            Spacer(Modifier.height(8.dp))
-            ChoiceChipRow(
-                items = ClipListFilter.entries,
-                selected = filterMode,
-                label = { it.labelTr },
-                onSelect = { filterMode = it }
-            )
-            Spacer(Modifier.height(6.dp))
-            ChoiceChipRow(
-                items = ClipListSort.entries,
-                selected = sortMode,
-                label = { "Sıra: ${it.labelTr}" },
-                onSelect = { sortMode = it }
-            )
-            Spacer(Modifier.height(8.dp))
-
-            // Select All / Clear Selection Row
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                OutlinedButton(
-                    onClick = { selectedClipIds = allVisibleIds },
-                    modifier = Modifier.weight(1f),
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
-                ) {
-                    Text("Tümünü Seç (${allVisibleIds.size})", fontSize = 11.sp, color = RavnexColors.Accent)
-                }
-                OutlinedButton(
-                    enabled = effectiveSelectedIds.isNotEmpty(),
-                    onClick = { selectedClipIds = emptySet() },
-                    modifier = Modifier.weight(1f),
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
-                ) {
-                    Text("Seçimi Temizle", fontSize = 11.sp, color = RavnexColors.TextSecondary)
-                }
-            }
-
-            if (batchBusy) {
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    "$batchLabel ($batchDoneCount/$batchTotalCount)",
-                    color = RavnexColors.Purple,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium
-                )
-                Spacer(Modifier.height(4.dp))
-                LinearProgressIndicator(
-                    progress = { if (batchTotalCount > 0) batchDoneCount.toFloat() / batchTotalCount.toFloat() else 0f },
-                    modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)),
-                    color = RavnexColors.Accent
-                )
-                Spacer(Modifier.height(6.dp))
-                OutlinedButton(
-                    onClick = {
-                        batchJob?.cancel()
-                        batchJob = null
-                        batchBusy = false
-                    },
-                    modifier = Modifier.fillMaxWidth()
-                ) { Text("Toplu İşlemi İptal Et", color = RavnexColors.Error, fontSize = 11.sp) }
-            }
-
-            Spacer(Modifier.height(8.dp))
-            val actionTargets = if (selectedClips.isNotEmpty()) selectedClips else allVisibleClips
-            val targetTag = if (selectedClips.isNotEmpty()) "${selectedClips.size} Seçili" else "Tümü (${actionTargets.size})"
-
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Button(
-                    enabled = !batchBusy && actionTargets.any { it.status == ClipStatus.READY && it.outputFile?.exists() == true },
-                    shape = RoundedCornerShape(10.dp),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                    onClick = { runBatchSaveToGallery(actionTargets, skipAlreadySaved = true) },
-                    colors = ButtonDefaults.buttonColors(containerColor = RavnexColors.Accent)
-                ) {
-                    Text("Galeriye Kaydet ($targetTag)", fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                }
-
-                OutlinedButton(
-                    enabled = !batchBusy && actionTargets.any { it.status == ClipStatus.READY && it.outputFile?.exists() == true },
-                    shape = RoundedCornerShape(10.dp),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                    onClick = { runBatchZip(actionTargets) }
-                ) {
-                    Text("ZIP Paketi ($targetTag)", fontSize = 11.sp, color = RavnexColors.TextPrimary)
-                }
-
-                if (onAddToPublishQueue != null) {
-                    OutlinedButton(
-                        enabled = !batchBusy && actionTargets.any { it.status == ClipStatus.READY && it.outputFile?.exists() == true },
-                        shape = RoundedCornerShape(10.dp),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                        onClick = {
-                            val readyTargets = actionTargets.filter { it.status == ClipStatus.READY && it.outputFile?.exists() == true }
-                            onAddToPublishQueue(readyTargets)
-                        }
-                    ) {
-                        Text("Yayın Kuyruğu ($targetTag)", fontSize = 11.sp, color = RavnexColors.Purple)
-                    }
-                }
-
-                OutlinedButton(
-                    enabled = !batchBusy && effectiveSelectedIds.isNotEmpty(),
-                    shape = RoundedCornerShape(10.dp),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                    onClick = { pendingBatchDeleteIds = effectiveSelectedIds }
-                ) {
+            item(key = "clips_empty") {
+                SectionCard(title = com.ravnex.clip.i18n.appStr(com.ravnex.clip.R.string.clips_empty_title)) {
                     Text(
-                        "Seçilenleri Sil (${effectiveSelectedIds.size})",
-                        fontSize = 11.sp,
-                        color = if (effectiveSelectedIds.isNotEmpty()) RavnexColors.Error else RavnexColors.TextSecondary
+                        "Stüdyo sekmesinden galeriden bir video seçip 'Otomatik Pro Üret' butonuna dokunun.",
+                        color = RavnexColors.TextSecondary,
+                        fontSize = 13.sp
                     )
+                    Spacer(Modifier.height(10.dp))
+                    Button(
+                        onClick = onGoToStudio,
+                        colors = ButtonDefaults.buttonColors(containerColor = RavnexColors.Accent)
+                    ) { Text(com.ravnex.clip.i18n.appStr(com.ravnex.clip.R.string.clips_go_studio)) }
                 }
             }
-        }
-
-        // V4.6 §6.A: Explicit missing/failed Part warning (NEVER silently renumbers surviving clips!)
-        val missingParts = remember(state.clips) {
-            val activeSeriesId = state.clips.firstOrNull { !it.seriesId.isNullOrBlank() }?.seriesId
-            com.ravnex.clip.ai.ClipOrderingEngine.detectMissingPartNumbers(state.clips, seriesIdFilter = activeSeriesId)
-        }
-        if (missingParts.isNotEmpty()) {
-            SectionCard(
-                title = "⚠ Eksik Seri Bölümü Tespit Edildi",
-                subtitle = "Eksik/başarısız bölümler: ${missingParts.joinToString(", ") { "Part $it" }}. Mevcut diğer kliplerin Part numaraları bozulmadan korundu."
-            ) {}
-        }
-
-        // Unified Job Groups (Active Job + Every Preserved Past Job — identical batch controls!)
-        val fmt = remember { SimpleDateFormat("dd.MM HH:mm", Locale.getDefault()) }
-        if (jobGroups.isEmpty()) {
-            SectionCard(title = "Filtreyle Eşleşen Klip Yok") {
-                Text("Arama veya filtre ölçütünü temizleyerek tüm $totalAllClips klibi görebilirsiniz.", color = RavnexColors.TextSecondary, fontSize = 12.sp)
-            }
-        }
-
-        jobGroups.forEach { group ->
-            val groupIds = group.clips.map { it.id }.toSet()
-            val allGroupSelected = groupIds.isNotEmpty() && groupIds.all { it in effectiveSelectedIds }
-            val isCollapsed = group.groupId in collapsedGroupIds
-            val dateNote = if (group.isActiveJob) "Aktif İş" else fmt.format(Date(group.createdAtMs))
-
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(RavnexColors.SurfaceElevated)
-                    .padding(12.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+        } else {
+            // V4.9+ Bug B: Unified Search, Filter, Sort & Selection Batch Toolbar (Active + ALL Past Jobs!)
+            item(key = "clips_toolbar") {
+                SectionCard(
+                    title = if (effectiveSelectedIds.isNotEmpty()) {
+                        "Toplu İşlemler (${effectiveSelectedIds.size} Seçili Klip)"
+                    } else {
+                        "Toplu İşlemler & Arşiv Yönetimi (${allVisibleClips.size} Görünür / $totalAllClips Toplam)"
+                    },
+                    subtitle = "Hem aktif hem geçmiş işlerde çoklu seçimle Galeriye Kaydet, ZIP Oluştur, Yayın Kuyruğuna Ekle veya Toplu Sil."
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clickable {
-                                collapsedGroupIds = if (isCollapsed) collapsedGroupIds - group.groupId else collapsedGroupIds + group.groupId
+                    OutlinedTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        label = { Text("Klip veya kaynak video ara…") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    ChoiceChipRow(
+                        items = ClipListFilter.entries,
+                        selected = filterMode,
+                        label = { it.labelTr },
+                        onSelect = { filterMode = it }
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    ChoiceChipRow(
+                        items = ClipListSort.entries,
+                        selected = sortMode,
+                        label = { "Sıra: ${it.labelTr}" },
+                        onSelect = { sortMode = it }
+                    )
+                    Spacer(Modifier.height(8.dp))
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        OutlinedButton(
+                            onClick = { selectedClipIds = allVisibleIds },
+                            modifier = Modifier.weight(1f),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
+                        ) {
+                            Text("Tümünü Seç (${allVisibleIds.size})", fontSize = 11.sp, color = RavnexColors.Accent)
+                        }
+                        OutlinedButton(
+                            enabled = effectiveSelectedIds.isNotEmpty(),
+                            onClick = { selectedClipIds = emptySet() },
+                            modifier = Modifier.weight(1f),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
+                        ) {
+                            Text("Seçimi Temizle", fontSize = 11.sp, color = RavnexColors.TextSecondary)
+                        }
+                    }
+
+                    if (batchBusy) {
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            "$batchLabel ($batchDoneCount/$batchTotalCount)",
+                            color = RavnexColors.Purple,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        LinearProgressIndicator(
+                            progress = { if (batchTotalCount > 0) batchDoneCount.toFloat() / batchTotalCount.toFloat() else 0f },
+                            modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)),
+                            color = RavnexColors.Accent
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        OutlinedButton(
+                            onClick = {
+                                batchJob?.cancel()
+                                batchJob = null
+                                batchBusy = false
                             },
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            modifier = Modifier.fillMaxWidth()
+                        ) { Text("Toplu İşlemi İptal Et", color = RavnexColors.Error, fontSize = 11.sp) }
+                    }
+
+                    Spacer(Modifier.height(8.dp))
+                    val actionTargets = if (selectedClips.isNotEmpty()) selectedClips else allVisibleClips
+                    val targetTag = if (selectedClips.isNotEmpty()) "${selectedClips.size} Seçili" else "Tümü (${actionTargets.size})"
+
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text(if (isCollapsed) "▶" else "▼", color = RavnexColors.Accent, fontSize = 12.sp)
-                        Column {
+                        Button(
+                            enabled = !batchBusy && actionTargets.any { it.status == ClipStatus.READY && it.outputFile?.exists() == true },
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                            onClick = { runBatchSaveToGallery(actionTargets, skipAlreadySaved = true) },
+                            colors = ButtonDefaults.buttonColors(containerColor = RavnexColors.Accent)
+                        ) {
+                            Text("Galeriye Kaydet ($targetTag)", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        }
+
+                        OutlinedButton(
+                            enabled = !batchBusy && actionTargets.any { it.status == ClipStatus.READY && it.outputFile?.exists() == true },
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                            onClick = { runBatchZip(actionTargets) }
+                        ) {
+                            Text("ZIP Paketi ($targetTag)", fontSize = 11.sp, color = RavnexColors.TextPrimary)
+                        }
+
+                        if (onAddToPublishQueue != null) {
+                            OutlinedButton(
+                                enabled = !batchBusy && actionTargets.any { it.status == ClipStatus.READY && it.outputFile?.exists() == true },
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                onClick = {
+                                    val readyTargets = actionTargets.filter { it.status == ClipStatus.READY && it.outputFile?.exists() == true }
+                                    onAddToPublishQueue(readyTargets)
+                                }
+                            ) {
+                                Text("Yayın Kuyruğu ($targetTag)", fontSize = 11.sp, color = RavnexColors.Purple)
+                            }
+                        }
+
+                        OutlinedButton(
+                            enabled = !batchBusy && effectiveSelectedIds.isNotEmpty(),
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                            onClick = { pendingBatchDeleteIds = effectiveSelectedIds }
+                        ) {
                             Text(
-                                group.title,
-                                color = if (group.isActiveJob) RavnexColors.Accent else RavnexColors.TextPrimary,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Text(
-                                "$dateNote · ${group.subtitle} (${group.readyClips.size} hazır)",
-                                color = RavnexColors.TextSecondary,
-                                fontSize = 11.sp
+                                "Seçilenleri Sil (${effectiveSelectedIds.size})",
+                                fontSize = 11.sp,
+                                color = if (effectiveSelectedIds.isNotEmpty()) RavnexColors.Error else RavnexColors.TextSecondary
                             )
                         }
                     }
-                    OutlinedButton(
-                        onClick = {
-                            selectedClipIds = if (allGroupSelected) selectedClipIds - groupIds else selectedClipIds + groupIds
-                        },
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                        modifier = Modifier.height(32.dp)
+                }
+            }
+
+            if (missingParts.isNotEmpty()) {
+                item(key = "missing_parts_banner") {
+                    SectionCard(
+                        title = "⚠ Eksik Seri Bölümü Tespit Edildi",
+                        subtitle = "Eksik/başarısız bölümler: ${missingParts.joinToString(", ") { "Part $it" }}. Mevcut diğer kliplerin Part numaraları bozulmadan korundu."
+                    ) {}
+                }
+            }
+
+            if (jobGroups.isEmpty()) {
+                item(key = "clips_no_filter_match") {
+                    SectionCard(title = "Filtreyle Eşleşen Klip Yok") {
+                        Text("Arama veya filtre ölçütünü temizleyerek tüm $totalAllClips klibi görebilirsiniz.", color = RavnexColors.TextSecondary, fontSize = 12.sp)
+                    }
+                }
+            }
+
+            jobGroups.forEach { group ->
+                val groupIds = group.clips.map { it.id }.toSet()
+                val allGroupSelected = groupIds.isNotEmpty() && groupIds.all { it in effectiveSelectedIds }
+                val isCollapsed = group.groupId in collapsedGroupIds
+                val dateNote = if (group.isActiveJob) "Aktif İş" else fmt.format(Date(group.createdAtMs))
+
+                item(key = "group_hdr_${group.groupId}") {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(RavnexColors.SurfaceElevated)
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Text(
-                            if (allGroupSelected) "Grubu Bırak" else "Grubu Seç",
-                            fontSize = 10.sp,
-                            color = RavnexColors.Accent
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clickable {
+                                        collapsedGroupIds = if (isCollapsed) collapsedGroupIds - group.groupId else collapsedGroupIds + group.groupId
+                                    },
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(if (isCollapsed) "▶" else "▼", color = RavnexColors.Accent, fontSize = 12.sp)
+                                Column {
+                                    Text(
+                                        group.title,
+                                        color = if (group.isActiveJob) RavnexColors.Accent else RavnexColors.TextPrimary,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Text(
+                                        "$dateNote · ${group.subtitle} (${group.readyClips.size} hazır)",
+                                        color = RavnexColors.TextSecondary,
+                                        fontSize = 11.sp
+                                    )
+                                }
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    selectedClipIds = if (allGroupSelected) selectedClipIds - groupIds else selectedClipIds + groupIds
+                                },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                modifier = Modifier.height(32.dp)
+                            ) {
+                                Text(
+                                    if (allGroupSelected) "Grubu Bırak" else "Grubu Seç",
+                                    fontSize = 10.sp,
+                                    color = RavnexColors.Accent
+                                )
+                            }
+                        }
+
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            OutlinedButton(
+                                enabled = !batchBusy && group.readyClips.isNotEmpty(),
+                                onClick = { runBatchSaveToGallery(group.clips, skipAlreadySaved = true) },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                modifier = Modifier.height(30.dp)
+                            ) { Text("Bu İşi Kaydet (${group.readyClips.size})", fontSize = 10.sp, color = RavnexColors.Success) }
+
+                            OutlinedButton(
+                                enabled = !batchBusy && group.readyClips.isNotEmpty(),
+                                onClick = { runBatchZip(group.clips) },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                modifier = Modifier.height(30.dp)
+                            ) { Text("İş ZIP", fontSize = 10.sp, color = RavnexColors.TextPrimary) }
+
+                            OutlinedButton(
+                                enabled = !batchBusy,
+                                onClick = { pendingBatchDeleteIds = groupIds },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                modifier = Modifier.height(30.dp)
+                            ) { Text("İşi Sil (${groupIds.size})", fontSize = 10.sp, color = RavnexColors.Error) }
+                        }
+                    }
+                }
+
+                if (!isCollapsed) {
+                    items(
+                        items = group.clips,
+                        key = { clip -> "${group.groupId}_${clip.id}" }
+                    ) { clip ->
+                        ClipCardItem(
+                            clip = clip,
+                            isSelected = clip.id in effectiveSelectedIds,
+                            onToggleSelect = { id ->
+                                selectedClipIds = if (id in selectedClipIds) selectedClipIds - id else selectedClipIds + id
+                            },
+                            activePreviewId = activePreviewId,
+                            onTogglePreview = { id -> activePreviewId = if (activePreviewId == id) null else id },
+                            onEdit = { editingClip = it },
+                            onSeoCover = { seoClip = it },
+                            onSocialShare = { shareClip = it },
+                            onTransferEditor = { editor, c, f -> handleEditorTransfer(editor, c, f) },
+                            onDelete = { id -> pendingBatchDeleteIds = setOf(id) }
                         )
                     }
                 }
-
-                // Per-Job Quick Batch Actions (works identically on past jobs!)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    OutlinedButton(
-                        enabled = !batchBusy && group.readyClips.isNotEmpty(),
-                        onClick = { runBatchSaveToGallery(group.clips, skipAlreadySaved = true) },
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                        modifier = Modifier.height(30.dp)
-                    ) { Text("Bu İşi Kaydet (${group.readyClips.size})", fontSize = 10.sp, color = RavnexColors.Success) }
-
-                    OutlinedButton(
-                        enabled = !batchBusy && group.readyClips.isNotEmpty(),
-                        onClick = { runBatchZip(group.clips) },
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                        modifier = Modifier.height(30.dp)
-                    ) { Text("İş ZIP", fontSize = 10.sp, color = RavnexColors.TextPrimary) }
-
-                    OutlinedButton(
-                        enabled = !batchBusy,
-                        onClick = { pendingBatchDeleteIds = groupIds },
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                        modifier = Modifier.height(30.dp)
-                    ) { Text("İşi Sil (${groupIds.size})", fontSize = 10.sp, color = RavnexColors.Error) }
-                }
             }
 
-            if (!isCollapsed) {
-                group.clips.forEach { clip ->
-                    ClipCardItem(
-                        clip = clip,
-                        isSelected = clip.id in effectiveSelectedIds,
-                        onToggleSelect = { id ->
-                            selectedClipIds = if (id in selectedClipIds) selectedClipIds - id else selectedClipIds + id
-                        },
-                        activePreviewId = activePreviewId,
-                        onTogglePreview = { id -> activePreviewId = if (activePreviewId == id) null else id },
-                        onEdit = { editingClip = it },
-                        onSeoCover = { seoClip = it },
-                        onSocialShare = { shareClip = it },
-                        onTransferEditor = { editor, c, f -> handleEditorTransfer(editor, c, f) },
-                        onDelete = { id -> pendingBatchDeleteIds = setOf(id) }
-                    )
-                }
+            item(key = "clips_bottom_spacer") {
+                Spacer(Modifier.height(16.dp))
             }
         }
-
-        Spacer(Modifier.height(16.dp))
     }
 }
 

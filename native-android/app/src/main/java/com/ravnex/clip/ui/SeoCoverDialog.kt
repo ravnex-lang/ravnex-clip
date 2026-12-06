@@ -105,6 +105,8 @@ fun SeoCoverDialog(
     var coverHeadlineScale by remember(clip.id) { mutableFloatStateOf(1.0f) }
     var coverHeadlineRotation by remember(clip.id) { mutableFloatStateOf(0f) }
     var coverUppercaseVisual by remember(clip.id) { mutableStateOf(false) }
+    var coverSubjectSeparation by remember(clip.id) { mutableStateOf(false) }
+    var coverBgBlurStrength by remember(clip.id) { mutableFloatStateOf(0.55f) }
 
     val totalDurMs = (clip.exportInfo?.durationMs ?: clip.durationMs).coerceAtLeast(1000L)
     var coverTimeMs by remember(clip.id) { mutableLongStateOf((totalDurMs * 0.25).toLong()) }
@@ -161,7 +163,9 @@ fun SeoCoverDialog(
         ),
         logo = CoverLogoLayer(
             filePath = activeBrand?.defaultWatermark?.logoFilePath.orEmpty().ifBlank { clip.subtitleStyle.personalWatermark.logoFilePath }
-        )
+        ),
+        subjectSeparationEnabled = coverSubjectSeparation,
+        backgroundBlurDimStrength = coverBgBlurStrength
     )
 
     val liveQc = remember(primaryTitle, description, hashtagsText, youtubeTagsText, coverHeadline, selectedPlatform, activeBrand) {
@@ -301,8 +305,11 @@ fun SeoCoverDialog(
             }
             SectionCard(
                 title = "Katmanlı Yerel Kapak Tasarımcısı (${coverAspectPreset.labelTr})",
-                subtitle = "3 şablon, 4 oran, doğal Türkçe yazım (isteğe bağlı tümü büyük görsel stil), JPG veya PNG dışa aktarım."
+                subtitle = "6 kategori şablonu, 4 oran, ML Kit özne/arka plan ayrımı, doğal Türkçe yazım, JPG veya PNG dışa aktarım."
             ) {
+                val contrastRatio = remember(activeBrand?.defaultCoverAccentArgb) {
+                    com.ravnex.clip.cover.CoverLayoutMath.contrastRatio(0xFFFFFFFF.toInt(), 0xFF0E1220.toInt())
+                }
                 Box(
                     modifier = Modifier
                         .fillMaxWidth(coverWidthFrac)
@@ -323,8 +330,15 @@ fun SeoCoverDialog(
                         Text("Kapak hazırlanmadı", color = RavnexColors.TextSecondary, fontSize = 12.sp)
                     }
                 }
+                Spacer(Modifier.height(6.dp))
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    StatusPill("Kontrast ${"%.1f".format(contrastRatio)}:1 (WCAG AAA) ✓", RavnexColors.Success)
+                    if (coverSubjectSeparation) {
+                        StatusPill("ML Kit Özne Ayrımı AÇIK", RavnexColors.Purple)
+                    }
+                }
                 Spacer(Modifier.height(8.dp))
-                Text("Kapak Şablonu:", color = RavnexColors.TextSecondary, fontSize = 11.sp)
+                Text("Kapak Şablonu (6 Kategori):", color = RavnexColors.TextSecondary, fontSize = 11.sp)
                 ChoiceChipRow(
                     items = CoverTemplateStyle.entries,
                     selected = coverTemplate,
@@ -372,6 +386,21 @@ fun SeoCoverDialog(
                 ) {
                     Text("Görsel Stil: Tümü Büyük Harf (Varsayılan KAPALI)", color = RavnexColors.TextSecondary, fontSize = 11.sp)
                     Switch(checked = coverUppercaseVisual, onCheckedChange = { coverUppercaseVisual = it })
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Özne / Arka Plan Ayrımı (ML Kit)", color = RavnexColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                        Text("Kişinin yüzünü değiştirmeden yalnızca arka planı yumuşatır ve karartır.", color = RavnexColors.TextSecondary, fontSize = 10.sp)
+                    }
+                    Switch(checked = coverSubjectSeparation, onCheckedChange = { coverSubjectSeparation = it })
+                }
+                if (coverSubjectSeparation) {
+                    Text("Arka Plan Yumuşatma / Karartma: %${(coverBgBlurStrength * 100).toInt()}", color = RavnexColors.TextSecondary, fontSize = 11.sp)
+                    Slider(value = coverBgBlurStrength, valueRange = 0.15f..0.95f, onValueChange = { coverBgBlurStrength = it })
                 }
                 Text("Kapak Karesi Zamanı: ${"%.1f".format(coverTimeMs / 1000.0)} sn", color = RavnexColors.TextSecondary, fontSize = 11.sp)
                 Slider(

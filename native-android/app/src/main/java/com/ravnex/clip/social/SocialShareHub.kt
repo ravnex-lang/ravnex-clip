@@ -234,7 +234,8 @@ object SocialShareHub {
         publishAtIsoUtc: String? = null,
         coverImageFile: File? = null,
         uploadBaseUrl: String = "https://www.googleapis.com/upload/youtube/v3",
-        httpClient: okhttp3.OkHttpClient = ModelCatalog.defaultClient()
+        httpClient: okhttp3.OkHttpClient = ModelCatalog.defaultClient(),
+        onProgress: (bytesUploaded: Long, totalBytes: Long) -> Unit = { _, _ -> }
     ): YouTubeUploadResult {
         if (accessToken.isBlank()) {
             return YouTubeUploadResult(false, messageTr = "YouTube OAuth erişim belirteci girilmedi.")
@@ -289,11 +290,29 @@ object SocialShareHub {
             } ?: return YouTubeUploadResult(false, messageTr = "YouTube resumable upload URL'si alınamadı.")
             capturedSessionUrl = uploadUrl
 
-            // Step 2: Upload MP4 bytes directly to the resumable upload URL
+            // Step 2: Stream MP4 bytes directly to the resumable upload URL with real progress callback!
+            val totalLen = videoFile.length()
+            val progressBody = object : okhttp3.RequestBody() {
+                override fun contentType() = "video/mp4".toMediaType()
+                override fun contentLength(): Long = totalLen
+                override fun writeTo(sink: okio.BufferedSink) {
+                    val buf = ByteArray(64 * 1024)
+                    var uploaded = 0L
+                    videoFile.inputStream().use { input ->
+                        while (true) {
+                            val read = input.read(buf)
+                            if (read <= 0) break
+                            sink.write(buf, 0, read)
+                            uploaded += read
+                            onProgress(uploaded, totalLen)
+                        }
+                    }
+                }
+            }
             val putReq = Request.Builder()
                 .url(uploadUrl)
                 .header("Content-Type", "video/mp4")
-                .put(videoFile.asRequestBody("video/mp4".toMediaType()))
+                .put(progressBody)
                 .build()
 
             val videoId: String = httpClient.newCall(putReq).execute().use { resp ->

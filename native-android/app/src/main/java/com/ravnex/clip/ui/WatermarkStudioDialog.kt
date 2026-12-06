@@ -2,6 +2,8 @@ package com.ravnex.clip.ui
 
 import android.graphics.Bitmap
 import android.graphics.Color as AndroidColor
+import android.media.MediaMetadataRetriever
+import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
@@ -32,7 +34,10 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -66,15 +71,18 @@ import com.ravnex.clip.pipeline.ClipPipelineController
 import com.ravnex.clip.subtitle.SubtitleLayoutMath
 import com.ravnex.clip.subtitle.SubtitleRenderer
 import com.ravnex.clip.subtitle.WatermarkLogoStorage
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.File
+import kotlin.math.abs
 
 /**
- * V4.9+ Interactive Watermark & Brand Studio Dialog (§11):
+ * V4.9.2 Interactive Watermark & Brand Studio Dialog (A08 / §11):
  *  - Live WYSIWYG overlay preview rendered by the EXACT production [SubtitleRenderer] used in GPU export!
- *  - Shows optional Safe-Zone + Subtitle (Alt/Alt 2) + Part Badge guide lines (guides are NEVER burned into MP4!).
- *  - Drag directly on preview to set free normalized `(X, Y)` position, OR pick any of the 9-point (3x3) presets.
- *  - Supports TEXT, transparent PNG LOGO (safe bounded local copy), and TEXT_AND_LOGO, full 0–100% opacity,
- *    scale, logo scale, rotation (-45°..+45°), font family, outline, shadow, time window & subtle fade.
- *  - Supports isolated Brand Profiles ("RAVNEX", "Ezgi", custom) without affecting default OFF behavior.
+ *  - Automatically decodes a REAL video frame from [sourceVideoPath] (with timeline scrubber) when available!
+ *  - Magnetic center/safe-margin snap guides (editor-only; NEVER burned into exported MP4!).
+ *  - Drag directly on preview OR fine-tune with X%/Y% sliders OR 9-point grid.
+ *  - Works 100% independently even when Subtitles are OFF!
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -82,6 +90,8 @@ fun WatermarkStudioDialog(
     initialStyle: SubtitleStyle,
     hasActivePartBadge: Boolean = false,
     previewBackground: Bitmap? = null,
+    sourceVideoPath: String? = null,
+    sourceDurationMs: Long = 0L,
     aspectRatio: Float = 9f / 16f,
     onApply: (PersonalWatermarkConfig) -> Unit,
     onDismiss: () -> Unit
@@ -89,10 +99,53 @@ fun WatermarkStudioDialog(
     val context = LocalContext.current
     var wm by remember { mutableStateOf(initialStyle.personalWatermark) }
     var showSafeGuides by remember { mutableStateOf(true) }
+    var snapToGuides by remember { mutableStateOf(true) }
     var previewSize by remember { mutableStateOf(IntSize(1, 1)) }
     var profiles by remember { mutableStateOf(BrandProfileStore.loadAll(context).first) }
     var activeProfileId by remember { mutableStateOf(BrandProfileStore.loadAll(context).second) }
     var logoImportStatus by remember { mutableStateOf<String?>(null) }
+
+    // V4.9.2 A08: Real source video frame preview + timeline scrubber (zero black placeholder when source is loaded!)
+    val validSourcePath = remember(sourceVideoPath) {
+        sourceVideoPath?.takeIf { it.isNotBlank() && File(it).isFile }
+    }
+    val effectiveDurationMs = remember(sourceDurationMs) { sourceDurationMs.coerceAtLeast(0L) }
+    var frameScrubMs by remember(validSourcePath, effectiveDurationMs) {
+        mutableLongStateOf(if (effectiveDurationMs > 0L) (effectiveDurationMs * 0.15).toLong() else 1_000L)
+    }
+    var extractedVideoFrame by remember { mutableStateOf<Bitmap?>(null) }
+    LaunchedEffect(validSourcePath, frameScrubMs, previewBackground) {
+        if (previewBackground != null || validSourcePath == null) return@LaunchedEffect
+        val decoded = withContext(Dispatchers.IO) {
+            val r = MediaMetadataRetriever()
+            try {
+                r.setDataSource(validSourcePath)
+                val tsUs = frameScrubMs.coerceAtLeast(0L) * 1000L
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                    r.getScaledFrameAtTime(tsUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 720, 720)
+                        ?: r.getFrameAtTime(tsUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                } else {
+                    r.getFrameAtTime(tsUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                }
+            } catch (_: Throwable) {
+                null
+            } finally {
+                runCatching { r.release() }
+            }
+        }
+        val old = extractedVideoFrame
+        extractedVideoFrame = decoded
+        if (old != null && old !== decoded && !old.isRecycled) {
+            runCatching { old.recycle() }
+        }
+    }
+    DisposableEffect(Unit) {
+        onDispose {
+            extractedVideoFrame?.let { b -> if (!b.isRecycled) runCatching { b.recycle() } }
+            extractedVideoFrame = null
+        }
+    }
+    val effectiveBgBitmap = previewBackground ?: extractedVideoFrame
 
     val logoPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
@@ -142,6 +195,9 @@ fun WatermarkStudioDialog(
         SubtitleLayoutMath.detectWatermarkCollisions(wmRectNorm, previewStyle, hasActivePartBadge)
     }
 
+    val snappedCenterX = wm.useCustomPosition && abs(wm.customNormX - 0.50f) < 0.015f
+    val snappedCenterY = wm.useCustomPosition && abs(wm.customNormY - 0.50f) < 0.015f
+
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
@@ -160,13 +216,18 @@ fun WatermarkStudioDialog(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("Filigran & Marka Stüdyosu", color = RavnexColors.TextPrimary, fontSize = 20.sp, fontWeight = FontWeight.Bold)
-                    Text("Varsayılan KAPALI · Sürükle-bırak konum · PNG Logo · 9 Nokta · WYSIWYG", color = RavnexColors.TextSecondary, fontSize = 11.sp)
+                    Text("Marka & Filigran Stüdyosu", color = RavnexColors.TextPrimary, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                    Text(
+                        if (effectiveBgBitmap != null) "Gerçek video karesi canlı önizleme · Altyazı kapalıyken de bağımsız çalışır"
+                        else "Varsayılan KAPALI · Sürükle-bırak konum · PNG Logo · 9 Nokta · WYSIWYG",
+                        color = RavnexColors.TextSecondary,
+                        fontSize = 11.sp
+                    )
                 }
                 OutlinedButton(onClick = onDismiss) { Text("Kapat", color = RavnexColors.TextSecondary) }
             }
 
-            // Live Interactive WYSIWYG Drag Canvas
+            // Live Interactive WYSIWYG Drag Canvas (with magnetic center & safe-zone snap!)
             val boxWidthFrac = if (aspectRatio < 0.8f) 0.56f else 1.0f
             Box(
                 modifier = Modifier
@@ -176,25 +237,33 @@ fun WatermarkStudioDialog(
                     .clip(RoundedCornerShape(14.dp))
                     .background(Color(0xFF101426))
                     .onSizeChanged { previewSize = it }
-                    .pointerInput(Unit) {
+                    .pointerInput(snapToGuides) {
                         detectDragGestures { change, dragAmount ->
                             change.consume()
                             val pw = previewSize.width.coerceAtLeast(1).toFloat()
                             val ph = previewSize.height.coerceAtLeast(1).toFloat()
                             val baseX = if (wm.useCustomPosition) wm.customNormX else wm.effectiveAnchor9.normX
                             val baseY = if (wm.useCustomPosition) wm.customNormY else wm.effectiveAnchor9.normY
+                            var nextX = (baseX + dragAmount.x / pw).coerceIn(0.04f, 0.96f)
+                            var nextY = (baseY + dragAmount.y / ph).coerceIn(0.04f, 0.96f)
+                            if (snapToGuides) {
+                                if (abs(nextX - 0.50f) < 0.022f) nextX = 0.50f
+                                if (abs(nextY - 0.50f) < 0.022f) nextY = 0.50f
+                                if (abs(nextX - 0.08f) < 0.018f) nextX = 0.08f
+                                if (abs(nextX - 0.92f) < 0.018f) nextX = 0.92f
+                            }
                             wm = wm.copy(
                                 enabled = true,
                                 useCustomPosition = true,
-                                customNormX = (baseX + dragAmount.x / pw).coerceIn(0.04f, 0.96f),
-                                customNormY = (baseY + dragAmount.y / ph).coerceIn(0.04f, 0.96f)
+                                customNormX = nextX,
+                                customNormY = nextY
                             )
                         }
                     }
             ) {
-                if (previewBackground != null) {
+                if (effectiveBgBitmap != null) {
                     Image(
-                        bitmap = previewBackground.asImageBitmap(),
+                        bitmap = effectiveBgBitmap.asImageBitmap(),
                         contentDescription = "Video Karesi",
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()
@@ -207,7 +276,7 @@ fun WatermarkStudioDialog(
                     modifier = Modifier.fillMaxSize()
                 )
                 if (showSafeGuides) {
-                    // Editor-only guide lines (NEVER burned into exported MP4!)
+                    // Editor-only guide lines & magnetic center snap crosshairs (NEVER burned into exported MP4!)
                     Canvas(modifier = Modifier.fillMaxSize()) {
                         val dash = PathEffect.dashPathEffect(floatArrayOf(10f, 8f), 0f)
                         drawRect(
@@ -216,6 +285,22 @@ fun WatermarkStudioDialog(
                             size = Size(size.width * 0.88f, size.height * 0.78f),
                             style = Stroke(width = 2f, pathEffect = dash)
                         )
+                        if (snappedCenterX) {
+                            drawLine(
+                                color = Color(0xCC38BDF8),
+                                start = Offset(size.width * 0.5f, 0f),
+                                end = Offset(size.width * 0.5f, size.height),
+                                strokeWidth = 2.5f
+                            )
+                        }
+                        if (snappedCenterY) {
+                            drawLine(
+                                color = Color(0xCC38BDF8),
+                                start = Offset(0f, size.height * 0.5f),
+                                end = Offset(size.width, size.height * 0.5f),
+                                strokeWidth = 2.5f
+                            )
+                        }
                         if (wm.isEffectivelyActive && wm.useCustomPosition) {
                             drawCircle(
                                 color = RavnexColors.Accent,
@@ -228,14 +313,31 @@ fun WatermarkStudioDialog(
                 }
             }
 
+            if (validSourcePath != null && effectiveDurationMs > 1_000L && previewBackground == null) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        "Önizleme Video Karesi Zamanı: ${formatMs(frameScrubMs)} / ${formatMs(effectiveDurationMs)}",
+                        color = RavnexColors.TextSecondary,
+                        fontSize = 11.sp
+                    )
+                    Slider(
+                        value = frameScrubMs.toFloat().coerceIn(0f, effectiveDurationMs.toFloat()),
+                        valueRange = 0f..effectiveDurationMs.toFloat(),
+                        onValueChange = { frameScrubMs = it.toLong() }
+                    )
+                }
+            }
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("Önizleme üzerinde sürükleyerek filigranı taşıyın", color = RavnexColors.TextSecondary, fontSize = 11.sp)
+                Text("Önizleme üzerinde sürükleyin · Kılavuzlar MP4'e yazılmaz", color = RavnexColors.TextSecondary, fontSize = 11.sp, modifier = Modifier.weight(1f))
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("Kılavuz", color = RavnexColors.TextSecondary, fontSize = 11.sp)
+                    Text("Mıknatıs", color = RavnexColors.TextSecondary, fontSize = 10.sp)
+                    Switch(checked = snapToGuides, onCheckedChange = { snapToGuides = it })
+                    Text("Kılavuz", color = RavnexColors.TextSecondary, fontSize = 10.sp)
                     Switch(checked = showSafeGuides, onCheckedChange = { showSafeGuides = it })
                 }
             }
@@ -310,14 +412,29 @@ fun WatermarkStudioDialog(
                         wm = wm.copy(anchor9 = anchor, useCustomPosition = false, customNormX = anchor.normX, customNormY = anchor.normY)
                     }
                 )
-                if (wm.useCustomPosition) {
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        "Özel Konum Aktif: X=${(wm.customNormX * 100).toInt()}%, Y=${(wm.customNormY * 100).toInt()}%",
-                        color = RavnexColors.Accent,
-                        fontSize = 11.sp
-                    )
-                }
+                val curX = if (wm.useCustomPosition) wm.customNormX else wm.effectiveAnchor9.normX
+                val curY = if (wm.useCustomPosition) wm.customNormY else wm.effectiveAnchor9.normY
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "İnce Yatay Konum (X): %${(curX * 100).toInt()}" + if (snappedCenterX) " (Merkez Kilitli)" else "",
+                    color = if (wm.useCustomPosition) RavnexColors.Accent else RavnexColors.TextSecondary,
+                    fontSize = 11.sp
+                )
+                Slider(
+                    value = curX.coerceIn(0.04f, 0.96f),
+                    valueRange = 0.04f..0.96f,
+                    onValueChange = { nx -> wm = wm.copy(enabled = true, useCustomPosition = true, customNormX = nx, customNormY = curY) }
+                )
+                Text(
+                    "İnce Dikey Konum (Y): %${(curY * 100).toInt()}" + if (snappedCenterY) " (Merkez Kilitli)" else "",
+                    color = if (wm.useCustomPosition) RavnexColors.Accent else RavnexColors.TextSecondary,
+                    fontSize = 11.sp
+                )
+                Slider(
+                    value = curY.coerceIn(0.04f, 0.96f),
+                    valueRange = 0.04f..0.96f,
+                    onValueChange = { ny -> wm = wm.copy(enabled = true, useCustomPosition = true, customNormX = curX, customNormY = ny) }
+                )
             }
 
             // Opacity, Scale, Rotation, Font, Outline, Time Window & Fade

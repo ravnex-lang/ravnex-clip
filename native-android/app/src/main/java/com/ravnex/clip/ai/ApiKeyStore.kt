@@ -169,8 +169,81 @@ class ApiKeyStore(context: Context) {
         prefs.getString("v2_youtube_access_token", null)?.trim()?.takeIf { it.isNotEmpty() }
 
     fun setYouTubeAccessToken(token: String) {
-        if (token.isBlank()) prefs.edit().remove("v2_youtube_access_token").apply()
-        else prefs.edit().putString("v2_youtube_access_token", token.trim()).apply()
+        if (token.isBlank()) {
+            prefs.edit()
+                .remove("v2_youtube_access_token")
+                .remove("v492_yt_auth_mode")
+                .apply()
+        } else {
+            prefs.edit().putString("v2_youtube_access_token", token.trim()).apply()
+        }
+    }
+
+    fun getYouTubeOAuthClientId(): String? =
+        prefs.getString("v492_yt_oauth_client_id", null)?.trim()?.takeIf { it.isNotEmpty() }
+
+    fun setYouTubeOAuthClientId(clientId: String) {
+        if (clientId.isBlank()) prefs.edit().remove("v492_yt_oauth_client_id").apply()
+        else prefs.edit().putString("v492_yt_oauth_client_id", clientId.trim()).apply()
+    }
+
+    fun getYouTubeRefreshToken(): String? =
+        prefs.getString("v492_yt_refresh_token", null)?.trim()?.takeIf { it.isNotEmpty() }
+
+    fun setYouTubeRefreshToken(token: String) {
+        if (token.isBlank()) prefs.edit().remove("v492_yt_refresh_token").apply()
+        else prefs.edit().putString("v492_yt_refresh_token", token.trim()).apply()
+    }
+
+    fun getYouTubeAuthMode(): com.ravnex.clip.social.SocialAuthMode {
+        val raw = prefs.getString("v492_yt_auth_mode", null)
+        if (!raw.isNullOrBlank()) return com.ravnex.clip.social.SocialAuthMode.fromId(raw)
+        return if (getYouTubeAccessToken() != null) com.ravnex.clip.social.SocialAuthMode.TOKEN_PASTED
+        else com.ravnex.clip.social.SocialAuthMode.NOT_CONFIGURED
+    }
+
+    fun setYouTubeAuthMode(mode: com.ravnex.clip.social.SocialAuthMode) {
+        prefs.edit().putString("v492_yt_auth_mode", mode.id).apply()
+    }
+
+    fun getYouTubeChannelSummary(): String? =
+        prefs.getString("v492_yt_channel_summary", null)?.trim()?.takeIf { it.isNotEmpty() }
+
+    fun setYouTubeChannelSummary(summary: String?) {
+        if (summary.isNullOrBlank()) prefs.edit().remove("v492_yt_channel_summary").apply()
+        else prefs.edit().putString("v492_yt_channel_summary", summary.trim()).apply()
+    }
+
+    fun saveYouTubePendingPkce(verifier: String, state: String) {
+        prefs.edit()
+            .putString("v492_yt_pkce_verifier", verifier)
+            .putString("v492_yt_pkce_state", state)
+            .apply()
+    }
+
+    fun consumeYouTubePendingPkce(): Pair<String?, String?> {
+        val v = prefs.getString("v492_yt_pkce_verifier", null)
+        val s = prefs.getString("v492_yt_pkce_state", null)
+        clearYouTubePendingPkce()
+        return v to s
+    }
+
+    fun clearYouTubePendingPkce() {
+        prefs.edit()
+            .remove("v492_yt_pkce_verifier")
+            .remove("v492_yt_pkce_state")
+            .apply()
+    }
+
+    fun clearYouTubeSession() {
+        prefs.edit()
+            .remove("v2_youtube_access_token")
+            .remove("v492_yt_refresh_token")
+            .remove("v492_yt_auth_mode")
+            .remove("v492_yt_channel_summary")
+            .remove("v492_yt_pkce_verifier")
+            .remove("v492_yt_pkce_state")
+            .apply()
     }
 
     fun hasExternalUploadConsent(): Boolean = prefs.getBoolean("v2_external_upload_consent", false)

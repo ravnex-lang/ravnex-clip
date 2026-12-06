@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="conflict_banner_title">設定の競合を検出</string>
+    <string name="conflict_fix_button">ワンタップで修正</string>
+    <string name="nav_ai_center">AIハブ</string>
+    <string name="nav_clips_v2">クリップ(%1$d)</string>
+    <string name="nav_publish">公開</string>
+    <string name="nav_settings_v2">設定</string>
+    <string name="nav_studio_v2">スタジオ</string>
+    <string name="publish_calendar_section">公開カレンダーと承認キュー</string>
+    <string name="publish_editors_section">外部エディター (L1 · L2 · L3)</string>
+    <string name="publish_oauth_section">SNSアカウントと YouTube OAuth PKCE</string>
+    <string name="publish_tab_subtitle">OAuth連携、公開カレンダー、承認キュー、外部エディター連携</string>
+    <string name="publish_tab_title">公開・外部エディターハブ</string>
+    <string name="settings_perf_benchmark_title">パフォーマンスとテレメトリ</string>
+    <string name="settings_polish_section">ビジュアル演出とオプション</string>
+    <string name="settings_splash_intro_label">起動時ロゴアニメーション (初期オフ)</string>
+    <string name="settings_subtle_sounds_label">控えめな完了音 (初期オフ)</string>
+    <string name="studio_search_hint">設定を検索 (Alt 2, 透かし, 4K, 音声…)</string>
+    <string name="studio_section_audio_video">音声と映像</string>
+    <string name="studio_section_brand_watermark">ブランドと透かし</string>
+    <string name="studio_section_content_director">コンテンツと演出</string>
+    <string name="studio_section_engine">処理エンジンとAI</string>
+    <string name="studio_section_seo_cover">SEO・カバー・公開</string>
+    <string name="studio_section_subtitles_alt2">字幕と Alt 2</string>
+    <string name="studio_section_webcam_roi">ウェブカメラと手動ROI</string>
+    <string name="watermark_independent_note">字幕オフでも独立して動作 · 初期設定オフ</string>
+    <string name="watermark_standalone_cta">透かしを編集 (ライブプレビュー)</string>
+</resources>

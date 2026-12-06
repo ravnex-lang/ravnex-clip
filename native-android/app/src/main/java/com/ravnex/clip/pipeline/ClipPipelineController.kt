@@ -1601,6 +1601,25 @@ object ClipPipelineController {
                 val updatedHistory = JobHistoryStore.loadHistory(appCtx)
                 val prevCount = JobHistoryStore.excludedRangesForSource(appCtx, src.fingerprint).size
                 val ratioTag = activeRatios.joinToString("+") { it.shortLabel }
+                val totalElapsedMs = (System.currentTimeMillis() - _state.value.jobStartedAtMs).coerceAtLeast(0L)
+                val benchRecord = com.ravnex.clip.storage.PipelineBenchmarkRecord(
+                    runId = jobId,
+                    recordedAtMs = System.currentTimeMillis(),
+                    appVersion = com.ravnex.clip.BuildConfig.VERSION_NAME,
+                    sourceDurationSec = (src.durationMs / 1000L).toInt(),
+                    sourceResolutionLabel = "${src.displayWidth}×${src.displayHeight}@${src.fps.toInt()}fps",
+                    outputResolutionLabel = "$ratioTag ${cfg.resolution.label}@${cfg.fps.fps}fps",
+                    clipCountProduced = okCount,
+                    totalMs = totalElapsedMs,
+                    asrCacheHit = _state.value.transcriptionInfo?.contains("Önbellek", ignoreCase = true) == true,
+                    audioCacheHit = cachedAudioAnalysis?.first == src.fingerprint,
+                    peakHeapMb = com.ravnex.clip.storage.PerformanceBenchmarkStore.capturePeakHeapMb(),
+                    thermalStatusLabel = com.ravnex.clip.storage.PerformanceBenchmarkStore.captureThermalStatus(appCtx),
+                    vadBackend = sharedAudio?.vadBackend ?: "Deterministic-Energy-VAD",
+                    asdBackend = _state.value.asdBackendUsed ?: "Not-Run"
+                )
+                com.ravnex.clip.storage.PerformanceBenchmarkStore.record(appCtx, benchRecord)
+                val timingLine = "Toplam ${"%.1f".format(totalElapsedMs / 1000.0)} sn · Peak RAM ${benchRecord.peakHeapMb} MB · Termal: ${benchRecord.thermalStatusLabel} · VAD: ${benchRecord.vadBackend}"
                 val summary = if (okCount > 0) {
                     "$okCount/${finalClips.size} çıktı hazır ($ratioTag · ${cfg.resolution.label} · ${cfg.fps.fps} FPS) ✓"
                 } else {
@@ -1616,9 +1635,20 @@ object ClipPipelineController {
                         resumableCheckpoint = JobHistoryStore.loadResumableCheckpoint(appCtx),
                         previousClipCountForSource = prevCount,
                         overallProgress = 1f,
+                        stageTimingsSummary = timingLine,
                         phaseMessage = summary,
                         errorMessage = if (okCount == 0) finalClips.firstOrNull()?.errorMessage else null
                     )
+                }
+                if (okCount > 0 && com.ravnex.clip.storage.StudioPreferencesStore.isSubtleSoundsEnabled(appCtx)) {
+                    runCatching {
+                        val am = appCtx.getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager
+                        if (am?.ringerMode == android.media.AudioManager.RINGER_MODE_NORMAL) {
+                            val tg = android.media.ToneGenerator(android.media.AudioManager.STREAM_NOTIFICATION, 35)
+                            tg.startTone(android.media.ToneGenerator.TONE_PROP_ACK, 140)
+                            android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ runCatching { tg.release() } }, 350L)
+                        }
+                    }
                 }
                 ClipProcessingService.stop(appCtx, summary)
                 withContext(Dispatchers.Main) { onFinished(finalClips) }

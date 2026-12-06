@@ -892,10 +892,14 @@ fun ClipEditorDialog(
                 val wm = subStyle.personalWatermark
                 var showWatermarkStudio by remember { mutableStateOf(false) }
                 if (showWatermarkStudio) {
+                    val wmPreviewPath = clip.outputFile?.takeIf { it.exists() }?.absolutePath ?: source.localFilePath
+                    val wmPreviewDur = if (clip.outputFile?.exists() == true) clip.durationMs else source.durationMs
                     WatermarkStudioDialog(
                         initialStyle = subStyle,
                         hasActivePartBadge = burnPartBadge && !previewBadgeLabel.isNullOrBlank(),
                         previewBackground = null,
+                        sourceVideoPath = wmPreviewPath,
+                        sourceDurationMs = wmPreviewDur,
                         aspectRatio = clip.aspectRatio.ratioW.toFloat() / clip.aspectRatio.ratioH.toFloat().coerceAtLeast(1f),
                         onApply = { updatedWm -> subStyle = subStyle.copy(personalWatermark = updatedWm) },
                         onDismiss = { showWatermarkStudio = false }

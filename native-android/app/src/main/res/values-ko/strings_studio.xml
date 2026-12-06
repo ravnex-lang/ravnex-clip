@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="conflict_banner_title">설정 충돌 감지됨</string>
+    <string name="conflict_fix_button">원탭 해결</string>
+    <string name="nav_ai_center">AI 허브</string>
+    <string name="nav_clips_v2">클립(%1$d)</string>
+    <string name="nav_publish">게시</string>
+    <string name="nav_settings_v2">설정</string>
+    <string name="nav_studio_v2">스튜디오</string>
+    <string name="publish_calendar_section">게시 캘린더 및 승인 대기열</string>
+    <string name="publish_editors_section">외부 편집기 (L1 · L2 · L3)</string>
+    <string name="publish_oauth_section">소셜 계정 및 YouTube OAuth PKCE</string>
+    <string name="publish_tab_subtitle">OAuth 연동, 게시 캘린더, 승인 대기열 및 외부 편집기 전송</string>
+    <string name="publish_tab_title">게시 및 외부 편집기 허브</string>
+    <string name="settings_perf_benchmark_title">성능 및 텔레메트리 요약</string>
+    <string name="settings_polish_section">시각 효과 및 선택 옵션</string>
+    <string name="settings_splash_intro_label">시작 로고 애니메이션 (기본 꺼짐)</string>
+    <string name="settings_subtle_sounds_label">은은한 완료 알림음 (기본 꺼짐)</string>
+    <string name="studio_search_hint">설정 검색 (Alt 2, 워터마크, 웹캠, 4K…)</string>
+    <string name="studio_section_audio_video">오디오 및 비디오</string>
+    <string name="studio_section_brand_watermark">브랜드 및 워터마크</string>
+    <string name="studio_section_content_director">콘텐츠 및 디렉터</string>
+    <string name="studio_section_engine">처리 엔진 및 AI</string>
+    <string name="studio_section_seo_cover">SEO, 커버 및 게시</string>
+    <string name="studio_section_subtitles_alt2">자막 및 Alt 2</string>
+    <string name="studio_section_webcam_roi">웹캠 및 수동 ROI</string>
+    <string name="watermark_independent_note">자막이 꺼져 있어도 독립 작동 · 기본 꺼짐</string>
+    <string name="watermark_standalone_cta">워터마크 편집 (실시간 미리보기)</string>
+</resources>

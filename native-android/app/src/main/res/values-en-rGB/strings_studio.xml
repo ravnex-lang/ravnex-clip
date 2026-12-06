@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="conflict_banner_title">Conflicting Settings Detected</string>
+    <string name="conflict_fix_button">Fix in 1 Tap</string>
+    <string name="nav_ai_center">AI Hub</string>
+    <string name="nav_clips_v2">Clips (%1$d)</string>
+    <string name="nav_publish">Publish</string>
+    <string name="nav_settings_v2">Settings</string>
+    <string name="nav_studio_v2">Studio</string>
+    <string name="publish_calendar_section">Publication Calendar &amp; Approval Queue</string>
+    <string name="publish_editors_section">External Editors (L1 · L2 · L3)</string>
+    <string name="publish_oauth_section">Social Account &amp; YouTube OAuth PKCE</string>
+    <string name="publish_tab_subtitle">OAuth connection, publish calendar, approval queue, analytics feedback &amp; editor handoff</string>
+    <string name="publish_tab_title">Publish &amp; External Editor Hub</string>
+    <string name="settings_perf_benchmark_title">Performance &amp; Telemetry Summary</string>
+    <string name="settings_polish_section">Visual Polish &amp; Optional Effects</string>
+    <string name="settings_splash_intro_label">Startup Logo Reveal (Default OFF)</string>
+    <string name="settings_subtle_sounds_label">Subtle Completion Tone (Respects Silent · OFF)</string>
+    <string name="studio_search_hint">Search settings (Alt 2, watermark, webcam, 4K, audio…)</string>
+    <string name="studio_section_audio_video">Audio &amp; Video</string>
+    <string name="studio_section_brand_watermark">Brand &amp; Watermark</string>
+    <string name="studio_section_content_director">Content &amp; Director</string>
+    <string name="studio_section_engine">Processing &amp; AI</string>
+    <string name="studio_section_seo_cover">SEO, Cover &amp; Publish</string>
+    <string name="studio_section_subtitles_alt2">Subtitles &amp; Alt 2</string>
+    <string name="studio_section_webcam_roi">Webcam &amp; Manual ROI</string>
+    <string name="watermark_independent_note">Works independently even when Subtitles are OFF · Default OFF · Drag &amp; PNG Logo</string>
+    <string name="watermark_standalone_cta">Edit Watermark (Live Preview)</string>
+</resources>

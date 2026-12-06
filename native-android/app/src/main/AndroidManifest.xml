@@ -84,12 +84,13 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-            <!-- OpenRouter OAuth 2.0 PKCE callback (strict /openrouter path verified in MainActivity & OAuthPkceManager) -->
+            <!-- OAuth 2.0 PKCE callbacks (strict /openrouter & /youtube paths + CSRF state verified in MainActivity) -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="ravnexclip" android:host="oauth" android:path="/openrouter" />
+                <data android:scheme="ravnexclip" android:host="oauth" android:path="/youtube" />
             </intent-filter>
             <!-- Share a gallery video directly into RAVNEX Clip -->
             <intent-filter>

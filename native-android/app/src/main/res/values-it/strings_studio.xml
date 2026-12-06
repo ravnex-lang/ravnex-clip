@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="conflict_banner_title">Conflitto impostazioni rilevato</string>
+    <string name="conflict_fix_button">Risolvi con 1 tocco</string>
+    <string name="nav_ai_center">Centro IA</string>
+    <string name="nav_clips_v2">Clip (%1$d)</string>
+    <string name="nav_publish">Pubblica</string>
+    <string name="nav_settings_v2">Opzioni</string>
+    <string name="nav_studio_v2">Studio</string>
+    <string name="publish_calendar_section">Calendario e coda approvazione</string>
+    <string name="publish_editors_section">Editor esterni (L1 · L2 · L3)</string>
+    <string name="publish_oauth_section">Account social e YouTube OAuth PKCE</string>
+    <string name="publish_tab_subtitle">OAuth, calendario pubblicazioni, coda di approvazione ed editor esterni</string>
+    <string name="publish_tab_title">Centro pubblicazione ed editor</string>
+    <string name="settings_perf_benchmark_title">Prestazioni e Telemetria</string>
+    <string name="settings_polish_section">Effetti visivi opzionali</string>
+    <string name="settings_splash_intro_label">Animazione logo all\'avvio (OFF)</string>
+    <string name="settings_subtle_sounds_label">Suono discreto completamento (OFF)</string>
+    <string name="studio_search_hint">Cerca impostazioni (Alt 2, filigrana, 4K…)</string>
+    <string name="studio_section_audio_video">Audio e Video</string>
+    <string name="studio_section_brand_watermark">Brand e Filigrana</string>
+    <string name="studio_section_content_director">Contenuto e Regia</string>
+    <string name="studio_section_engine">Motore e IA</string>
+    <string name="studio_section_seo_cover">SEO, Copertina e Export</string>
+    <string name="studio_section_subtitles_alt2">Sottotitoli e Alt 2</string>
+    <string name="studio_section_webcam_roi">Webcam e ROI manuale</string>
+    <string name="watermark_independent_note">Funziona anche con sottotitoli disattivati · Predefinito OFF</string>
+    <string name="watermark_standalone_cta">Modifica filigrana (Anteprima)</string>
+</resources>

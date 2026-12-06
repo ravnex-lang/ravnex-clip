@@ -17,6 +17,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -395,14 +396,116 @@ fun SettingsScreen(
             )
         }
 
+        // V4.9.2 A12: Opt-in Visual Polish & Subtle Completion Sound (both default OFF!)
+        var splashEnabled by remember { mutableStateOf(com.ravnex.clip.storage.StudioPreferencesStore.isSplashIntroEnabled(context)) }
+        var subtleSoundsEnabled by remember { mutableStateOf(com.ravnex.clip.storage.StudioPreferencesStore.isSubtleSoundsEnabled(context)) }
         SectionCard(
-            title = "Çevrimdışı Türkçe Konuşma Tanıma (ASR) Durumu",
-            subtitle = "Şeffaf teknik değerlendirme"
+            title = com.ravnex.clip.i18n.appStr(com.ravnex.clip.R.string.settings_polish_section),
+            subtitle = "İsteğe bağlıdır ve varsayılan KAPALIDIR. Sistem 'Animasyonları Kaldır' ve Sessiz/Rahatsız Etme modlarına otomatik uyar."
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    com.ravnex.clip.i18n.appStr(com.ravnex.clip.R.string.settings_splash_intro_label),
+                    color = RavnexColors.TextPrimary,
+                    fontSize = 12.sp,
+                    modifier = Modifier.weight(1f)
+                )
+                Switch(
+                    checked = splashEnabled,
+                    onCheckedChange = { on ->
+                        splashEnabled = on
+                        com.ravnex.clip.storage.StudioPreferencesStore.setSplashIntroEnabled(context, on)
+                    }
+                )
+            }
+            Spacer(Modifier.height(6.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    com.ravnex.clip.i18n.appStr(com.ravnex.clip.R.string.settings_subtle_sounds_label),
+                    color = RavnexColors.TextPrimary,
+                    fontSize = 12.sp,
+                    modifier = Modifier.weight(1f)
+                )
+                Switch(
+                    checked = subtleSoundsEnabled,
+                    onCheckedChange = { on ->
+                        subtleSoundsEnabled = on
+                        com.ravnex.clip.storage.StudioPreferencesStore.setSubtleSoundsEnabled(context, on)
+                    }
+                )
+            }
+        }
+
+        // V4.9.2 A13: Performance Benchmark & Thermal Telemetry Summary (sanitized JSON export)
+        var benchRefresh by remember { mutableStateOf(0) }
+        val benchRecords = remember(benchRefresh) { com.ravnex.clip.storage.PerformanceBenchmarkStore.loadAll(context) }
+        val benchSummary = remember(benchRecords) { com.ravnex.clip.storage.PerformanceBenchmarkStore.summarize(benchRecords) }
+        SectionCard(
+            title = com.ravnex.clip.i18n.appStr(com.ravnex.clip.R.string.settings_perf_benchmark_title) + " (${benchSummary.totalRuns} Çalışma)",
+            subtitle = "Gerçek aşama süreleri, önbellek isabet oranı, RAM tepe değeri ve termal durum (sıfır API anahtarı / özel yol)."
+        ) {
+            if (benchSummary.totalRuns == 0) {
+                Text(
+                    "Henüz tamamlanmış üretim ölçümü yok. İlk klip üretiminizden sonra gerçek cihaz performans verileri burada görünecektir.",
+                    color = RavnexColors.TextSecondary,
+                    fontSize = 12.sp
+                )
+            } else {
+                Text(
+                    "Ortalama toplam süre: ${"%.1f".format(benchSummary.avgTotalSec)} sn · ASR Önbellek İsabeti: %${benchSummary.asrCacheHitRatePct}\n" +
+                        "Tepe JVM Bellek: ${benchSummary.maxPeakHeapMb} MB · Son Termal Durum: ${benchSummary.lastThermalStatus}",
+                    color = RavnexColors.TextPrimary,
+                    fontSize = 12.sp
+                )
+                benchRecords.firstOrNull()?.let { last ->
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        "Son çalışma: ${last.outputResolutionLabel} · ${last.clipCountProduced} klip · VAD: ${last.vadBackend} · ASD: ${last.asdBackend}",
+                        color = RavnexColors.TextSecondary,
+                        fontSize = 11.sp
+                    )
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                OutlinedButton(
+                    onClick = {
+                        val json = com.ravnex.clip.storage.PerformanceBenchmarkStore.buildSanitizedExportJson(benchRecords)
+                        val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                        cm.setPrimaryClip(android.content.ClipData.newPlainText("RAVNEX Benchmark Telemetry", json))
+                        ClipPipelineController.postToast("Temizlenmiş performans telemetrisi panoya kopyalandı ✓")
+                    },
+                    modifier = Modifier.weight(1.2f)
+                ) { Text("Telemetri JSON Kopyala", fontSize = 11.sp, color = RavnexColors.Cyan) }
+                if (benchSummary.totalRuns > 0) {
+                    OutlinedButton(
+                        onClick = {
+                            com.ravnex.clip.storage.PerformanceBenchmarkStore.clear(context)
+                            benchRefresh++
+                            ClipPipelineController.postToast("Performans kayıtları temizlendi")
+                        },
+                        modifier = Modifier.weight(0.7f)
+                    ) { Text("Temizle", fontSize = 11.sp, color = RavnexColors.TextSecondary) }
+                }
+            }
+        }
+
+        SectionCard(
+            title = "Çevrimdışı Türkçe Konuşma Tanıma (whisper.cpp JNI)",
+            subtitle = "Şeffaf cihaz içi ve bulut hibrit ASR durumu"
         ) {
             Text(
-                "Anahtarsız tamamen çevrimdışı Türkçe ASR (örn. Sherpa-ONNX Whisper) için APK'ya 75–240 MB model gömülmesi gerekir. " +
-                    "Uygulamayı hafif tutmak için otomatik Türkçe ASR ücretsiz Groq Whisper / Gemini Audio / kendi yerel sunucunuz üzerinden çalışır; " +
-                    "ASR başarısız olduğunda sessizce atlanmaz — tekrar deneme, doğrudan SRT/VTT yapıştırma veya altyazısız devam seçeneği sunulur.",
+                "Uygulama içinde derli MIT lisanslı whisper.cpp v1.9.6 yerel motoru (libravnex_whisper.so) bulunur. " +
+                    "APK boyutunu hafif tutmak için GGML ağırlıkları (Tiny Q5_1: 30.7 MB veya Base Q5_1: 56.9 MB) AI Merkezi sekmesinden SHA-256 doğrulamasıyla isteğe bağlı indirilir; " +
+                    "indirildikten sonra API anahtarsız ve internetsiz Türkçe konuşma tanıma yerel olarak çalışır.",
                 color = RavnexColors.TextSecondary,
                 fontSize = 12.sp
             )
@@ -427,10 +530,10 @@ fun SettingsScreen(
             Text("Sürüm: ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})", color = RavnexColors.TextPrimary, fontSize = 13.sp)
             Spacer(Modifier.height(4.dp))
             Text(
-                "• Çoklu format yerel video stüdyosu: 9:16, 16:9, 1:1, 4:5, 4:3, 3:4, 21:9, Orijinal ve Özel boyut.\n" +
-                    "• 12 uygulama dili (RTL Arapça & en-GB/en-US dahil) + 12 dil altyazı çevirisi (CJK/Arapça uyumlu) + 26 sabit boyutlu stil.\n" +
-                    "• Canlı katalog destekli AI Kalite Profilleri (Hızlı/Dengeli/Maksimum), Android 15/16 mediaProcessing FGS, v5 kontrol noktası.\n" +
-                    "• Reklamsız, zorunlu filigransız (isteğe bağlı kişisel saydam filigran), aboneliksiz; Ücretsiz Mod varsayılan açıktır.",
+                "• Yerel AI Stüdyosu: derli MIT whisper.cpp v1.9.6 JNI + Silero VAD v5.1.2 ONNX + LR-ASD ONNX + ML Kit GenAI & Selfie Segmentation.\n" +
+                    "• 5 sekmeli mobil stüdyo, 13 yerel dil kaynağı, 26 sabit boyutlu altyazı stili, Alt 2 kilitli konum, bağımsız Marka & Filigran Stüdyosu.\n" +
+                    "• 6 kategori şablonlu Kapak Tasarımcısı, YouTube OAuth 2.0 PKCE, L1/L2/L3 harici editör entegrasyonu, termal & performans telemetrisi.\n" +
+                    "• Reklamsız, zorunlu filigransız, aboneliksiz; Ücretsiz Mod varsayılan açıktır.",
                 color = RavnexColors.TextSecondary,
                 fontSize = 12.sp
             )

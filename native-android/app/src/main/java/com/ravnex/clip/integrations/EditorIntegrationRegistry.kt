@@ -243,6 +243,51 @@ object RavnexProjectManifestExporter {
         destFile.writeText(buildManifestJson(clip), Charsets.UTF_8)
         return destFile
     }
+
+    data class ParsedRavnexManifest(
+        val schemaVersion: Int,
+        val clipId: String,
+        val title: String,
+        val sourceDisplayName: String,
+        val startMs: Long,
+        val endMs: Long,
+        val aspectRatioName: String,
+        val outputWidth: Int,
+        val outputHeight: Int,
+        val keyframeCount: Int,
+        val subtitleCueCount: Int,
+        val timingOffsetMs: Long,
+        val videoPath: String?,
+        val coverImagePath: String?
+    )
+
+    /** L2 Open Project Manifest Round-Trip Importer / Validator (A10). */
+    fun importManifestJson(raw: String): ParsedRavnexManifest? = runCatching {
+        val root = JSONObject(raw)
+        if (root.optString("format", "") != "ravnex-clip-project-manifest") return@runCatching null
+        val range = root.optJSONObject("range")
+        val framing = root.optJSONObject("framing")
+        val subs = root.optJSONObject("subtitles")
+        val assets = root.optJSONObject("assets")
+        val cuesArr = subs?.optJSONArray("cues")
+        val kfArr = framing?.optJSONArray("keyframes")
+        ParsedRavnexManifest(
+            schemaVersion = root.optInt("schemaVersion", 1),
+            clipId = root.optString("clipId", ""),
+            title = root.optString("title", ""),
+            sourceDisplayName = root.optString("sourceDisplayName", ""),
+            startMs = range?.optLong("startMs", 0L) ?: 0L,
+            endMs = range?.optLong("endMs", 0L) ?: 0L,
+            aspectRatioName = framing?.optString("aspectRatio", "RATIO_9_16").orEmpty(),
+            outputWidth = framing?.optInt("outputWidth", 1080) ?: 1080,
+            outputHeight = framing?.optInt("outputHeight", 1920) ?: 1920,
+            keyframeCount = kfArr?.length() ?: framing?.optInt("keyframeCount", 0) ?: 0,
+            subtitleCueCount = cuesArr?.length() ?: 0,
+            timingOffsetMs = subs?.optLong("timingOffsetMs", 0L) ?: 0L,
+            videoPath = assets?.optString("videoPath", "")?.takeIf { it.isNotBlank() },
+            coverImagePath = assets?.optString("coverImagePath", "")?.takeIf { it.isNotBlank() }
+        )
+    }.getOrNull()
 }
 
 /** L3 Official Cloud Design API Contract Adapters (strictly truthful, ZERO hardcoded keys or fake automation!). */

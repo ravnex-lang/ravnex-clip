@@ -30,6 +30,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
@@ -390,12 +391,61 @@ fun StudioScreen(
         )
     }
 
+    val reducedMotion = remember {
+        runCatching {
+            android.provider.Settings.Global.getFloat(
+                context.contentResolver,
+                android.provider.Settings.Global.ANIMATOR_DURATION_SCALE,
+                1f
+            ) == 0f
+        }.getOrDefault(false)
+    }
+    var studioSearchQuery by remember { mutableStateOf("") }
+    var expandAspect by remember { mutableStateOf(false) }
+    var expandContent by remember { mutableStateOf(true) }
+    var expandWatermark by remember { mutableStateOf(false) }
+    var expandQuality by remember { mutableStateOf(false) }
+    var expandDirector by remember { mutableStateOf(false) }
+    var expandSubtitles by remember { mutableStateOf(false) }
+    var showStandaloneWatermarkStudio by remember { mutableStateOf(false) }
+    val activeBrandProfiles = remember(context, showStandaloneWatermarkStudio) {
+        com.ravnex.clip.brand.BrandProfileStore.loadAll(context)
+    }
+    val activeBrandName = remember(activeBrandProfiles) {
+        activeBrandProfiles.first.firstOrNull { it.id == activeBrandProfiles.second }?.name ?: "Profilsiz"
+    }
+    val detectedConflicts = remember(cfg) { cfg.detectConflictingSettings() }
+
+    if (showStandaloneWatermarkStudio) {
+        WatermarkStudioDialog(
+            initialStyle = cfg.subtitleStyle,
+            hasActivePartBadge = cfg.burnPartBadgeOnVideo,
+            previewBackground = null,
+            sourceVideoPath = state.source?.localFilePath,
+            sourceDurationMs = state.source?.durationMs ?: 0L,
+            aspectRatio = (cfg.outputAspectRatios.firstOrNull()?.let { it.ratioW.toFloat() / it.ratioH.toFloat() } ?: (9f / 16f)),
+            onApply = { updatedWm ->
+                ClipPipelineController.updateConfig {
+                    it.copy(subtitleStyle = it.subtitleStyle.copy(personalWatermark = updatedWm))
+                }
+            },
+            onDismiss = { showStandaloneWatermarkStudio = false }
+        )
+    }
+
+    fun sectionMatchesSearch(keywords: String): Boolean {
+        val q = studioSearchQuery.trim()
+        return q.isEmpty() || keywords.contains(q, ignoreCase = true)
+    }
+
+    Column(modifier = Modifier.fillMaxSize()) {
     Column(
         modifier = Modifier
-            .fillMaxSize()
+            .weight(1f)
+            .fillMaxWidth()
             .verticalScroll(rememberScrollState())
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         // Brand Header (compact & 360dp-safe!)
         Row(
@@ -433,6 +483,50 @@ fun StudioScreen(
                 }
                 if (freeOnlyMode) {
                     StatusPill(com.ravnex.clip.i18n.appStr(com.ravnex.clip.R.string.studio_free_mode_badge), RavnexColors.Success)
+                }
+            }
+        }
+
+        // V4.9.2 Compact Live Quick-Summary Strip (scan active setup in < 2 sec)
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            val ratiosTxt = cfg.outputAspectRatios.joinToString("+") { it.shortLabel }
+            StatusPill("$ratiosTxt · ${cfg.resolution.label} ${cfg.fps.fps}fps", RavnexColors.Purple)
+            StatusPill(
+                text = if (!cfg.subtitleStyle.enabled) "Altyazı: KAPALI" else "Altyazı: ${cfg.subtitleStyle.effectivePositionSummaryTr()}",
+                color = if (cfg.subtitleStyle.position == SubtitlePosition.LOWER_BOTTOM && cfg.subtitleStyle.enabled) RavnexColors.Cyan else RavnexColors.Success
+            )
+            val wmQuick = cfg.subtitleStyle.personalWatermark
+            StatusPill(
+                text = if (wmQuick.isEffectivelyActive) "Filigran: ${wmQuick.text.ifBlank { "Logo" }}" else "Filigran: KAPALI",
+                color = if (wmQuick.isEffectivelyActive) RavnexColors.Accent else RavnexColors.TextSecondary
+            )
+        }
+
+        // V4.9.2 Conflicting Settings Warning Banner with 1-Tap Fix (A01 / A11)
+        if (detectedConflicts.isNotEmpty()) {
+            SectionCard(
+                title = com.ravnex.clip.i18n.appStr(com.ravnex.clip.R.string.conflict_banner_title) + " (${detectedConflicts.size})",
+                subtitle = "Aşağıdaki ayarlar birbiriyle çakışıyor; tek dokunuşla uyumlu hale getirebilirsiniz."
+            ) {
+                detectedConflicts.forEach { conflict ->
+                    Text("• ${conflict.titleTr}", color = RavnexColors.Warning, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    Text(conflict.detailTr, color = RavnexColors.TextSecondary, fontSize = 11.sp)
+                    Spacer(Modifier.height(4.dp))
+                    OutlinedButton(
+                        onClick = {
+                            ClipPipelineController.updateConfig { conflict.fix(it) }
+                            ClipPipelineController.postToast("${conflict.fixLabelTr} uygulandı ✓")
+                        },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        modifier = Modifier.height(34.dp)
+                    ) {
+                        Text(conflict.fixLabelTr, fontSize = 11.sp, color = RavnexColors.Accent, fontWeight = FontWeight.SemiBold)
+                    }
+                    Spacer(Modifier.height(6.dp))
                 }
             }
         }
@@ -503,6 +597,15 @@ fun StudioScreen(
                 )
             }
         }
+
+        // Quick Search Filter across Studio sections
+        OutlinedTextField(
+            value = studioSearchQuery,
+            onValueChange = { studioSearchQuery = it.take(40) },
+            placeholder = { Text(com.ravnex.clip.i18n.appStr(com.ravnex.clip.R.string.studio_search_hint), fontSize = 11.sp) },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth()
+        )
 
         // V4.6 1-Tap Production Presets (5 Built-ins + Custom Saved Workflows)
         var showPresetsPanel by remember { mutableStateOf(false) }
@@ -703,9 +806,15 @@ fun StudioScreen(
         }
 
         // 2. V4.5 Multi-Format Aspect Ratio & Platform Studio Card
-        SectionCard(
+        val aspectKeywords = "oran aspect format platform shorts reels tiktok youtube 9:16 16:9 4:5 1:1"
+        val aspectSummary = "${cfg.targetPlatform.shortLabel} · ${cfg.outputAspectRatios.joinToString("+") { it.shortLabel }}"
+        CollapsibleSectionCard(
             title = com.ravnex.clip.i18n.appStr(com.ravnex.clip.R.string.studio_sec_aspect),
-            subtitle = "Gerçek oran önizlemesi ve piksel boyutları. Tek işte birden fazla oranda çıktı üretebilirsiniz."
+            summaryBadge = aspectSummary,
+            expanded = expandAspect || (studioSearchQuery.isNotBlank() && sectionMatchesSearch(aspectKeywords)),
+            onToggle = { expandAspect = !expandAspect },
+            subtitle = "Gerçek oran önizlemesi ve piksel boyutları. Tek işte birden fazla oranda çıktı üretebilirsiniz.",
+            reducedMotion = reducedMotion
         ) {
             Text("Platform Hazır Ayarı (Resmi Kurallara Uygun)", color = RavnexColors.TextSecondary, fontSize = 12.sp)
             Spacer(Modifier.height(6.dp))
@@ -823,9 +932,15 @@ fun StudioScreen(
         }
 
         // 3. Content Type, Clip Count, Duration & AI Quality Profile
-        SectionCard(
+        val contentKeywords = "içerik content tür klip süre adet kronolojik part seri ai kalite profil"
+        val contentSummary = "${cfg.contentType.labelTr} · ${cfg.clipCount} klip · ${if (cfg.autoIdealDuration) "Oto Süre" else "${cfg.minDurationSec}-${cfg.maxDurationSec}sn"}"
+        CollapsibleSectionCard(
             title = com.ravnex.clip.i18n.appStr(com.ravnex.clip.R.string.studio_sec_content),
-            subtitle = "Her klip doğal cümle sonlarına göre değişken uzunlukta seçilir; tüm klipler sabit süreye kilitlenmez."
+            summaryBadge = contentSummary,
+            expanded = expandContent || (studioSearchQuery.isNotBlank() && sectionMatchesSearch(contentKeywords)),
+            onToggle = { expandContent = !expandContent },
+            subtitle = "Her klip doğal cümle sonlarına göre değişken uzunlukta seçilir; tüm klipler sabit süreye kilitlenmez.",
+            reducedMotion = reducedMotion
         ) {
             Text("Video İçerik Türü (AI Seçimi & Kadraj Yönetmeni)", color = RavnexColors.TextSecondary, fontSize = 12.sp)
             Spacer(Modifier.height(6.dp))
@@ -1097,11 +1212,136 @@ fun StudioScreen(
             }
         }
 
+        // V4.9.2 A08: STANDALONE Top-Level Brand & Watermark Card (accessible in BOTH AutoPro & Advanced, works independently even when Subtitles are OFF!)
+        run {
+            val wm = cfg.subtitleStyle.personalWatermark
+            val wmKeywords = "filigran watermark marka brand logo png opaklık şeffaf"
+            val wmSummary = if (wm.isEffectivelyActive) {
+                "AÇIK · ${wm.text.ifBlank { "PNG Logo" }} · %${(wm.opacity * 100f).toInt()} · Profil: $activeBrandName"
+            } else {
+                "KAPALI (Varsayılan) · Profil: $activeBrandName"
+            }
+            CollapsibleSectionCard(
+                title = com.ravnex.clip.i18n.appStr(com.ravnex.clip.R.string.studio_section_brand_watermark),
+                summaryBadge = wmSummary,
+                expanded = expandWatermark || (studioSearchQuery.isNotBlank() && sectionMatchesSearch(wmKeywords)),
+                onToggle = { expandWatermark = !expandWatermark },
+                subtitle = com.ravnex.clip.i18n.appStr(com.ravnex.clip.R.string.watermark_independent_note),
+                badgeColor = if (wm.isEffectivelyActive) RavnexColors.Accent else RavnexColors.TextSecondary,
+                reducedMotion = reducedMotion
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(com.ravnex.clip.i18n.appStr(com.ravnex.clip.R.string.personal_watermark_title), color = RavnexColors.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        Text("Marka Profili: $activeBrandName · Altyazı kapalıyken de MP4'e bağımsız yazılır.", color = RavnexColors.TextSecondary, fontSize = 11.sp)
+                    }
+                    Switch(
+                        checked = wm.enabled,
+                        onCheckedChange = { on ->
+                            ClipPipelineController.updateConfig {
+                                it.copy(subtitleStyle = it.subtitleStyle.copy(personalWatermark = wm.copy(enabled = on)))
+                            }
+                        },
+                        colors = SwitchDefaults.colors(checkedTrackColor = RavnexColors.Accent)
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+                Button(
+                    onClick = { showStandaloneWatermarkStudio = true },
+                    modifier = Modifier.fillMaxWidth().height(44.dp),
+                    shape = RoundedCornerShape(10.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = RavnexColors.Purple)
+                ) {
+                    Text(
+                        com.ravnex.clip.i18n.appStr(com.ravnex.clip.R.string.watermark_standalone_cta),
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White
+                    )
+                }
+                if (wm.enabled) {
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = wm.text,
+                        onValueChange = { txt ->
+                            val cleaned = txt.replace("\n", " ").take(com.ravnex.clip.model.PersonalWatermarkConfig.MAX_TEXT_LENGTH)
+                            ClipPipelineController.updateConfig {
+                                it.copy(subtitleStyle = it.subtitleStyle.copy(personalWatermark = wm.copy(text = cleaned)))
+                            }
+                        },
+                        label = { Text("Kişisel Filigran Metni (örn: @kanaladiniz · maks. 32 karakter)", fontSize = 11.sp) },
+                        placeholder = { Text("@hesabiniz", fontSize = 11.sp) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text("Hızlı Köşe Seçimi (veya yukarıdan sürükle-bırak)", color = RavnexColors.TextSecondary, fontSize = 11.sp)
+                    Spacer(Modifier.height(4.dp))
+                    ChoiceChipRow(
+                        items = com.ravnex.clip.model.WatermarkCorner.entries,
+                        selected = wm.corner,
+                        label = { it.labelTr },
+                        onSelect = { corner ->
+                            ClipPipelineController.updateConfig {
+                                it.copy(subtitleStyle = it.subtitleStyle.copy(personalWatermark = wm.copy(corner = corner, anchor9 = com.ravnex.clip.model.WatermarkAnchor9.fromCorner(corner), useCustomPosition = false)))
+                            }
+                        }
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text("Saydamlık: %${(wm.opacity * 100f).toInt()} (Önerilen %20–%25)", color = RavnexColors.TextSecondary, fontSize = 11.sp)
+                    Slider(
+                        value = wm.opacity.coerceIn(0f, 1f),
+                        valueRange = 0f..1f,
+                        onValueChange = { op ->
+                            ClipPipelineController.updateConfig {
+                                it.copy(subtitleStyle = it.subtitleStyle.copy(personalWatermark = wm.copy(opacity = op)))
+                            }
+                        }
+                    )
+                    Text("Boyut Ölçeği: ${"%.2f".format(wm.sizeScale)}x", color = RavnexColors.TextSecondary, fontSize = 11.sp)
+                    Slider(
+                        value = wm.sizeScale.coerceIn(0.65f, 1.60f),
+                        valueRange = 0.65f..1.60f,
+                        onValueChange = { sc ->
+                            ClipPipelineController.updateConfig {
+                                it.copy(subtitleStyle = it.subtitleStyle.copy(personalWatermark = wm.copy(sizeScale = sc)))
+                            }
+                        }
+                    )
+                    val wmColorChoices = listOf(
+                        android.graphics.Color.WHITE to "Beyaz",
+                        android.graphics.Color.rgb(215, 224, 238) to "Gümüş",
+                        android.graphics.Color.BLACK to "Siyah"
+                    )
+                    ChoiceChipRow(
+                        items = wmColorChoices,
+                        selected = wmColorChoices.firstOrNull { it.first == wm.colorArgb } ?: wmColorChoices.first(),
+                        label = { it.second },
+                        onSelect = { (argb, _) ->
+                            ClipPipelineController.updateConfig {
+                                it.copy(subtitleStyle = it.subtitleStyle.copy(personalWatermark = wm.copy(colorArgb = argb)))
+                            }
+                        }
+                    )
+                }
+            }
+        }
+
         // Advanced Manual Controls (visible when Gelişmiş Ayarlar is active)
         if (!cfg.autoProMode) {
-            SectionCard(
+            val qualityKeywords = "çözünürlük 1080p 2k 4k fps 60 120 h265 hevc codec ses loudness dsp audio"
+            val qualitySummary = "${cfg.resolution.label} · ${cfg.fps.fps} FPS · ${cfg.qualityProfile.labelTr} · ${cfg.audioProcessMode.labelTr}"
+            CollapsibleSectionCard(
                 title = com.ravnex.clip.i18n.appStr(com.ravnex.clip.R.string.studio_sec_quality),
-                subtitle = "360p–1080p ve 24/30/45/60 FPS zorunlu temel; 2K/4K/90/120 FPS ve H.265 donanım kontrollü opsiyoneldir."
+                summaryBadge = qualitySummary,
+                expanded = expandQuality || (studioSearchQuery.isNotBlank() && sectionMatchesSearch(qualityKeywords)),
+                onToggle = { expandQuality = !expandQuality },
+                subtitle = "360p–1080p ve 24/30/45/60 FPS zorunlu temel; 2K/4K/90/120 FPS ve H.265 donanım kontrollü opsiyoneldir.",
+                reducedMotion = reducedMotion
             ) {
                 Text("Çözünürlük Sınıfı (${primaryRatio.shortLabel} → ${primaryOutW}×${primaryOutH})", color = RavnexColors.TextSecondary, fontSize = 12.sp)
                 Spacer(Modifier.height(6.dp))
@@ -1231,9 +1471,16 @@ fun StudioScreen(
                 )
             }
 
-            SectionCard(
+            val directorKeywords = "kadraj crop yönetmen director webcam roi manuel takip split ekran renk zoom blur"
+            val directorSummary = "${cfg.cropMode.labelTr} · ${cfg.cropSettings.trackingProfile.labelTr}" +
+                if (manualRoiMatchesCurrentSource) " · Manuel ROI ✓" else ""
+            CollapsibleSectionCard(
                 title = com.ravnex.clip.i18n.appStr(com.ravnex.clip.R.string.studio_sec_director),
-                subtitle = "Hazır takip profilleri, geçiş yumuşaklığı, webcam panel ölçeği ve kontrollü GPU renk profilleri."
+                summaryBadge = directorSummary,
+                expanded = expandDirector || (studioSearchQuery.isNotBlank() && sectionMatchesSearch(directorKeywords)),
+                onToggle = { expandDirector = !expandDirector },
+                subtitle = "Hazır takip profilleri, geçiş yumuşaklığı, webcam panel ölçeği ve kontrollü GPU renk profilleri.",
+                reducedMotion = reducedMotion
             ) {
                 Text("Hazır Takip Profili", color = RavnexColors.TextSecondary, fontSize = 12.sp)
                 Spacer(Modifier.height(4.dp))
@@ -1509,9 +1756,20 @@ fun StudioScreen(
                 }
             }
 
-            SectionCard(
+            val subKeywords = "altyazı subtitle alt 2 konum stil preset çeviri dil zamanlama seo kapak"
+            val subSummary = if (!cfg.subtitleStyle.enabled) {
+                "KAPALI · SEO: ${if (cfg.generateSeoAndCover) "AÇIK" else "KAPALI"}"
+            } else {
+                "${cfg.subtitleStyle.outputMode.labelTr} · ${cfg.subtitleStyle.effectivePositionSummaryTr()} · ${cfg.subtitleStyle.preset.labelTr}"
+            }
+            CollapsibleSectionCard(
                 title = com.ravnex.clip.i18n.appStr(com.ravnex.clip.R.string.studio_sec_subtitles),
-                subtitle = "4 bağımsız altyazı modu (Kapalı / Orijinal / Yalnızca Hedef Dil / Çift Dil), sabit boyut, 26 stil ve 12 dil çevirisi."
+                summaryBadge = subSummary,
+                expanded = expandSubtitles || (studioSearchQuery.isNotBlank() && sectionMatchesSearch(subKeywords)),
+                onToggle = { expandSubtitles = !expandSubtitles },
+                subtitle = "4 bağımsız altyazı modu (Kapalı / Orijinal / Yalnızca Hedef Dil / Çift Dil), sabit boyut, 26 stil ve 12 dil çevirisi.",
+                badgeColor = if (cfg.subtitleStyle.position == SubtitlePosition.LOWER_BOTTOM && cfg.subtitleStyle.enabled) RavnexColors.Cyan else RavnexColors.Purple,
+                reducedMotion = reducedMotion
             ) {
                 Text("Altyazı Çıktı Modu", color = RavnexColors.TextSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.height(4.dp))
@@ -1711,117 +1969,8 @@ fun StudioScreen(
                     )
                 }
 
-                // V4.9 / V4.9+ Opt-in Personal Transparent Watermark & Brand Studio (default OFF — zero automatic app branding!)
                 Spacer(Modifier.height(10.dp))
                 HorizontalDivider(thickness = 1.dp, color = RavnexColors.Border)
-                Spacer(Modifier.height(8.dp))
-                val wm = cfg.subtitleStyle.personalWatermark
-                var showWatermarkStudio by remember { mutableStateOf(false) }
-                if (showWatermarkStudio) {
-                    WatermarkStudioDialog(
-                        initialStyle = cfg.subtitleStyle,
-                        hasActivePartBadge = cfg.burnPartBadgeOnVideo,
-                        aspectRatio = (cfg.outputAspectRatios.firstOrNull()?.let { it.ratioW.toFloat() / it.ratioH.toFloat() } ?: (9f / 16f)),
-                        onApply = { updatedWm ->
-                            ClipPipelineController.updateConfig {
-                                it.copy(subtitleStyle = it.subtitleStyle.copy(personalWatermark = updatedWm))
-                            }
-                        },
-                        onDismiss = { showWatermarkStudio = false }
-                    )
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(com.ravnex.clip.i18n.appStr(com.ravnex.clip.R.string.personal_watermark_title), color = RavnexColors.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                        Text(com.ravnex.clip.i18n.appStr(com.ravnex.clip.R.string.personal_watermark_desc), color = RavnexColors.TextSecondary, fontSize = 11.sp)
-                    }
-                    Switch(
-                        checked = wm.enabled,
-                        onCheckedChange = { on ->
-                            ClipPipelineController.updateConfig {
-                                it.copy(subtitleStyle = it.subtitleStyle.copy(personalWatermark = wm.copy(enabled = on)))
-                            }
-                        },
-                        colors = SwitchDefaults.colors(checkedTrackColor = RavnexColors.Accent)
-                    )
-                }
-                Spacer(Modifier.height(6.dp))
-                OutlinedButton(
-                    onClick = { showWatermarkStudio = true },
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text("Gelişmiş Filigran & PNG Logo Stüdyosunu Aç (Sürükle-Bırak · 9 Nokta)", fontSize = 11.sp, color = RavnexColors.Purple)
-                }
-                if (wm.enabled) {
-                    Spacer(Modifier.height(6.dp))
-                    OutlinedTextField(
-                        value = wm.text,
-                        onValueChange = { txt ->
-                            val cleaned = txt.replace("\n", " ").take(com.ravnex.clip.model.PersonalWatermarkConfig.MAX_TEXT_LENGTH)
-                            ClipPipelineController.updateConfig {
-                                it.copy(subtitleStyle = it.subtitleStyle.copy(personalWatermark = wm.copy(text = cleaned)))
-                            }
-                        },
-                        label = { Text("Kişisel Filigran Metni (örn: @kanaladiniz · maks. 32 karakter)", fontSize = 11.sp) },
-                        placeholder = { Text("@hesabiniz", fontSize = 11.sp) },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    Text("Filigran Köşesi", color = RavnexColors.TextSecondary, fontSize = 11.sp)
-                    Spacer(Modifier.height(4.dp))
-                    ChoiceChipRow(
-                        items = com.ravnex.clip.model.WatermarkCorner.entries,
-                        selected = wm.corner,
-                        label = { it.labelTr },
-                        onSelect = { corner ->
-                            ClipPipelineController.updateConfig {
-                                it.copy(subtitleStyle = it.subtitleStyle.copy(personalWatermark = wm.copy(corner = corner, anchor9 = com.ravnex.clip.model.WatermarkAnchor9.fromCorner(corner), useCustomPosition = false)))
-                            }
-                        }
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    Text("Saydamlık: %${(wm.opacity * 100f).toInt()} (Önerilen %20–%25)", color = RavnexColors.TextSecondary, fontSize = 11.sp)
-                    Slider(
-                        value = wm.opacity.coerceIn(0f, 1f),
-                        valueRange = 0f..1f,
-                        onValueChange = { op ->
-                            ClipPipelineController.updateConfig {
-                                it.copy(subtitleStyle = it.subtitleStyle.copy(personalWatermark = wm.copy(opacity = op)))
-                            }
-                        }
-                    )
-                    Text("Boyut Ölçeği: ${"%.2f".format(wm.sizeScale)}x", color = RavnexColors.TextSecondary, fontSize = 11.sp)
-                    Slider(
-                        value = wm.sizeScale.coerceIn(0.65f, 1.60f),
-                        valueRange = 0.65f..1.60f,
-                        onValueChange = { sc ->
-                            ClipPipelineController.updateConfig {
-                                it.copy(subtitleStyle = it.subtitleStyle.copy(personalWatermark = wm.copy(sizeScale = sc)))
-                            }
-                        }
-                    )
-                    val wmColorChoices = listOf(
-                        android.graphics.Color.WHITE to "Beyaz",
-                        android.graphics.Color.rgb(215, 224, 238) to "Gümüş",
-                        android.graphics.Color.BLACK to "Siyah"
-                    )
-                    ChoiceChipRow(
-                        items = wmColorChoices,
-                        selected = wmColorChoices.firstOrNull { it.first == wm.colorArgb } ?: wmColorChoices.first(),
-                        label = { it.second },
-                        onSelect = { (argb, _) ->
-                            ClipPipelineController.updateConfig {
-                                it.copy(subtitleStyle = it.subtitleStyle.copy(personalWatermark = wm.copy(colorArgb = argb)))
-                            }
-                        }
-                    )
-                }
-
                 Spacer(Modifier.height(8.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -2031,42 +2180,10 @@ fun StudioScreen(
             }
         }
 
-        // Primary CTA (truthfully displays total output count = clips × formats!)
-        val totalPlannedOutputs = cfg.clipCount * cfg.outputAspectRatios.size.coerceAtLeast(1)
-        val ratiosSummary = cfg.outputAspectRatios.joinToString("+") { it.shortLabel }
-        Button(
-            onClick = {
-                if (state.shortSourceWarning != null) {
-                    showShortConfirmDialog = true
-                } else {
-                    launchGeneration()
-                }
-            },
-            enabled = !state.isBusy && state.source != null,
-            modifier = Modifier.fillMaxWidth().height(56.dp),
-            shape = RoundedCornerShape(14.dp),
-            colors = ButtonDefaults.buttonColors(containerColor = RavnexColors.Accent)
-        ) {
-            Text(
-                text = when {
-                    state.isBusy -> "Çıktılar Hazırlanıyor (%${(state.overallProgress * 100).toInt()})…"
-                    cfg.outputAspectRatios.size > 1 ->
-                        "$totalPlannedOutputs ÇOKLU ORAN ÇIKTI ÜRET ($ratiosSummary)"
-                    state.previousClipCountForSource > 0 ->
-                        "YENİ ${cfg.clipCount} KLİP ÜRET ($ratiosSummary · ${cfg.resolution.label})"
-                    cfg.autoProMode -> "OTOMATİK PRO ÜRETİMİ BAŞLAT ($ratiosSummary · ${cfg.clipCount} Klip)"
-                    else -> "${cfg.clipCount} KLİP OLUŞTUR ($ratiosSummary · ${cfg.resolution.label} · ${cfg.fps.fps} FPS)"
-                },
-                fontWeight = FontWeight.ExtraBold,
-                fontSize = 13.sp,
-                maxLines = 1
-            )
-        }
-
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
             OutlinedButton(
                 onClick = onOpenAccounts,
-                modifier = Modifier.weight(1f).height(46.dp),
+                modifier = Modifier.weight(1f).height(44.dp),
                 shape = RoundedCornerShape(12.dp),
                 contentPadding = PaddingValues(horizontal = 8.dp)
             ) {
@@ -2074,16 +2191,84 @@ fun StudioScreen(
             }
             OutlinedButton(
                 onClick = { showHelpDialog = true },
-                modifier = Modifier.weight(1f).height(46.dp),
+                modifier = Modifier.weight(1f).height(44.dp),
                 shape = RoundedCornerShape(12.dp),
                 contentPadding = PaddingValues(horizontal = 8.dp)
             ) {
                 Text(com.ravnex.clip.i18n.appStr(com.ravnex.clip.R.string.btn_open_guide), color = RavnexColors.Purple, fontSize = 12.sp, maxLines = 1)
             }
         }
+        Spacer(Modifier.height(10.dp))
+    } // end scrollable content Column
 
-        Spacer(Modifier.height(16.dp))
+    // V4.9.2 A11: Sticky Bottom Generate CTA Bar (always 1-thumb reachable on 360dp-412dp screens!)
+    val totalPlannedOutputs = cfg.clipCount * cfg.outputAspectRatios.size.coerceAtLeast(1)
+    val ratiosSummary = cfg.outputAspectRatios.joinToString("+") { it.shortLabel }
+    Surface(
+        color = RavnexColors.Surface,
+        shadowElevation = 10.dp,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            HorizontalDivider(thickness = 1.dp, color = RavnexColors.Border)
+            if (state.isBusy) {
+                LinearProgressIndicator(
+                    progress = { state.overallProgress.coerceIn(0f, 1f) },
+                    modifier = Modifier.fillMaxWidth().height(3.dp),
+                    color = RavnexColors.Accent,
+                    trackColor = RavnexColors.SurfaceElevated
+                )
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Button(
+                    onClick = {
+                        if (state.shortSourceWarning != null) {
+                            showShortConfirmDialog = true
+                        } else {
+                            launchGeneration()
+                        }
+                    },
+                    enabled = !state.isBusy && state.source != null,
+                    modifier = Modifier.weight(1f).height(50.dp),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = RavnexColors.Accent)
+                ) {
+                    Text(
+                        text = when {
+                            state.isBusy -> "Üretiliyor (%${(state.overallProgress * 100).toInt()})…"
+                            state.source == null -> "Başlamak İçin Video Seçin"
+                            cfg.outputAspectRatios.size > 1 ->
+                                "$totalPlannedOutputs ÇOKLU ORAN ÜRET ($ratiosSummary)"
+                            state.previousClipCountForSource > 0 ->
+                                "YENİ ${cfg.clipCount} KLİP ÜRET ($ratiosSummary · ${cfg.resolution.label})"
+                            cfg.autoProMode -> "OTOMATİK PRO ÜRET ($ratiosSummary · ${cfg.clipCount} Klip)"
+                            else -> "${cfg.clipCount} KLİP ÜRET ($ratiosSummary · ${cfg.resolution.label} · ${cfg.fps.fps}fps)"
+                        },
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 13.sp,
+                        maxLines = 1
+                    )
+                }
+                if (state.isBusy) {
+                    OutlinedButton(
+                        onClick = { ClipPipelineController.cancel(context) },
+                        modifier = Modifier.height(50.dp),
+                        shape = RoundedCornerShape(14.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp)
+                    ) {
+                        Text("Durdur", color = RavnexColors.Error, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                    }
+                }
+            }
+        }
     }
+    } // end outer Column
 }
 
 @Composable
