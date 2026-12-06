@@ -241,6 +241,37 @@ fun SocialShareSheet(
                 }
             }
 
+            SectionCard(
+                title = "4. Yayın Kuyruğu & L2 Açık Proje Manifestosu (.json)",
+                subtitle = "Onaylı zamanlama kuyruğuna ekleyin veya harici editörler için açık RAVNEX proje manifestosunu paylaşın."
+            ) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    OutlinedButton(
+                        onClick = {
+                            val draft = com.ravnex.clip.social.PublicationQueueEngine.createDraftFromClip(clip, selectedPlatform, privacyStatus = ytPrivacy)
+                            com.ravnex.clip.social.PublicationQueueStore.upsert(context, draft)
+                            ClipPipelineController.postToast("Klip Yayın Kuyruğu'na eklendi (onay bekliyor) ✓")
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) { Text("Yayın Kuyruğuna Ekle", fontSize = 11.sp) }
+
+                    OutlinedButton(
+                        onClick = {
+                            val dest = java.io.File(context.cacheDir, "ravnex_manifest_clip${clip.index}_${System.currentTimeMillis()}.json")
+                            com.ravnex.clip.integrations.RavnexProjectManifestExporter.exportManifestFile(clip, dest)
+                            val ok = com.ravnex.clip.integrations.EditorIntegrationRegistry.shareAssetToAppOrChooser(
+                                context = context,
+                                file = dest,
+                                mimeType = "application/json",
+                                chooserTitle = "RAVNEX Proje Manifestosu (.json)"
+                            )
+                            ClipPipelineController.postToast(if (ok) "L2 proje manifestosu (.json) hazır ✓" else "Manifesto paylaşılamadı.")
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) { Text("Proje Manifestosu (.json)", fontSize = 11.sp) }
+                }
+            }
+
             Spacer(Modifier.height(16.dp))
         }
     }

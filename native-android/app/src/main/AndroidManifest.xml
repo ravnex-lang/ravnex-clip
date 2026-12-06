@@ -14,12 +14,17 @@
     <uses-permission android:name="android.permission.WAKE_LOCK" />
 
     <queries>
-        <!-- External video editing apps (explicit package visibility for Android 11-16) -->
+        <!-- External video & photo editing apps (explicit package visibility for Android 11-16) -->
         <package android:name="com.lemon.lvoverseas" />
         <package android:name="com.lemon.lv" />
         <package android:name="com.alightcreative.motion" />
         <package android:name="com.canva.editor" />
         <package android:name="com.adobe.spark.post" />
+        <package android:name="com.frontrow.vlog" />
+        <package android:name="com.shallwaystudio.nodevideo" />
+        <package android:name="com.adobe.psmobile" />
+        <!-- On-device Android AICore capability probe visibility -->
+        <package android:name="com.google.android.aicore" />
         <!-- Social publishing platforms -->
         <package android:name="com.google.android.youtube" />
         <package android:name="com.zhiliaoapp.musically" />
@@ -31,10 +36,14 @@
         <package android:name="com.google.android.apps.bard" />
         <package android:name="com.openai.chatgpt" />
         <package android:name="com.anthropic.claude" />
-        <!-- Intent visibility so PackageManager.queryIntentActivities accurately resolves Alight Motion / CapCut / Social receivers -->
+        <!-- Intent visibility so PackageManager.queryIntentActivities accurately resolves Alight Motion / CapCut / VN / Social receivers -->
         <intent>
             <action android:name="android.intent.action.SEND" />
             <data android:mimeType="video/*" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.SEND" />
+            <data android:mimeType="image/*" />
         </intent>
         <intent>
             <action android:name="android.intent.action.EDIT" />
@@ -94,6 +103,11 @@
             android:name=".service.ClipProcessingService"
             android:exported="false"
             android:foregroundServiceType="mediaProcessing|dataSync" />
+
+        <service
+            android:name=".social.ScheduledPublishJobService"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
 
         <provider
             android:name="androidx.core.content.FileProvider"

@@ -40,7 +40,10 @@ data class YouTubeUploadResult(
     val videoId: String? = null,
     val watchUrl: String? = null,
     val httpCode: Int = 0,
-    val messageTr: String
+    val messageTr: String,
+    val thumbnailUploaded: Boolean = false,
+    val uploadSessionUrl: String? = null,
+    val networkDroppedMidUpload: Boolean = false
 )
 
 /**
@@ -227,7 +230,11 @@ object SocialShareHub {
         title: String,
         description: String,
         tags: List<String>,
-        privacyStatus: String = "private"
+        privacyStatus: String = "private",
+        publishAtIsoUtc: String? = null,
+        coverImageFile: File? = null,
+        uploadBaseUrl: String = "https://www.googleapis.com/upload/youtube/v3",
+        httpClient: okhttp3.OkHttpClient = ModelCatalog.defaultClient()
     ): YouTubeUploadResult {
         if (accessToken.isBlank()) {
             return YouTubeUploadResult(false, messageTr = "YouTube OAuth erişim belirteci girilmedi.")
@@ -235,9 +242,19 @@ object SocialShareHub {
         if (!videoFile.exists() || videoFile.length() < 4096L) {
             return YouTubeUploadResult(false, messageTr = "Yüklenecek MP4 dosyası bulunamadı.")
         }
-        val safePrivacy = privacyStatus.lowercase().takeIf { it in setOf("private", "unlisted", "public") } ?: "private"
+        val cleanPublishAt = publishAtIsoUtc?.trim()?.takeIf { it.isNotBlank() }
+        // YouTube Data API v3 requires privacyStatus = "private" whenever status.publishAt is supplied!
+        val safePrivacy = if (cleanPublishAt != null) "private"
+        else privacyStatus.lowercase().takeIf { it in setOf("private", "unlisted", "public") } ?: "private"
         val cleanTitle = title.trim().ifBlank { "RAVNEX Clip Short" }.take(100)
         val cleanDesc = if ("#Shorts" in description) description else "$description\n\n#Shorts".trim()
+
+        val statusObj = JSONObject()
+            .put("privacyStatus", safePrivacy)
+            .put("selfDeclaredMadeForKids", false)
+        if (cleanPublishAt != null) {
+            statusObj.put("publishAt", cleanPublishAt)
+        }
 
         val metadata = JSONObject()
             .put("snippet", JSONObject()
@@ -245,22 +262,21 @@ object SocialShareHub {
                 .put("description", cleanDesc.take(4900))
                 .put("tags", JSONArray(tags.take(15)))
                 .put("categoryId", "22"))
-            .put("status", JSONObject()
-                .put("privacyStatus", safePrivacy)
-                .put("selfDeclaredMadeForKids", false))
+            .put("status", statusObj)
 
-        val client = ModelCatalog.defaultClient()
+        val baseClean = uploadBaseUrl.trimEnd('/')
+        var capturedSessionUrl: String? = null
         return try {
             // Step 1: Initiate resumable upload session
             val initReq = Request.Builder()
-                .url("https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&part=snippet,status")
+                .url("$baseClean/videos?uploadType=resumable&part=snippet,status")
                 .header("Authorization", "Bearer ${accessToken.trim()}")
                 .header("X-Upload-Content-Length", videoFile.length().toString())
                 .header("X-Upload-Content-Type", "video/mp4")
                 .post(metadata.toString().toRequestBody("application/json; charset=UTF-8".toMediaType()))
                 .build()
 
-            val uploadUrl = client.newCall(initReq).execute().use { resp ->
+            val uploadUrl = httpClient.newCall(initReq).execute().use { resp ->
                 if (!resp.isSuccessful) {
                     val body = resp.body?.string().orEmpty().take(240)
                     return YouTubeUploadResult(
@@ -271,6 +287,7 @@ object SocialShareHub {
                 }
                 resp.header("Location")
             } ?: return YouTubeUploadResult(false, messageTr = "YouTube resumable upload URL'si alınamadı.")
+            capturedSessionUrl = uploadUrl
 
             // Step 2: Upload MP4 bytes directly to the resumable upload URL
             val putReq = Request.Builder()
@@ -279,30 +296,57 @@ object SocialShareHub {
                 .put(videoFile.asRequestBody("video/mp4".toMediaType()))
                 .build()
 
-            client.newCall(putReq).execute().use { resp ->
+            val videoId: String = httpClient.newCall(putReq).execute().use { resp ->
                 val raw = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) {
                     return YouTubeUploadResult(
                         ok = false,
                         httpCode = resp.code,
+                        uploadSessionUrl = uploadUrl,
                         messageTr = "YouTube video yüklemesi başarısız (HTTP ${resp.code}): ${raw.take(240)}"
                     )
                 }
-                val videoId = runCatching { JSONObject(raw).optString("id", "") }.getOrDefault("")
-                if (videoId.isBlank()) {
-                    return YouTubeUploadResult(false, httpCode = resp.code, messageTr = "YouTube yanıtında video kimliği doğrulanamadı.")
+                val parsedId = runCatching { JSONObject(raw).optString("id", "") }.getOrDefault("")
+                if (parsedId.isBlank()) {
+                    return YouTubeUploadResult(false, httpCode = resp.code, uploadSessionUrl = uploadUrl, messageTr = "YouTube yanıtında video kimliği doğrulanamadı.")
                 }
-                val url = "https://youtube.com/shorts/$videoId"
-                YouTubeUploadResult(
-                    ok = true,
-                    videoId = videoId,
-                    watchUrl = url,
-                    httpCode = resp.code,
-                    messageTr = "YouTube'a yüklendi ($safePrivacy) ✓ ID: $videoId"
-                )
+                parsedId
             }
+
+            // Step 3 (Optional): Upload custom cover thumbnail via official thumbnails.set endpoint
+            var thumbOk = false
+            if (coverImageFile != null && coverImageFile.isFile && coverImageFile.length() in 1024L..(2L * 1024L * 1024L)) {
+                val thumbMime = if (coverImageFile.name.endsWith(".png", ignoreCase = true)) "image/png" else "image/jpeg"
+                val thumbReq = Request.Builder()
+                    .url("$baseClean/thumbnails/set?videoId=$videoId&uploadType=media")
+                    .header("Authorization", "Bearer ${accessToken.trim()}")
+                    .header("Content-Type", thumbMime)
+                    .post(coverImageFile.asRequestBody(thumbMime.toMediaType()))
+                    .build()
+                thumbOk = runCatching {
+                    httpClient.newCall(thumbReq).execute().use { it.isSuccessful }
+                }.getOrDefault(false)
+            }
+
+            val url = "https://youtube.com/shorts/$videoId"
+            val schedNote = if (cleanPublishAt != null) " · Zamanlandı: $cleanPublishAt" else ""
+            val thumbNote = if (thumbOk) " · Kapak yüklendi" else ""
+            YouTubeUploadResult(
+                ok = true,
+                videoId = videoId,
+                watchUrl = url,
+                httpCode = 200,
+                thumbnailUploaded = thumbOk,
+                uploadSessionUrl = uploadUrl,
+                messageTr = "YouTube'a yüklendi ($safePrivacy$schedNote$thumbNote) ✓ ID: $videoId"
+            )
         } catch (e: Exception) {
-            YouTubeUploadResult(false, messageTr = "YouTube yükleme ağ hatası: ${e.message ?: e.javaClass.simpleName}")
+            YouTubeUploadResult(
+                ok = false,
+                uploadSessionUrl = capturedSessionUrl,
+                networkDroppedMidUpload = capturedSessionUrl != null,
+                messageTr = "YouTube yükleme ağ hatası: ${e.message ?: e.javaClass.simpleName}"
+            )
         }
     }
 }

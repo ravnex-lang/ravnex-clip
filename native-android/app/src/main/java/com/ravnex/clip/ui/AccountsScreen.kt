@@ -563,6 +563,38 @@ fun AccountsScreen(
         } // end accountsSubTab == 0
 
         if (accountsSubTab == 2) {
+        var showPublishQueue by remember { mutableStateOf(false) }
+        if (showPublishQueue) {
+            SocialPublishQueueDialog(onDismiss = { showPublishQueue = false })
+        }
+        SectionCard(
+            title = "RAVNEX Sosyal · Yayın Kuyruğu, Yetenek Matrisi & Analitik",
+            subtitle = "Onaylı zamanlama kuyruğu, çift paylaşım koruması, 2026 platform resmi API durumu ve yetkili YouTube istatistikleri."
+        ) {
+            Button(
+                onClick = { showPublishQueue = true },
+                modifier = Modifier.fillMaxWidth(),
+                colors = ButtonDefaults.buttonColors(containerColor = RavnexColors.Accent)
+            ) { Text("Yayın Kuyruğu & Analitik Merkezini Aç", fontWeight = FontWeight.Bold) }
+        }
+
+        SectionCard(
+            title = "3. Parti Editör & Tasarım Entegrasyonları (L1 / L2 / L3)",
+            subtitle = "CapCut, Alight Motion, VN, Node Video, Photoshop Express, Canva ve Adobe Express için dürüst entegrasyon düzeyi."
+        ) {
+            com.ravnex.clip.integrations.EditorIntegrationRegistry.allApps.forEach { app ->
+                val inst = remember(app.id) { GallerySaver.detectInstalledApp(context, app.packages) }
+                Text(
+                    "${app.displayName} [${app.level.code}] · ${if (inst.installed) "Yüklü ✓" else "Yüklü değil"}",
+                    color = RavnexColors.TextPrimary,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text(app.honestStatusTr, color = RavnexColors.TextSecondary, fontSize = 10.sp)
+                Spacer(Modifier.height(5.dp))
+            }
+        }
+
         // SECTION 3: External Video Editors & Optional Cloud Render Engines (Section 7)
         Spacer(Modifier.height(6.dp))
         Text("HARİCİ VİDEO EDİTÖRLERİ & OPSİYONEL BULUT MOTORLARI", color = RavnexColors.Accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)

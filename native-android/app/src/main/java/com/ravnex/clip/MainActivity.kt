@@ -245,6 +245,10 @@ class MainActivity : ComponentActivity() {
                                 ) == 0f
                             }.getOrDefault(false)
                         }
+                        var showPublishQueueDialog by remember { mutableStateOf(false) }
+                        if (showPublishQueueDialog) {
+                            com.ravnex.clip.ui.SocialPublishQueueDialog(onDismiss = { showPublishQueueDialog = false })
+                        }
                         Box(modifier = Modifier.fillMaxSize().padding(padding)) {
                             androidx.compose.animation.Crossfade(
                                 targetState = activeTab,
@@ -269,7 +273,15 @@ class MainActivity : ComponentActivity() {
                                 )
                                 1 -> ClipsScreen(
                                     state = state,
-                                    onGoToStudio = { activeTab = 0 }
+                                    onGoToStudio = { activeTab = 0 },
+                                    onAddToPublishQueue = { selectedClips ->
+                                        selectedClips.forEach { c ->
+                                            val draft = com.ravnex.clip.social.PublicationQueueEngine.createDraftFromClip(c)
+                                            com.ravnex.clip.social.PublicationQueueStore.upsert(applicationContext, draft)
+                                        }
+                                        ClipPipelineController.postToast("${selectedClips.size} klip Yayın Kuyruğu'na eklendi (onay bekliyor) ✓")
+                                        showPublishQueueDialog = true
+                                    }
                                 )
                                 2 -> AccountsScreen(
                                     state = state,
