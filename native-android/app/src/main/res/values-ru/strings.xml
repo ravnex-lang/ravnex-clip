@@ -74,4 +74,12 @@
     <string name="settings_diagnostics_clear">Очистить</string>
     <string name="settings_backup_title">Безопасное резервное копирование</string>
     <string name="settings_about_title">О RAVNEX Clip</string>
+
+    <!-- V4.9 Subtitle Alt 2 Position & Opt-in Personal Watermark -->
+    <string name="sub_pos_top">Сверху</string>
+    <string name="sub_pos_middle">По центру</string>
+    <string name="sub_pos_bottom">Снизу</string>
+    <string name="sub_pos_lower_bottom">Снизу 2 (Чуть ниже)</string>
+    <string name="personal_watermark_title">Личный прозрачный водяной знак (По желанию)</string>
+    <string name="personal_watermark_desc">По умолчанию ВЫКЛ. Автоматического брендинга нет; при желании добавьте свой прозрачный ник.</string>
 </resources>

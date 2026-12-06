@@ -92,6 +92,7 @@ fun ClipEditorDialog(
     source: VideoMetadata,
     globalSubtitles: List<SubtitleCue>,
     onDismiss: () -> Unit,
+    onSaveSubtitlesOnly: (ClipCandidate) -> Unit = {},
     onApplyAndReExport: (ClipCandidate) -> Unit
 ) {
     val context = LocalContext.current
@@ -116,8 +117,12 @@ fun ClipEditorDialog(
     var focusY by remember(clip.id) { mutableFloatStateOf(clip.manualFocusY) }
     var zoom by remember(clip.id) { mutableFloatStateOf(clip.manualZoom) }
     var subStyle by remember(clip.id) { mutableStateOf(clip.subtitleStyle) }
+    var baseCues by remember(clip.id) { mutableStateOf(clip.subtitles) }
+    var timingOffsetMs by remember(clip.id) { mutableLongStateOf(clip.subtitleTimingOffsetMs) }
     var cues by remember(clip.id) { mutableStateOf(clip.subtitles) }
     var translating by remember { mutableStateOf(false) }
+    var regeneratingSubs by remember { mutableStateOf(false) }
+    var regenStatusNote by remember { mutableStateOf<String?>(null) }
     var targetLang by remember { mutableStateOf(LanguageOption.ENGLISH) }
     var srtDraft by remember { mutableStateOf("") }
     var showSrtImport by remember { mutableStateOf(false) }
@@ -313,7 +318,13 @@ fun ClipEditorDialog(
                         val nextStart = v.toLong().coerceIn(0L, (endMs - minGapMs).coerceAtLeast(0L))
                         startMs = nextStart
                         if (globalSubtitles.isNotEmpty()) {
-                            cues = SubtitleParser.sliceForClip(globalSubtitles, startMs, endMs)
+                            val fresh = SubtitleParser.sliceForClip(globalSubtitles, startMs, endMs)
+                            baseCues = fresh
+                            cues = com.ravnex.clip.subtitle.SubtitleTimingEngine.applyManualTimingOffset(
+                                fresh,
+                                timingOffsetMs,
+                                (endMs - startMs).coerceAtLeast(1000L)
+                            )
                         }
                     },
                     colors = SliderDefaults.colors(thumbColor = RavnexColors.Accent, activeTrackColor = RavnexColors.Accent)
@@ -328,7 +339,13 @@ fun ClipEditorDialog(
                         val nextEnd = v.toLong().coerceIn((startMs + minGapMs).coerceAtMost(maxDur.toLong()), maxDur.toLong())
                         endMs = nextEnd
                         if (globalSubtitles.isNotEmpty()) {
-                            cues = SubtitleParser.sliceForClip(globalSubtitles, startMs, endMs)
+                            val fresh = SubtitleParser.sliceForClip(globalSubtitles, startMs, endMs)
+                            baseCues = fresh
+                            cues = com.ravnex.clip.subtitle.SubtitleTimingEngine.applyManualTimingOffset(
+                                fresh,
+                                timingOffsetMs,
+                                (endMs - startMs).coerceAtLeast(1000L)
+                            )
                         }
                     },
                     colors = SliderDefaults.colors(thumbColor = RavnexColors.Purple, activeTrackColor = RavnexColors.Purple)
@@ -549,10 +566,16 @@ fun ClipEditorDialog(
                     Spacer(Modifier.height(8.dp))
                     Text("Konum ve Maksimum Satır", color = RavnexColors.TextSecondary, fontSize = 12.sp)
                     Spacer(Modifier.height(4.dp))
+                    val posLabels = mapOf(
+                        SubtitlePosition.TOP to com.ravnex.clip.i18n.appStr(com.ravnex.clip.R.string.sub_pos_top),
+                        SubtitlePosition.MIDDLE to com.ravnex.clip.i18n.appStr(com.ravnex.clip.R.string.sub_pos_middle),
+                        SubtitlePosition.BOTTOM to com.ravnex.clip.i18n.appStr(com.ravnex.clip.R.string.sub_pos_bottom),
+                        SubtitlePosition.LOWER_BOTTOM to com.ravnex.clip.i18n.appStr(com.ravnex.clip.R.string.sub_pos_lower_bottom)
+                    )
                     ChoiceChipRow(
                         items = SubtitlePosition.entries,
                         selected = subStyle.position,
-                        label = { it.labelTr },
+                        label = { pos -> posLabels[pos] ?: pos.labelTr },
                         onSelect = { subStyle = subStyle.copy(position = it, customVerticalY = null) }
                     )
                     Spacer(Modifier.height(6.dp))
@@ -595,8 +618,8 @@ fun ClipEditorDialog(
                     val curY = subStyle.customVerticalY ?: subStyle.position.defaultYFraction
                     Text("İnce Dikey Konum: %${(curY * 100).toInt()} · Yatay Kaydırma: %${(subStyle.horizontalOffsetFraction * 100).toInt()}", color = RavnexColors.TextSecondary, fontSize = 11.sp)
                     Slider(
-                        value = curY,
-                        valueRange = 0.10f..0.88f,
+                        value = curY.coerceIn(0.10f, 0.90f),
+                        valueRange = 0.10f..0.90f,
                         onValueChange = { subStyle = subStyle.copy(customVerticalY = it) }
                     )
                     Slider(
@@ -605,8 +628,105 @@ fun ClipEditorDialog(
                         onValueChange = { subStyle = subStyle.copy(horizontalOffsetFraction = it) }
                     )
 
+                    // V4.9 §03: Manual Subtitle Timing Offset (±100 ms steps + Reset)
+                    Spacer(Modifier.height(10.dp))
+                    val offsetSign = if (timingOffsetMs > 0L) "+" else ""
+                    Text(
+                        "Altyazı Zamanlama İnce Ayarı: ${offsetSign}${timingOffsetMs} ms (0 = Otomatik)",
+                        color = RavnexColors.TextPrimary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        "Altyazı sesten biraz erken geliyorsa +100 ms, geç geliyorsa -100 ms kaydırın.",
+                        color = RavnexColors.TextSecondary,
+                        fontSize = 10.sp
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    fun applyOffsetDelta(newOffset: Long) {
+                        val clamped = newOffset.coerceIn(-2000L, 2000L)
+                        timingOffsetMs = clamped
+                        cues = com.ravnex.clip.subtitle.SubtitleTimingEngine.applyManualTimingOffset(
+                            cues = baseCues,
+                            offsetMs = clamped,
+                            clipDurationMs = (endMs - startMs).coerceAtLeast(1000L)
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                        OutlinedButton(onClick = { applyOffsetDelta(timingOffsetMs - 100L) }, modifier = Modifier.weight(1f)) {
+                            Text("-100 ms", fontSize = 11.sp)
+                        }
+                        OutlinedButton(onClick = { applyOffsetDelta(0L) }, modifier = Modifier.weight(1f)) {
+                            Text("Sıfırla", fontSize = 11.sp)
+                        }
+                        OutlinedButton(onClick = { applyOffsetDelta(timingOffsetMs + 100L) }, modifier = Modifier.weight(1f)) {
+                            Text("+100 ms", fontSize = 11.sp)
+                        }
+                    }
+                    Slider(
+                        value = timingOffsetMs.toFloat(),
+                        valueRange = -2000f..2000f,
+                        steps = 39,
+                        onValueChange = { v -> applyOffsetDelta(((v / 100f).roundToInt() * 100L)) }
+                    )
+
+                    // V4.9 §02e / §03: Single-clip subtitle regeneration (NO highlight or crop re-analysis!)
+                    Spacer(Modifier.height(8.dp))
+                    Text("Yalnız Bu Klibin Altyazısını Yenile (Kadraj/Seçim Değişmez)", color = RavnexColors.TextSecondary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.height(4.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        OutlinedButton(
+                            enabled = !regeneratingSubs && globalSubtitles.isNotEmpty(),
+                            onClick = {
+                                regeneratingSubs = true
+                                regenStatusNote = "Ham transkriptten yeniden oluşturuluyor…"
+                                scope.launch {
+                                    val draftClip = clip.copy(startMs = startMs, endMs = endMs, subtitleStyle = subStyle)
+                                    val (fresh, note) = ClipPipelineController.regenerateSubtitlesForClip(
+                                        context = context,
+                                        clip = draftClip,
+                                        source = source,
+                                        reTranscribeFromAudio = false
+                                    ) { st -> regenStatusNote = st }
+                                    baseCues = fresh
+                                    timingOffsetMs = 0L
+                                    cues = fresh
+                                    regenStatusNote = note
+                                    regeneratingSubs = false
+                                }
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) { Text("Ham Metinden Yenile", fontSize = 11.sp) }
+                        OutlinedButton(
+                            enabled = !regeneratingSubs,
+                            onClick = {
+                                regeneratingSubs = true
+                                regenStatusNote = "Tek klip sesi yeniden yazıya dökülüyor…"
+                                scope.launch {
+                                    val draftClip = clip.copy(startMs = startMs, endMs = endMs, subtitleStyle = subStyle)
+                                    val (fresh, note) = ClipPipelineController.regenerateSubtitlesForClip(
+                                        context = context,
+                                        clip = draftClip,
+                                        source = source,
+                                        reTranscribeFromAudio = true
+                                    ) { st -> regenStatusNote = st }
+                                    baseCues = fresh
+                                    timingOffsetMs = 0L
+                                    cues = fresh
+                                    regenStatusNote = note
+                                    regeneratingSubs = false
+                                }
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) { Text("Sesi Tekrar Çöz (ASR)", fontSize = 11.sp) }
+                    }
+                    regenStatusNote?.let { note ->
+                        Spacer(Modifier.height(4.dp))
+                        Text(note, color = RavnexColors.Accent, fontSize = 11.sp)
+                    }
+
                     // Save custom preset
-                    Spacer(Modifier.height(6.dp))
+                    Spacer(Modifier.height(8.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                         OutlinedTextField(
                             value = customPresetName,
@@ -641,7 +761,9 @@ fun ClipEditorDialog(
                         onClick = {
                             translating = true
                             scope.launch {
-                                cues = ClipPipelineController.translateSingleClipCues(context, cues, targetLang)
+                                val translated = ClipPipelineController.translateSingleClipCues(context, cues, targetLang)
+                                baseCues = translated
+                                cues = translated
                                 if (subStyle.translationMode == TranslationDisplayMode.ORIGINAL_ONLY) {
                                     subStyle = subStyle.copy(translationMode = TranslationDisplayMode.TRANSLATED_ONLY)
                                 }
@@ -659,9 +781,11 @@ fun ClipEditorDialog(
                             onClick = {
                                 val nextStart = (cues.lastOrNull()?.endMs ?: 0L).coerceAtMost((endMs - startMs - 1000L).coerceAtLeast(0L))
                                 val nextEnd = (nextStart + 2500L).coerceAtMost((endMs - startMs).coerceAtLeast(nextStart + 500L))
-                                cues = SubtitleParser.enforceNonOverlapping(
+                                val nextList = SubtitleParser.enforceNonOverlapping(
                                     cues + SubtitleCue(startMs = nextStart, endMs = nextEnd, text = "Yeni Türkçe altyazı satırı")
                                 )
+                                baseCues = nextList
+                                cues = nextList
                             },
                             modifier = Modifier.weight(1f)
                         ) { Text("+ Satır Ekle", fontSize = 12.sp) }
@@ -689,7 +813,10 @@ fun ClipEditorDialog(
                                     SubtitleParser.parseSrt(srtDraft)
                                 }
                                 if (parsed.isNotEmpty()) {
-                                    cues = SubtitleParser.enforceNonOverlapping(parsed)
+                                    val clean = SubtitleParser.enforceNonOverlapping(parsed)
+                                    baseCues = clean
+                                    timingOffsetMs = 0L
+                                    cues = clean
                                     showSrtImport = false
                                     ClipPipelineController.postToast("${parsed.size} altyazı satırı içe aktarıldı ✓")
                                 }
@@ -719,13 +846,19 @@ fun ClipEditorDialog(
                                     fontSize = 11.sp
                                 )
                                 OutlinedButton(
-                                    onClick = { cues = cues.filterNot { it.id == cue.id } }
+                                    onClick = {
+                                        val nextList = cues.filterNot { it.id == cue.id }
+                                        baseCues = nextList
+                                        cues = nextList
+                                    }
                                 ) { Text("Sil", color = RavnexColors.Error, fontSize = 11.sp) }
                             }
                             OutlinedTextField(
                                 value = cue.text,
                                 onValueChange = { newText ->
-                                    cues = cues.map { if (it.id == cue.id) it.copy(text = newText, words = emptyList()) else it }
+                                    val nextList = cues.map { if (it.id == cue.id) it.copy(text = newText, words = emptyList()) else it }
+                                    baseCues = nextList
+                                    cues = nextList
                                 },
                                 label = { Text("Altyazı metni") },
                                 modifier = Modifier.fillMaxWidth()
@@ -735,7 +868,9 @@ fun ClipEditorDialog(
                                 OutlinedTextField(
                                     value = cue.translatedText,
                                     onValueChange = { newTr ->
-                                        cues = cues.map { if (it.id == cue.id) it.copy(translatedText = newTr) else it }
+                                        val nextList = cues.map { if (it.id == cue.id) it.copy(translatedText = newTr) else it }
+                                        baseCues = nextList
+                                        cues = nextList
                                     },
                                     label = { Text("Çeviri") },
                                     modifier = Modifier.fillMaxWidth()
@@ -746,33 +881,97 @@ fun ClipEditorDialog(
                 }
             }
 
+            // V4.9 §09: Opt-in Personal Transparent Watermark (default OFF — live WYSIWYG preview above!)
+            SectionCard(title = com.ravnex.clip.i18n.appStr(com.ravnex.clip.R.string.personal_watermark_title)) {
+                val wm = subStyle.personalWatermark
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Kişisel Filigranı Etkinleştir", color = RavnexColors.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                        Text(com.ravnex.clip.i18n.appStr(com.ravnex.clip.R.string.personal_watermark_desc), color = RavnexColors.TextSecondary, fontSize = 10.sp)
+                    }
+                    Switch(
+                        checked = wm.enabled,
+                        onCheckedChange = { on -> subStyle = subStyle.copy(personalWatermark = wm.copy(enabled = on)) }
+                    )
+                }
+                if (wm.enabled) {
+                    Spacer(Modifier.height(6.dp))
+                    OutlinedTextField(
+                        value = wm.text,
+                        onValueChange = { txt ->
+                            val cleaned = txt.replace("\n", " ").take(com.ravnex.clip.model.PersonalWatermarkConfig.MAX_TEXT_LENGTH)
+                            subStyle = subStyle.copy(personalWatermark = wm.copy(text = cleaned))
+                        },
+                        label = { Text("Filigran Metni (örn: @kanaladiniz · maks. 32 karakter)", fontSize = 11.sp) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    ChoiceChipRow(
+                        items = com.ravnex.clip.model.WatermarkCorner.entries,
+                        selected = wm.corner,
+                        label = { it.labelTr },
+                        onSelect = { corner -> subStyle = subStyle.copy(personalWatermark = wm.copy(corner = corner)) }
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text("Saydamlık: %${(wm.opacity * 100f).toInt()} · Boyut: ${"%.2f".format(wm.sizeScale)}x", color = RavnexColors.TextSecondary, fontSize = 11.sp)
+                    Slider(
+                        value = wm.opacity.coerceIn(0.10f, 0.40f),
+                        valueRange = 0.10f..0.40f,
+                        onValueChange = { op -> subStyle = subStyle.copy(personalWatermark = wm.copy(opacity = op)) }
+                    )
+                    Slider(
+                        value = wm.sizeScale.coerceIn(0.75f, 1.40f),
+                        valueRange = 0.75f..1.40f,
+                        onValueChange = { sc -> subStyle = subStyle.copy(personalWatermark = wm.copy(sizeScale = sc)) }
+                    )
+                    ColorSwatchRow("Filigran Rengi", listOf(AndroidColor.WHITE, AndroidColor.rgb(215, 224, 238), AndroidColor.BLACK), wm.colorArgb) {
+                        subStyle = subStyle.copy(personalWatermark = wm.copy(colorArgb = it))
+                    }
+                }
+            }
+
+            fun buildUpdatedClip(): ClipCandidate {
+                val (safeStart, safeEnd) = com.ravnex.clip.director.ClipBoundaryValidator.clampManualTrim(
+                    startMs = startMs,
+                    endMs = endMs,
+                    sourceDurationMs = source.durationMs
+                )
+                return clip.copy(
+                    title = title.ifBlank { clip.title },
+                    startMs = safeStart,
+                    endMs = safeEnd,
+                    cropMode = cropMode,
+                    manualFocusX = focusX,
+                    manualFocusY = focusY,
+                    manualZoom = zoom,
+                    subtitles = SubtitleParser.enforceNonOverlapping(cues, maxEndMs = (safeEnd - safeStart).coerceAtLeast(500L)),
+                    subtitleStyle = subStyle,
+                    subtitleTimingOffsetMs = timingOffsetMs,
+                    customPartLabel = customPartLabel.trim().ifBlank { null },
+                    burnPartBadgeOnVideo = burnPartBadge
+                )
+            }
+
+            OutlinedButton(
+                onClick = { onSaveSubtitlesOnly(buildUpdatedClip()) },
+                modifier = Modifier.fillMaxWidth().height(46.dp),
+                shape = RoundedCornerShape(12.dp)
+            ) {
+                Text("Yalnız Altyazıyı Kaydet (SRT/VTT · Video Render Yok)", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+            }
+
             Button(
-                onClick = {
-                    val (safeStart, safeEnd) = com.ravnex.clip.director.ClipBoundaryValidator.clampManualTrim(
-                        startMs = startMs,
-                        endMs = endMs,
-                        sourceDurationMs = source.durationMs
-                    )
-                    val updated = clip.copy(
-                        title = title.ifBlank { clip.title },
-                        startMs = safeStart,
-                        endMs = safeEnd,
-                        cropMode = cropMode,
-                        manualFocusX = focusX,
-                        manualFocusY = focusY,
-                        manualZoom = zoom,
-                        subtitles = SubtitleParser.enforceNonOverlapping(cues),
-                        subtitleStyle = subStyle,
-                        customPartLabel = customPartLabel.trim().ifBlank { null },
-                        burnPartBadgeOnVideo = burnPartBadge
-                    )
-                    onApplyAndReExport(updated)
-                },
+                onClick = { onApplyAndReExport(buildUpdatedClip()) },
                 modifier = Modifier.fillMaxWidth().height(54.dp),
                 shape = RoundedCornerShape(12.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = RavnexColors.Accent)
             ) {
-                Text("Değişiklikleri Uygula ve Klibi Yeniden Oluştur", fontWeight = FontWeight.Bold)
+                Text("Değişiklikleri Uygula ve Klibi Yeniden Oluştur (MP4)", fontWeight = FontWeight.Bold)
             }
             Spacer(Modifier.height(16.dp))
         }

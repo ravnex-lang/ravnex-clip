@@ -74,4 +74,12 @@
     <string name="settings_diagnostics_clear">清除</string>
     <string name="settings_backup_title">安全备份与恢复</string>
     <string name="settings_about_title">关于 RAVNEX Clip</string>
+
+    <!-- V4.9 Subtitle Alt 2 Position & Opt-in Personal Watermark -->
+    <string name="sub_pos_top">顶部</string>
+    <string name="sub_pos_middle">居中</string>
+    <string name="sub_pos_bottom">底部</string>
+    <string name="sub_pos_lower_bottom">底部 2（略微偏下）</string>
+    <string name="personal_watermark_title">个人透明水印（可选）</string>
+    <string name="personal_watermark_desc">默认关闭。绝不自动添加应用水印；可按需添加您自己的半透明频道名。</string>
 </resources>

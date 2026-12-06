@@ -37,46 +37,53 @@ data class FormatSafeArea(
     val horizontalSafeFraction: Float,
     val topAnchorFraction: Float,
     val bottomAnchorFraction: Float,
-    val verticalEdgeClampFraction: Float
+    val verticalEdgeClampFraction: Float,
+    /** V4.9 Alt 2 (`LOWER_BOTTOM`) anchor ~3.5–4.5 percentage points below standard `BOTTOM`, strictly inside safe bounds! */
+    val lowerBottomAnchorFraction: Float = (bottomAnchorFraction + 0.042f).coerceAtMost(0.94f)
 ) {
     companion object {
         fun forCanvas(canvasWidth: Float, canvasHeight: Float): FormatSafeArea {
             val aspect = if (canvasHeight > 0f) canvasWidth / canvasHeight else (9f / 16f)
             return when {
-                // Tall vertical (9:16) — reserve bottom-right / bottom space for Shorts/Reels/TikTok UI
+                // Tall vertical (9:16) — BOTTOM stays 0.82f untouched; LOWER_BOTTOM (Alt 2) sits cleanly at 0.865f
                 aspect < 0.70f -> FormatSafeArea(
                     horizontalSafeFraction = 0.84f,
                     topAnchorFraction = 0.11f,
                     bottomAnchorFraction = 0.82f,
-                    verticalEdgeClampFraction = 0.05f
+                    verticalEdgeClampFraction = 0.05f,
+                    lowerBottomAnchorFraction = 0.865f
                 )
                 // Medium vertical (3:4, 4:5)
                 aspect < 0.90f -> FormatSafeArea(
                     horizontalSafeFraction = 0.85f,
                     topAnchorFraction = 0.10f,
                     bottomAnchorFraction = 0.85f,
-                    verticalEdgeClampFraction = 0.05f
+                    verticalEdgeClampFraction = 0.05f,
+                    lowerBottomAnchorFraction = 0.892f
                 )
                 // Square (1:1)
                 aspect < 1.18f -> FormatSafeArea(
                     horizontalSafeFraction = 0.86f,
                     topAnchorFraction = 0.09f,
                     bottomAnchorFraction = 0.87f,
-                    verticalEdgeClampFraction = 0.05f
+                    verticalEdgeClampFraction = 0.05f,
+                    lowerBottomAnchorFraction = 0.910f
                 )
                 // Landscape (4:3, 16:9) — centered cinematic lower-third (78% width)
                 aspect < 2.05f -> FormatSafeArea(
                     horizontalSafeFraction = 0.78f,
                     topAnchorFraction = 0.08f,
                     bottomAnchorFraction = 0.90f,
-                    verticalEdgeClampFraction = 0.05f
+                    verticalEdgeClampFraction = 0.05f,
+                    lowerBottomAnchorFraction = 0.935f
                 )
                 // Ultrawide (21:9) — keep captions comfortably inside central 68% viewing field
                 else -> FormatSafeArea(
                     horizontalSafeFraction = 0.68f,
                     topAnchorFraction = 0.08f,
                     bottomAnchorFraction = 0.90f,
-                    verticalEdgeClampFraction = 0.05f
+                    verticalEdgeClampFraction = 0.05f,
+                    lowerBottomAnchorFraction = 0.935f
                 )
             }
         }
@@ -179,7 +186,7 @@ object SubtitleLayoutMath {
 
         return when (detectedZone) {
             com.ravnex.clip.video.MediaInspector.BurnedTextZone.BOTTOM -> {
-                if (style.position == SubtitlePosition.BOTTOM) {
+                if (style.position == SubtitlePosition.BOTTOM || style.position == SubtitlePosition.LOWER_BOTTOM) {
                     style.copy(customVerticalY = 0.66f) to
                         "Kaynakta alt gömülü yazı algılandı -> çakışmayı önlemek için altyazı konumu otomatik Y=%66 güvenli banda taşındı."
                 } else style to null
@@ -196,8 +203,8 @@ object SubtitleLayoutMath {
 
     /**
      * Pure JVM-testable geometry for the opt-in Series Part badge (`TOP_LEFT`, `TOP_RIGHT`, `BOTTOM_LEFT`).
-     * Automatically prevents overlap with TOP or BOTTOM burned subtitles while keeping the badge inside
-     * the platform safe area (never colliding with Shorts/Reels right-hand UI controls).
+     * Automatically prevents overlap with TOP or BOTTOM/LOWER_BOTTOM burned subtitles while keeping the badge
+     * inside the platform safe area (never colliding with Shorts/Reels right-hand UI controls).
      */
     fun computePartBadgeRect(
         canvasW: Float,
@@ -214,7 +221,7 @@ object SubtitleLayoutMath {
         val boxH = (textHeightPx + padY * 2f).coerceIn(1f, h * 0.18f)
         val marginX = w * 0.052f
         val marginY = h * 0.052f
-        val subY = (style.customVerticalY ?: style.position.defaultYFraction).coerceIn(0.08f, 0.90f)
+        val subY = (style.customVerticalY ?: style.position.defaultYFraction).coerceIn(0.08f, 0.92f)
         val topSubCollides = style.enabled && subY < 0.24f && ((marginY + boxH) / h) > (subY - 0.06f)
 
         val leftPx: Float
@@ -240,7 +247,7 @@ object SubtitleLayoutMath {
             PartBadgePosition.BOTTOM_LEFT -> {
                 leftPx = marginX
                 val defaultBottomTop = (h * 0.83f - boxH).coerceIn(marginY, h - boxH - marginY)
-                val bottomSubCollides = style.enabled && subY in 0.68f..0.90f
+                val bottomSubCollides = style.enabled && subY in 0.68f..0.92f
                 topPx = if (bottomSubCollides) {
                     // Keep badge in lower-left zone, safely above bottom subtitle block
                     ((subY - 0.14f) * h - boxH).coerceIn(h * 0.52f, h * 0.72f - boxH)
@@ -255,6 +262,97 @@ object SubtitleLayoutMath {
         val widthN = (boxW / w).coerceIn(0.02f, (0.98f - leftN).coerceAtLeast(0.02f))
         val heightN = (boxH / h).coerceIn(0.02f, (0.98f - topN).coerceAtLeast(0.02f))
         return NormalizedCropRect(leftN, topN, widthN, heightN)
+    }
+
+    /**
+     * V4.9 Pure JVM-testable geometry for the opt-in Personal Transparent Watermark (§09).
+     *  - Returns `null` when watermark is disabled OR text is blank (ZERO pixels drawn by default!).
+     *  - Keeps watermark safely inside frame margins across 9:16, 16:9, 1:1, 4:5, 1080p, and 4K.
+     *  - Avoids direct collision with an active Part badge occupying the same corner by cleanly stacking
+     *    right below (for top corners) or right above (for bottom corners) without silently changing the user's corner!
+     */
+    fun computePersonalWatermarkRect(
+        canvasW: Float,
+        canvasH: Float,
+        textWidthPx: Float,
+        textHeightPx: Float,
+        style: SubtitleStyle,
+        hasActivePartBadge: Boolean = false
+    ): NormalizedCropRect? {
+        val wm = style.personalWatermark
+        if (!wm.isEffectivelyActive) return null
+        val w = canvasW.coerceAtLeast(1f)
+        val h = canvasH.coerceAtLeast(1f)
+        val aspect = w / h
+        val boxW = textWidthPx.coerceIn(1f, w * 0.76f)
+        val boxH = textHeightPx.coerceIn(1f, h * 0.14f)
+        val marginX = w * 0.048f
+        val topMarginY = h * 0.045f
+        val bottomMarginY = if (aspect < 0.70f) h * 0.062f else h * 0.048f
+
+        val sameCornerAsPart = hasActivePartBadge && (
+            (wm.corner == com.ravnex.clip.model.WatermarkCorner.TOP_LEFT && style.partBadgePosition == PartBadgePosition.TOP_LEFT) ||
+                (wm.corner == com.ravnex.clip.model.WatermarkCorner.TOP_RIGHT && style.partBadgePosition == PartBadgePosition.TOP_RIGHT) ||
+                (wm.corner == com.ravnex.clip.model.WatermarkCorner.BOTTOM_LEFT && style.partBadgePosition == PartBadgePosition.BOTTOM_LEFT)
+            )
+        val partBadgeClearancePx = if (sameCornerAsPart) h * 0.062f else 0f
+
+        val leftPx: Float
+        val topPx: Float
+        when (wm.corner) {
+            com.ravnex.clip.model.WatermarkCorner.TOP_LEFT -> {
+                leftPx = marginX
+                topPx = (topMarginY + partBadgeClearancePx).coerceIn(topMarginY, h - boxH - bottomMarginY)
+            }
+            com.ravnex.clip.model.WatermarkCorner.TOP_RIGHT -> {
+                leftPx = (w - marginX - boxW).coerceAtLeast(marginX)
+                topPx = (topMarginY + partBadgeClearancePx).coerceIn(topMarginY, h - boxH - bottomMarginY)
+            }
+            com.ravnex.clip.model.WatermarkCorner.BOTTOM_LEFT -> {
+                leftPx = marginX
+                topPx = (h - bottomMarginY - boxH - partBadgeClearancePx).coerceIn(topMarginY, h - boxH - bottomMarginY)
+            }
+            com.ravnex.clip.model.WatermarkCorner.BOTTOM_RIGHT -> {
+                leftPx = (w - marginX - boxW).coerceAtLeast(marginX)
+                topPx = (h - bottomMarginY - boxH).coerceIn(topMarginY, h - boxH - bottomMarginY)
+            }
+        }
+
+        val leftN = (leftPx / w).coerceIn(0.02f, 0.96f)
+        val topN = (topPx / h).coerceIn(0.02f, 0.96f)
+        val widthN = (boxW / w).coerceIn(0.01f, (0.98f - leftN).coerceAtLeast(0.01f))
+        val heightN = (boxH / h).coerceIn(0.01f, (0.98f - topN).coerceAtLeast(0.01f))
+        return NormalizedCropRect(leftN, topN, widthN, heightN)
+    }
+
+    /** Suggests a clean corner that does not collide with active Part badge or TOP/BOTTOM subtitles (UI hint only). */
+    fun suggestNonCollidingWatermarkCorner(
+        style: SubtitleStyle,
+        hasActivePartBadge: Boolean
+    ): com.ravnex.clip.model.WatermarkCorner {
+        val occupiedByPart = if (hasActivePartBadge) {
+            when (style.partBadgePosition) {
+                PartBadgePosition.TOP_LEFT -> com.ravnex.clip.model.WatermarkCorner.TOP_LEFT
+                PartBadgePosition.TOP_RIGHT -> com.ravnex.clip.model.WatermarkCorner.TOP_RIGHT
+                PartBadgePosition.BOTTOM_LEFT -> com.ravnex.clip.model.WatermarkCorner.BOTTOM_LEFT
+            }
+        } else null
+        val preference = if (style.enabled && style.position == SubtitlePosition.TOP) {
+            listOf(
+                com.ravnex.clip.model.WatermarkCorner.BOTTOM_RIGHT,
+                com.ravnex.clip.model.WatermarkCorner.BOTTOM_LEFT,
+                com.ravnex.clip.model.WatermarkCorner.TOP_RIGHT,
+                com.ravnex.clip.model.WatermarkCorner.TOP_LEFT
+            )
+        } else {
+            listOf(
+                com.ravnex.clip.model.WatermarkCorner.TOP_RIGHT,
+                com.ravnex.clip.model.WatermarkCorner.TOP_LEFT,
+                com.ravnex.clip.model.WatermarkCorner.BOTTOM_RIGHT,
+                com.ravnex.clip.model.WatermarkCorner.BOTTOM_LEFT
+            )
+        }
+        return preference.firstOrNull { it != occupiedByPart } ?: com.ravnex.clip.model.WatermarkCorner.TOP_RIGHT
     }
 
     data class SubtitleCoverageStats(
@@ -835,12 +933,13 @@ object SubtitleLayoutMath {
         val totalBlockHeight = allEntries.size * lineHeight + secondaryGap
 
         val anchorTop = if (customVerticalY != null) {
-            canvasHeight * customVerticalY.coerceIn(0.08f, 0.90f) - totalBlockHeight / 2f
+            canvasHeight * customVerticalY.coerceIn(0.08f, 0.92f) - totalBlockHeight / 2f
         } else {
             when (position) {
                 SubtitlePosition.TOP -> canvasHeight * safe.topAnchorFraction
                 SubtitlePosition.MIDDLE -> (canvasHeight - totalBlockHeight) / 2f
                 SubtitlePosition.BOTTOM -> canvasHeight * safe.bottomAnchorFraction - totalBlockHeight
+                SubtitlePosition.LOWER_BOTTOM -> canvasHeight * safe.lowerBottomAnchorFraction - totalBlockHeight
             }
         }
         val clampPad = canvasHeight * safe.verticalEdgeClampFraction
@@ -983,6 +1082,58 @@ class SubtitleRenderer(var style: SubtitleStyle = SubtitleStyle()) {
         canvas.drawText(clean, left + padX, top + padY - fm.ascent, badgePaint)
     }
 
+    /**
+     * V4.9 Opt-in Personal Transparent Watermark (§09):
+     * Strictly OFF by default (`enabled == false` or blank text draws ZERO pixels!).
+     * Never burns automatic app/brand logos.
+     */
+    fun drawPersonalWatermark(canvas: Canvas, hasActivePartBadge: Boolean = false) {
+        val wm = style.personalWatermark
+        if (!wm.isEffectivelyActive) return
+        val clean = wm.sanitizedText
+        if (clean.isEmpty()) return
+        val w = canvas.width.toFloat()
+        val h = canvas.height.toFloat()
+        if (w <= 0f || h <= 0f) return
+
+        val scale = SubtitleLayoutMath.shortEdgeScale(w, h) * wm.sizeScale.coerceIn(0.75f, 1.40f)
+        val opacityClamped = wm.opacity.coerceIn(
+            com.ravnex.clip.model.PersonalWatermarkConfig.MIN_OPACITY,
+            com.ravnex.clip.model.PersonalWatermarkConfig.MAX_OPACITY
+        )
+        val alphaInt = (opacityClamped * 255f).toInt().coerceIn(25, 105)
+        val baseRgb = wm.colorArgb
+        val wmPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            textSize = 28f * scale
+            color = Color.argb(alphaInt, Color.red(baseRgb), Color.green(baseRgb), Color.blue(baseRgb))
+            textAlign = Paint.Align.LEFT
+            if (wm.shadowEnabled) {
+                val shadowAlpha = (alphaInt * 0.65f).toInt().coerceIn(16, 80)
+                setShadowLayer(4f * scale, 1.5f * scale, 1.5f * scale, Color.argb(shadowAlpha, 0, 0, 0))
+            }
+        }
+        val maxTextW = w * 0.72f
+        val measuredW = wmPaint.measureText(clean)
+        if (measuredW > maxTextW && measuredW > 1f) {
+            wmPaint.textSize = (wmPaint.textSize * (maxTextW / measuredW)).coerceAtLeast(14f * SubtitleLayoutMath.shortEdgeScale(w, h))
+        }
+        val finalTextW = wmPaint.measureText(clean)
+        val fm = wmPaint.fontMetrics
+        val textH = fm.descent - fm.ascent
+        val norm = SubtitleLayoutMath.computePersonalWatermarkRect(
+            canvasW = w,
+            canvasH = h,
+            textWidthPx = finalTextW,
+            textHeightPx = textH,
+            style = style,
+            hasActivePartBadge = hasActivePartBadge
+        ) ?: return
+        val left = norm.left * w
+        val top = norm.top * h
+        canvas.drawText(clean, left, top - fm.ascent, wmPaint)
+    }
+
     /** Returns the exact pixel font size that will be drawn for [cue] on [canvasWidth] × [canvasHeight] (testable!). */
     fun measureRenderedFontSizePx(canvasWidth: Int, canvasHeight: Int, cue: SubtitleCue): Float {
         val w = canvasWidth.toFloat()
@@ -1039,7 +1190,11 @@ class SubtitleRenderer(var style: SubtitleStyle = SubtitleStyle()) {
         }
         val canvas = Canvas(bmp)
         if (cue != null) drawCue(canvas, cue, clipTimeMs)
+        val hasBadge = !partBadgeLabel.isNullOrBlank()
         partBadgeLabel?.takeIf { it.isNotBlank() }?.let { drawPartBadge(canvas, it) }
+        if (style.personalWatermark.isEffectivelyActive) {
+            drawPersonalWatermark(canvas, hasActivePartBadge = hasBadge)
+        }
         return bmp
     }
 

@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Soft dark depth shadow strictly offset behind the monogram -->
+    <path
+        android:fillAlpha="0.34"
+        android:fillColor="#FF02040A"
+        android:pathData="M35.5,32.5h22.5c11.2,0 18.0,5.5 18.0,15.2c0,7.0 -4.0,12.0 -10.2,14.1l10.4,16.7h-12.0l-8.9,-15.0h-8.8v15.0h-11.0V32.5zM46.5,41.9v12.8h10.2c5.0,0 8.0,-2.2 8.0,-6.4c0,-4.2 -3.0,-6.4 -8.0,-6.4H46.5z" />
+
+    <!-- Bold geometric RAVNEX 'R' monogram (centered inside 66x66 safe circle: x=[34..76], y=[31..77]) -->
+    <path android:pathData="M34,31h22.5c11.2,0 18.0,5.5 18.0,15.2c0,7.0 -4.0,12.0 -10.2,14.1l10.4,16.7h-12.0l-8.9,-15.0h-8.8v15.0h-11.0V31zM45.0,40.4v12.8h10.2c5.0,0 8.0,-2.2 8.0,-6.4c0,-4.2 -3.0,-6.4 -8.0,-6.4H45.0z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="75"
+                android:endY="77"
+                android:startX="34"
+                android:startY="31"
+                android:type="linear">
+                <item android:color="#FFFFFFFF" android:offset="0.0" />
+                <item android:color="#FF93C5FD" android:offset="0.52" />
+                <item android:color="#FF2563EB" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Crisp luminous electric cyan Play / Clip triangle nested inside the R counter -->
+    <path android:pathData="M48.8,42.5 L59.4,46.8 L48.8,51.1 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="59.4"
+                android:endY="51.1"
+                android:startX="48.8"
+                android:startY="42.5"
+                android:type="linear">
+                <item android:color="#FF00F5FF" android:offset="0.0" />
+                <item android:color="#FF38BDF8" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Clean flush electric-cyan lower clip bevel along the R diagonal leg (zero overhang) -->
+    <path
+        android:fillColor="#FF00E5FF"
+        android:pathData="M58.4,69.6 L69.8,69.6 L74.7,77.0 L62.7,77.0 Z" />
+</vector>

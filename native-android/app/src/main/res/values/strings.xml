@@ -80,4 +80,12 @@
     <string name="settings_diagnostics_clear">Temizle</string>
     <string name="settings_backup_title">Güvenli Yedekleme &amp; Geri Yükleme</string>
     <string name="settings_about_title">RAVNEX Clip Hakkında</string>
+
+    <!-- V4.9 Subtitle Alt 2 Position & Opt-in Personal Watermark -->
+    <string name="sub_pos_top">Üst</string>
+    <string name="sub_pos_middle">Orta</string>
+    <string name="sub_pos_bottom">Alt</string>
+    <string name="sub_pos_lower_bottom">Alt 2 (Biraz daha aşağı)</string>
+    <string name="personal_watermark_title">Kişisel Saydam Filigran (İsteğe Bağlı)</string>
+    <string name="personal_watermark_desc">Varsayılan KAPALI. Uygulama otomatik marka basmaz; dilerseniz kendi kanal veya hesap adınızı saydam ekleyebilirsiniz.</string>
 </resources>

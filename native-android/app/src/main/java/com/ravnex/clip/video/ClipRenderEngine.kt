@@ -1285,19 +1285,23 @@ class ClipRenderEngine {
                 }
             }
 
-            // Pass 3: Burn-in crisp 4-mode subtitles and/or opt-in Part badge (cached GPU texture, strictly cleared on gaps)
+            // Pass 3: Burn-in crisp 4-mode subtitles, opt-in Part badge, and/or opt-in personal transparent watermark
+            // (cached single GPU overlay texture, strictly cleared on gaps; default watermark OFF draws zero pixels!)
             val activeCue = if (subtitleRenderer.style.enabled && cues.isNotEmpty()) {
                 subtitleRenderer.findActiveCue(cues, clipTimeMs)
             } else null
             val hasBadge = !partBadgeLabel.isNullOrBlank()
-            if (activeCue != null || hasBadge) {
+            val wm = subtitleRenderer.style.personalWatermark
+            val hasWatermark = wm.isEffectivelyActive
+            if (activeCue != null || hasBadge || hasWatermark) {
                 val activeWordIdx = if (activeCue != null) {
                     com.ravnex.clip.subtitle.SubtitleLayoutMath.resolveActiveWordIndex(activeCue, subtitleRenderer.style, clipTimeMs)
                 } else -1
                 val fadeBucket = if (activeCue != null && subtitleRenderer.style.animation == SubtitleAnimation.SOFT_FADE) {
                     ((clipTimeMs - activeCue.startMs).coerceAtLeast(0L) / 30L).coerceIn(0L, 5L)
                 } else 5L
-                val cacheKey = "${activeCue?.id ?: "NONE"}|${activeCue?.text ?: ""}|${activeCue?.translatedText ?: ""}|$activeWordIdx|$fadeBucket|${partBadgeLabel ?: ""}"
+                val wmKey = if (hasWatermark) "${wm.sanitizedText}:${wm.corner.id}:${wm.opacity}:${wm.sizeScale}:${wm.colorArgb}:${wm.shadowEnabled}" else ""
+                val cacheKey = "${activeCue?.id ?: "NONE"}|${activeCue?.text ?: ""}|${activeCue?.translatedText ?: ""}|$activeWordIdx|$fadeBucket|${partBadgeLabel ?: ""}|$wmKey"
                 if (cacheKey != lastSubtitleKey || !hasSubtitleTexture) {
                     subtitleBitmap = subtitleRenderer.renderToBitmap(
                         width = outW,

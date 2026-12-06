@@ -74,4 +74,12 @@
     <string name="settings_diagnostics_clear">Leeren</string>
     <string name="settings_backup_title">Sichere Sicherung &amp; Wiederherstellung</string>
     <string name="settings_about_title">Über RAVNEX Clip</string>
+
+    <!-- V4.9 Subtitle Alt 2 Position & Opt-in Personal Watermark -->
+    <string name="sub_pos_top">Oben</string>
+    <string name="sub_pos_middle">Mitte</string>
+    <string name="sub_pos_bottom">Unten</string>
+    <string name="sub_pos_lower_bottom">Unten 2 (Etwas tiefer)</string>
+    <string name="personal_watermark_title">Persönliches transparentes Wasserzeichen (Optional)</string>
+    <string name="personal_watermark_desc">Standardmäßig AUS. Kein automatisches App-Branding; optional eigenen transparenten Kanalnamen einblenden.</string>
 </resources>

@@ -88,16 +88,28 @@ fun ClipsScreen(
 
     editingClip?.let { clip ->
         state.source?.let { src ->
-            ClipEditorDialog(
-                clip = clip,
-                source = src,
-                globalSubtitles = state.globalSubtitles,
-                onDismiss = { editingClip = null },
-                onApplyAndReExport = { updated ->
-                    editingClip = null
-                    ClipPipelineController.reExportClip(context, updated)
-                }
-            )
+            if (clip.sourceFingerprint.isNotBlank() && clip.sourceFingerprint != src.fingerprint) {
+                ClipPipelineController.postToast("Bu klip farklı bir kaynak videodan üretilmiş; düzenlemek için önce ilgili kaynak videoyu Stüdyo'dan yükleyin.")
+                editingClip = null
+            } else {
+                val matchingGlobalSubs = if (state.globalSubtitlesFingerprint == src.fingerprint) {
+                    state.rawGlobalSubtitles.ifEmpty { state.globalSubtitles }
+                } else emptyList()
+                ClipEditorDialog(
+                    clip = clip,
+                    source = src,
+                    globalSubtitles = matchingGlobalSubs,
+                    onDismiss = { editingClip = null },
+                    onSaveSubtitlesOnly = { updated ->
+                        editingClip = null
+                        ClipPipelineController.saveClipSubtitlesOnly(context, updated)
+                    },
+                    onApplyAndReExport = { updated ->
+                        editingClip = null
+                        ClipPipelineController.reExportClip(context, updated)
+                    }
+                )
+            }
         } ?: run {
             ClipPipelineController.postToast("Düzenleme için önce klibin kaynak videosunu Stüdyo'dan yükleyin.")
             editingClip = null
@@ -465,6 +477,12 @@ private fun ClipCardItem(
                                 "$modeTag (${clip.subtitles.size}) · $sizeTag ✓"
                             }
                             StatusPill(subLabel, RavnexColors.Warning)
+                            clip.subtitleProvenanceNote?.takeIf { it.isNotBlank() }?.let { provNote ->
+                                StatusPill(provNote, RavnexColors.Success)
+                            }
+                        }
+                        if (clip.subtitleStyle.personalWatermark.isEffectivelyActive) {
+                            StatusPill("Filigran: ${clip.subtitleStyle.personalWatermark.sanitizedText}", RavnexColors.Accent)
                         }
                         if (clip.coverImageFile?.exists() == true) {
                             StatusPill("Kapak JPG ✓", RavnexColors.Success)

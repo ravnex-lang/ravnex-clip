@@ -74,4 +74,12 @@
     <string name="settings_diagnostics_clear">消去</string>
     <string name="settings_backup_title">安全なバックアップと復元</string>
     <string name="settings_about_title">RAVNEX Clip について</string>
+
+    <!-- V4.9 Subtitle Alt 2 Position & Opt-in Personal Watermark -->
+    <string name="sub_pos_top">上</string>
+    <string name="sub_pos_middle">中央</string>
+    <string name="sub_pos_bottom">下</string>
+    <string name="sub_pos_lower_bottom">下2（やや低め）</string>
+    <string name="personal_watermark_title">個人用透過ウォーターマーク（任意）</string>
+    <string name="personal_watermark_desc">初期設定はオフ。アプリの自動ロゴは入りません。任意で自分のチャンネル名を薄く表示できます。</string>
 </resources>

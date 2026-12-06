@@ -74,4 +74,12 @@
     <string name="settings_diagnostics_clear">Effacer</string>
     <string name="settings_backup_title">Sauvegarde et restauration sécurisées</string>
     <string name="settings_about_title">À propos de RAVNEX Clip</string>
+
+    <!-- V4.9 Subtitle Alt 2 Position & Opt-in Personal Watermark -->
+    <string name="sub_pos_top">Haut</string>
+    <string name="sub_pos_middle">Milieu</string>
+    <string name="sub_pos_bottom">Bas</string>
+    <string name="sub_pos_lower_bottom">Bas 2 (Un peu plus bas)</string>
+    <string name="personal_watermark_title">Filigrane personnel transparent (Facultatif)</string>
+    <string name="personal_watermark_desc">DÉSACTIVÉ par défaut. Aucun logo automatique ; ajoutez éventuellement votre propre nom de chaîne transparent.</string>
 </resources>

@@ -74,4 +74,12 @@
     <string name="settings_diagnostics_clear">مسح</string>
     <string name="settings_backup_title">النسخ الاحتياطي الآمن والاستعادة</string>
     <string name="settings_about_title">حول RAVNEX Clip</string>
+
+    <!-- V4.9 Subtitle Alt 2 Position & Opt-in Personal Watermark -->
+    <string name="sub_pos_top">أعلى</string>
+    <string name="sub_pos_middle">وسط</string>
+    <string name="sub_pos_bottom">أسفل</string>
+    <string name="sub_pos_lower_bottom">أسفل 2 (أخفض قليلاً)</string>
+    <string name="personal_watermark_title">علامة مائية شخصية شفافة (اختياري)</string>
+    <string name="personal_watermark_desc">متوقفة افتراضياً. لا يتم وضع شعار تلقائي؛ يمكنك اختيارياً إضافة اسم قناتك بشفافية.</string>
 </resources>

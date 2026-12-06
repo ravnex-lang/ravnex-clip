@@ -80,4 +80,12 @@
     <string name="settings_diagnostics_clear">Clear</string>
     <string name="settings_backup_title">Safe Backup &amp; Restore</string>
     <string name="settings_about_title">About RAVNEX Clip</string>
+
+    <!-- V4.9 Subtitle Alt 2 Position & Opt-in Personal Watermark -->
+    <string name="sub_pos_top">Top</string>
+    <string name="sub_pos_middle">Middle</string>
+    <string name="sub_pos_bottom">Bottom</string>
+    <string name="sub_pos_lower_bottom">Lower Bottom</string>
+    <string name="personal_watermark_title">Personal Transparent Watermark (Optional)</string>
+    <string name="personal_watermark_desc">OFF by default. Never burns automatic app branding; optionally add your own subtle transparent handle.</string>
 </resources>

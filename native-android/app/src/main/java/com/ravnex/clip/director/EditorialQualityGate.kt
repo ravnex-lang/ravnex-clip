@@ -452,19 +452,21 @@ object EditorialQualityGate {
             val hasBottomCam = camDest != null && camDest.top > 0.50f
             val hasBottomHud = hudProtectedRects.any { it.top + it.height >= 0.78f && it.left < 0.78f && it.left + it.width > 0.22f }
 
+            val isBottomSubtitle = subtitleStyle.position == SubtitlePosition.BOTTOM ||
+                subtitleStyle.position == SubtitlePosition.LOWER_BOTTOM
             if (hasTopCam && subtitleStyle.position == SubtitlePosition.TOP) {
                 outSubStyle = subtitleStyle.copy(customVerticalY = 0.76f)
                 subAdjusted = true
                 repairs += "Shifted TOP subtitle to safe gameplay lower band (Y=0.76) to protect webcam panel"
-            } else if (hasBottomCam && subtitleStyle.position == SubtitlePosition.BOTTOM) {
+            } else if (hasBottomCam && isBottomSubtitle) {
                 val safeY = (camDest!!.top - 0.12f).coerceIn(0.42f, 0.58f)
                 outSubStyle = subtitleStyle.copy(customVerticalY = safeY)
                 subAdjusted = true
-                repairs += "Shifted BOTTOM subtitle above bottom webcam seam (Y=${"%.2f".format(safeY)})"
-            } else if (gamingPose != null && hasBottomHud && subtitleStyle.position == SubtitlePosition.BOTTOM) {
+                repairs += "Shifted ${subtitleStyle.position.name} subtitle above bottom webcam seam (Y=${"%.2f".format(safeY)})"
+            } else if (gamingPose != null && hasBottomHud && isBottomSubtitle) {
                 outSubStyle = subtitleStyle.copy(customVerticalY = 0.68f)
                 subAdjusted = true
-                repairs += "Shifted BOTTOM subtitle to HUD-safe band (Y=0.68) clear of webcam seam and game HUD"
+                repairs += "Shifted ${subtitleStyle.position.name} subtitle to HUD-safe band (Y=0.68) clear of webcam seam and game HUD"
             } else if (subtitleStyle.avoidEmbeddedSubtitles && embeddedSubtitleBoxes.isNotEmpty()) {
                 val defaultY = subtitleStyle.position.defaultYFraction
                 val bandTop = embeddedSubtitleBoxes.minOf { it.top }

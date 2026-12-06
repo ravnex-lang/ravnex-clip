@@ -1567,10 +1567,16 @@ fun StudioScreen(
                     Spacer(Modifier.height(10.dp))
                     Text(com.ravnex.clip.i18n.appStr(com.ravnex.clip.R.string.sub_position_title), color = RavnexColors.TextSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                     Spacer(Modifier.height(4.dp))
+                    val posLabels = mapOf(
+                        SubtitlePosition.TOP to com.ravnex.clip.i18n.appStr(com.ravnex.clip.R.string.sub_pos_top),
+                        SubtitlePosition.MIDDLE to com.ravnex.clip.i18n.appStr(com.ravnex.clip.R.string.sub_pos_middle),
+                        SubtitlePosition.BOTTOM to com.ravnex.clip.i18n.appStr(com.ravnex.clip.R.string.sub_pos_bottom),
+                        SubtitlePosition.LOWER_BOTTOM to com.ravnex.clip.i18n.appStr(com.ravnex.clip.R.string.sub_pos_lower_bottom)
+                    )
                     ChoiceChipRow(
                         items = SubtitlePosition.entries,
                         selected = cfg.subtitleStyle.position,
-                        label = { it.labelTr },
+                        label = { pos -> posLabels[pos] ?: pos.labelTr },
                         onSelect = { pos ->
                             ClipPipelineController.updateConfig { it.copy(subtitleStyle = it.subtitleStyle.copy(position = pos, customVerticalY = null)) }
                         }
@@ -1616,6 +1622,96 @@ fun StudioScreen(
                         },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
+                    )
+                }
+
+                // V4.9 Opt-in Personal Transparent Watermark (default OFF — zero automatic app branding!)
+                Spacer(Modifier.height(10.dp))
+                HorizontalDivider(thickness = 1.dp, color = RavnexColors.Border)
+                Spacer(Modifier.height(8.dp))
+                val wm = cfg.subtitleStyle.personalWatermark
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(com.ravnex.clip.i18n.appStr(com.ravnex.clip.R.string.personal_watermark_title), color = RavnexColors.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                        Text(com.ravnex.clip.i18n.appStr(com.ravnex.clip.R.string.personal_watermark_desc), color = RavnexColors.TextSecondary, fontSize = 11.sp)
+                    }
+                    Switch(
+                        checked = wm.enabled,
+                        onCheckedChange = { on ->
+                            ClipPipelineController.updateConfig {
+                                it.copy(subtitleStyle = it.subtitleStyle.copy(personalWatermark = wm.copy(enabled = on)))
+                            }
+                        },
+                        colors = SwitchDefaults.colors(checkedTrackColor = RavnexColors.Accent)
+                    )
+                }
+                if (wm.enabled) {
+                    Spacer(Modifier.height(6.dp))
+                    OutlinedTextField(
+                        value = wm.text,
+                        onValueChange = { txt ->
+                            val cleaned = txt.replace("\n", " ").take(com.ravnex.clip.model.PersonalWatermarkConfig.MAX_TEXT_LENGTH)
+                            ClipPipelineController.updateConfig {
+                                it.copy(subtitleStyle = it.subtitleStyle.copy(personalWatermark = wm.copy(text = cleaned)))
+                            }
+                        },
+                        label = { Text("Kişisel Filigran Metni (örn: @kanaladiniz · maks. 32 karakter)", fontSize = 11.sp) },
+                        placeholder = { Text("@hesabiniz", fontSize = 11.sp) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text("Filigran Köşesi", color = RavnexColors.TextSecondary, fontSize = 11.sp)
+                    Spacer(Modifier.height(4.dp))
+                    ChoiceChipRow(
+                        items = com.ravnex.clip.model.WatermarkCorner.entries,
+                        selected = wm.corner,
+                        label = { it.labelTr },
+                        onSelect = { corner ->
+                            ClipPipelineController.updateConfig {
+                                it.copy(subtitleStyle = it.subtitleStyle.copy(personalWatermark = wm.copy(corner = corner)))
+                            }
+                        }
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text("Saydamlık: %${(wm.opacity * 100f).toInt()} (Önerilen %20–%25)", color = RavnexColors.TextSecondary, fontSize = 11.sp)
+                    Slider(
+                        value = wm.opacity.coerceIn(0.10f, 0.40f),
+                        valueRange = 0.10f..0.40f,
+                        onValueChange = { op ->
+                            ClipPipelineController.updateConfig {
+                                it.copy(subtitleStyle = it.subtitleStyle.copy(personalWatermark = wm.copy(opacity = op)))
+                            }
+                        }
+                    )
+                    Text("Boyut Ölçeği: ${"%.2f".format(wm.sizeScale)}x", color = RavnexColors.TextSecondary, fontSize = 11.sp)
+                    Slider(
+                        value = wm.sizeScale.coerceIn(0.75f, 1.40f),
+                        valueRange = 0.75f..1.40f,
+                        onValueChange = { sc ->
+                            ClipPipelineController.updateConfig {
+                                it.copy(subtitleStyle = it.subtitleStyle.copy(personalWatermark = wm.copy(sizeScale = sc)))
+                            }
+                        }
+                    )
+                    val wmColorChoices = listOf(
+                        android.graphics.Color.WHITE to "Beyaz",
+                        android.graphics.Color.rgb(215, 224, 238) to "Gümüş",
+                        android.graphics.Color.BLACK to "Siyah"
+                    )
+                    ChoiceChipRow(
+                        items = wmColorChoices,
+                        selected = wmColorChoices.firstOrNull { it.first == wm.colorArgb } ?: wmColorChoices.first(),
+                        label = { it.second },
+                        onSelect = { (argb, _) ->
+                            ClipPipelineController.updateConfig {
+                                it.copy(subtitleStyle = it.subtitleStyle.copy(personalWatermark = wm.copy(colorArgb = argb)))
+                            }
+                        }
                     )
                 }
 

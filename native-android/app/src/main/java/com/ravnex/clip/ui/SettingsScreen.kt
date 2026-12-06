@@ -430,7 +430,7 @@ fun SettingsScreen(
                 "• Çoklu format yerel video stüdyosu: 9:16, 16:9, 1:1, 4:5, 4:3, 3:4, 21:9, Orijinal ve Özel boyut.\n" +
                     "• 12 uygulama dili (RTL Arapça & en-GB/en-US dahil) + 12 dil altyazı çevirisi (CJK/Arapça uyumlu) + 26 sabit boyutlu stil.\n" +
                     "• Canlı katalog destekli AI Kalite Profilleri (Hızlı/Dengeli/Maksimum), Android 15/16 mediaProcessing FGS, v5 kontrol noktası.\n" +
-                    "• Reklamsız, filigransız, aboneliksiz; Ücretsiz Mod varsayılan açıktır.",
+                    "• Reklamsız, zorunlu filigransız (isteğe bağlı kişisel saydam filigran), aboneliksiz; Ücretsiz Mod varsayılan açıktır.",
                 color = RavnexColors.TextSecondary,
                 fontSize = 12.sp
             )
