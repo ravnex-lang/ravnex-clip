@@ -531,13 +531,9 @@ fun StudioScreen(
                         OutlinedButton(
                             onClick = {
                                 ClipPipelineController.updateConfig { cur ->
-                                    preset.config.copy(
-                                        autoProMode = cur.autoProMode,
-                                        aiQualityProfile = cur.aiQualityProfile,
-                                        customGlossaryText = cur.customGlossaryText
-                                    )
+                                    com.ravnex.clip.storage.ProductionPresetStore.applyPresetPreservingUserStyle(cur, preset)
                                 }
-                                ClipPipelineController.postToast("'${preset.name}' preseti uygulandı ✓")
+                                ClipPipelineController.postToast("'${preset.name}' preseti uygulandı ✓ (Altyazı konumu ve filigran korundu)")
                             },
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                             shape = RoundedCornerShape(10.dp)
@@ -1653,8 +1649,23 @@ fun StudioScreen(
                         selected = cfg.subtitleStyle.position,
                         label = { pos -> posLabels[pos] ?: pos.labelTr },
                         onSelect = { pos ->
-                            ClipPipelineController.updateConfig { it.copy(subtitleStyle = it.subtitleStyle.copy(position = pos, customVerticalY = null)) }
+                            ClipPipelineController.updateConfig {
+                                it.copy(
+                                    subtitleStyle = it.subtitleStyle.copy(
+                                        position = pos,
+                                        customVerticalY = null,
+                                        explicitPositionLock = (pos == SubtitlePosition.LOWER_BOTTOM)
+                                    )
+                                )
+                            }
                         }
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        "Etkin konum: ${cfg.subtitleStyle.effectivePositionSummaryTr(primaryOutW.toFloat(), primaryOutH.toFloat())}",
+                        color = if (cfg.subtitleStyle.position == SubtitlePosition.LOWER_BOTTOM) RavnexColors.Accent else RavnexColors.TextSecondary,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold
                     )
 
                     Spacer(Modifier.height(10.dp))

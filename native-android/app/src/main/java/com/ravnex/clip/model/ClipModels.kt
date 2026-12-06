@@ -1007,11 +1007,58 @@ data class SubtitleStyle(
     val partBadgeTextColor: Int = Color.WHITE,
     val partBadgeBgColor: Int = Color.rgb(14, 16, 26),
     /** V4.9 Opt-in personal transparent watermark (default OFF; empty text draws zero pixels). */
-    val personalWatermark: PersonalWatermarkConfig = PersonalWatermarkConfig()
+    val personalWatermark: PersonalWatermarkConfig = PersonalWatermarkConfig(),
+    /** V4.9.2 Explicit user position lock (e.g. when user picks Alt 2 / LOWER_BOTTOM so heuristic auto-shift never silently overrides it). */
+    val explicitPositionLock: Boolean = false
 ) {
     /** Unified 4-mode projection backed directly by `(enabled, translationMode)` (zero parallel state). */
     val outputMode: SubtitleOutputMode
         get() = SubtitleOutputMode.fromStyle(enabled, translationMode)
+
+    /** Deterministic visual style fingerprint used to prevent stale render/preview reuse when Alt 2, watermark, or style changes. */
+    fun visualConfigFingerprint(): String {
+        val wm = personalWatermark
+        val raw = listOf(
+            "en=$enabled",
+            "pre=${preset.id}",
+            "font=${fontFamily.id}",
+            "pos=${position.name}",
+            "cy=${customVerticalY?.let { "%.4f".format(java.util.Locale.US, it) } ?: "auto"}",
+            "lock=$explicitPositionLock",
+            "hx=${"%.3f".format(java.util.Locale.US, horizontalOffsetFraction)}",
+            "sz=${sizingMode.id}:${"%.1f".format(java.util.Locale.US, textSizePx)}",
+            "col=$textColor:$highlightColor:$strokeColor:${"%.1f".format(java.util.Locale.US, strokeWidthPx)}:$backgroundColor:$backgroundAlpha",
+            "ml=$maxLines",
+            "an=${animation.id}:$wordHighlightAnimation:$highlightBoxActiveWord",
+            "tr=${translationMode.name}",
+            "av=$avoidEmbeddedSubtitles",
+            "pb=${partBadgePosition.id}:${"%.2f".format(java.util.Locale.US, partBadgeSizeScale)}:$partBadgeTextColor:$partBadgeBgColor",
+            "wm=${wm.enabled}:${wm.contentType.id}:${wm.sanitizedText}:${wm.logoFilePath}:${wm.effectiveAnchor9.id}:${wm.useCustomPosition}:${"%.3f".format(java.util.Locale.US, wm.customNormX)}:${"%.3f".format(java.util.Locale.US, wm.customNormY)}:${"%.2f".format(java.util.Locale.US, wm.opacity)}:${"%.2f".format(java.util.Locale.US, wm.sizeScale)}:${"%.2f".format(java.util.Locale.US, wm.logoScale)}:${"%.1f".format(java.util.Locale.US, wm.rotationDeg)}:${wm.colorArgb}:${wm.fontFamily.name}:${wm.outlineEnabled}:${wm.shadowEnabled}:${wm.timeStartMs}:${wm.timeEndMs}:${wm.fadeDurationMs}"
+        ).joinToString("|")
+        return runCatching {
+            val md = java.security.MessageDigest.getInstance("SHA-256")
+            md.digest(raw.toByteArray(Charsets.UTF_8)).take(8).joinToString("") { "%02x".format(it) }
+        }.getOrElse { raw.hashCode().toUInt().toString(16) }
+    }
+
+    /** Human-readable summary of the effective vertical position actually applied to render. */
+    fun effectivePositionSummaryTr(canvasWidth: Float = 1080f, canvasHeight: Float = 1920f): String {
+        if (!enabled) return "Altyazı Kapalı"
+        val safe = com.ravnex.clip.subtitle.FormatSafeArea.forCanvas(canvasWidth, canvasHeight)
+        return if (customVerticalY != null) {
+            val pct = (customVerticalY.coerceIn(0.08f, 0.92f) * 100f)
+            "${position.labelTr.substringBefore(" (")} → Özel Y=%${"%.1f".format(java.util.Locale.US, pct)}"
+        } else {
+            val anchor = when (position) {
+                SubtitlePosition.TOP -> safe.topAnchorFraction
+                SubtitlePosition.MIDDLE -> 0.50f
+                SubtitlePosition.BOTTOM -> safe.bottomAnchorFraction
+                SubtitlePosition.LOWER_BOTTOM -> safe.lowerBottomAnchorFraction
+            }
+            val lockTag = if (explicitPositionLock) " · Kilitli" else ""
+            "${position.labelTr.substringBefore(" (")} · Y=%${"%.1f".format(java.util.Locale.US, anchor * 100f)}$lockTag"
+        }
+    }
 
     fun withOutputMode(mode: SubtitleOutputMode): SubtitleStyle = when (mode) {
         SubtitleOutputMode.OFF -> copy(enabled = false)
@@ -1420,14 +1467,37 @@ data class ClipCandidate(
     /** V4.9 User manual fine-tune subtitle timing offset in milliseconds (`[-2000..+2000]`, 0 = automatic). */
     val subtitleTimingOffsetMs: Long = 0L,
     /** V4.9 Concise redacted subtitle provenance audit badge/note. */
-    val subtitleProvenanceNote: String? = null
+    val subtitleProvenanceNote: String? = null,
+    /** V4.9.2 Explicit monotonic output revision (incremented on every re-render so stale MP4/preview/Gallery URIs never collide). */
+    val outputRevision: Int = 1,
+    /** V4.9.2 Visual config fingerprint (SubtitleStyle + Alt 2 + Watermark + CropMode) at render time. */
+    val visualConfigFingerprint: String = "",
+    /** V4.9.2 Effective rendered subtitle position readout (e.g. "Alt 2 · Y=%86.5 · Kilitli"). */
+    val effectiveSubtitlePositionSummary: String? = null,
+    /** V4.9.2 Tracks which revision was saved to Gallery so a newly re-rendered revision is clearly marked unsaved. */
+    val savedGalleryRevision: Int = 0,
+    /** V4.9.2 Explicit requested -> effective -> rendered framing & ROI telemetry summary. */
+    val framingTelemetrySummary: String? = null
 ) {
     val durationMs: Long get() = (endMs - startMs).coerceAtLeast(0L)
 
     /** Effective human-readable Part label if series Part numbering is active on this clip. */
     val resolvedPartLabel: String?
         get() = customPartLabel?.takeIf { it.isNotBlank() } ?: partNumber?.let { "Part $it" }
+
+    /** True only when the CURRENT outputRevision has been saved to Gallery. */
+    val isCurrentRevisionSavedToGallery: Boolean
+        get() = !exportInfo?.savedGalleryUri.isNullOrBlank() &&
+            (savedGalleryRevision == 0 || savedGalleryRevision == outputRevision)
 }
+
+data class ConfigConflict(
+    val id: String,
+    val titleTr: String,
+    val detailTr: String,
+    val fixLabelTr: String,
+    val fix: (ExportConfig) -> ExportConfig
+)
 
 data class AiUsageEvent(
     val timestampMs: Long = System.currentTimeMillis(),
@@ -1523,4 +1593,61 @@ data class ExportConfig(
     /** Unified 4-mode subtitle output projection backed directly by `subtitleStyle`. */
     val subtitleOutputMode: SubtitleOutputMode
         get() = subtitleStyle.outputMode
+
+    /** V4.9.2 Detects conflicting studio settings and offers deterministic 1-tap fixes (NEVER silently overrides policy!). */
+    fun detectConflictingSettings(): List<ConfigConflict> {
+        val out = mutableListOf<ConfigConflict>()
+        if (cropMode == CropMode.GAMING_FACECAM && cropSettings.gamingWebcamPreference == GamingWebcamPreference.OFF) {
+            out += ConfigConflict(
+                id = "gaming_webcam_off",
+                titleTr = "Oyun + Webcam modu seçili ama Webcam Paneli KAPALI",
+                detailTr = "Politika gereği Webcam Kapalı ayarı sessizce bozulmaz; yalnızca oyun alanı işlenir.",
+                fixLabelTr = "Webcam Panelini Aç",
+                fix = { c -> c.copy(cropSettings = c.cropSettings.copy(gamingWebcamPreference = GamingWebcamPreference.ON)) }
+            )
+        }
+        if ((cropMode == CropMode.SPLIT_SCREEN || cropMode == CropMode.GAMING_FACECAM) &&
+            cropSettings.splitPreference == SplitPreference.DISABLED
+        ) {
+            out += ConfigConflict(
+                id = "multipanel_split_off",
+                titleTr = "Çoklu panel modu seçili ama Bölünmüş Ekran KAPALI",
+                detailTr = "Bölünmüş Ekran KAPALI olduğu için çift panel üretilmez, tek panel fallback kullanılır.",
+                fixLabelTr = "Bölünmüş Ekranı Otomatik Yap",
+                fix = { c -> c.copy(cropSettings = c.cropSettings.copy(splitPreference = SplitPreference.AUTO)) }
+            )
+        }
+        if (cropMode == CropMode.BLUR_BG && cropSettings.blurPolicy == BlurPolicy.DISABLED) {
+            out += ConfigConflict(
+                id = "blur_mode_policy_off",
+                titleTr = "Bulanık Arka Plan modu seçili ama Bulanıklık Politikası KAPALI",
+                detailTr = "Bulanıklık politikası kapalı olduğundan çıktı net sığdırma (FIT) ile üretilir.",
+                fixLabelTr = "Bulanıklığı Otomatik Yap",
+                fix = { c -> c.copy(cropSettings = c.cropSettings.copy(blurPolicy = BlurPolicy.AUTO)) }
+            )
+        }
+        if ((subtitleStyle.outputMode == SubtitleOutputMode.TARGET_ONLY || subtitleStyle.outputMode == SubtitleOutputMode.DUAL_BILINGUAL) &&
+            translateTo == LanguageOption.NONE
+        ) {
+            out += ConfigConflict(
+                id = "translation_mode_no_target",
+                titleTr = "Çeviri altyazı modu açık ama Hedef Dil seçilmedi",
+                detailTr = "Hedef dil seçmeden '${subtitleStyle.outputMode.labelTr}' modu çeviri üretemez.",
+                fixLabelTr = "Hedef Dili İngilizce Yap",
+                fix = { c -> c.copy(translateTo = LanguageOption.ENGLISH) }
+            )
+        }
+        if (subtitleStyle.enabled && subtitleStyle.position == SubtitlePosition.LOWER_BOTTOM &&
+            subtitleStyle.avoidEmbeddedSubtitles && !subtitleStyle.explicitPositionLock && subtitleStyle.customVerticalY == null
+        ) {
+            out += ConfigConflict(
+                id = "alt2_auto_shift_unlocked",
+                titleTr = "Alt 2 seçili ancak 'Gömülü yazıdan otomatik kaçın' konumu yukarı çekebilir",
+                detailTr = "Kaynak videonun alt şeridinde yazı/HUD algılanırsa Alt 2 yukarı kaydırılabilir. Konumu kilitleyin.",
+                fixLabelTr = "Alt 2 Konumunu Kilitle",
+                fix = { c -> c.copy(subtitleStyle = c.subtitleStyle.copy(explicitPositionLock = true)) }
+            )
+        }
+        return out
+    }
 }

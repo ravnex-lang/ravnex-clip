@@ -1672,15 +1672,23 @@ object ClipPipelineController {
                     checkpointCfg = baseCfg,
                     currentCfg = _state.value.config
                 )
-                val resumePolicy = com.ravnex.clip.director.LayoutPolicy.resolve(cfg.cropSettings)
-                // Preserve already-rendered READY clips untouched; clear stale cropTrack & sanitize mode on pending/failed clips!
+                val currentUserSubStyle = _state.value.config.subtitleStyle
+                val styleChangedSinceCheckpoint = currentUserSubStyle.visualConfigFingerprint() != cfg.subtitleStyle.visualConfigFingerprint()
+                val effectiveResumeCfg = if (styleChangedSinceCheckpoint) cfg.copy(subtitleStyle = currentUserSubStyle) else cfg
+                val resumePolicy = com.ravnex.clip.director.LayoutPolicy.resolve(effectiveResumeCfg.cropSettings)
+                // Preserve already-rendered READY clips untouched; clear stale cropTrack & sync updated visual style on pending/failed clips!
                 val resumeClips = cp.clips.map { clip ->
                     if (clip.status == ClipStatus.READY && clip.outputFile?.exists() == true) {
                         clip
-                    } else if (resumePolicyNotice != null || com.ravnex.clip.director.LayoutPolicy.isModeForbidden(clip.cropMode, resumePolicy)) {
-                        val (safeClipMode, _) = com.ravnex.clip.director.LayoutPolicy.sanitizeRequestedMode(clip.cropMode, cfg.cropSettings)
-                        clip.copy(cropMode = safeClipMode, cropTrack = emptyList())
-                    } else clip
+                    } else {
+                        val withUpdatedStyle = if (styleChangedSinceCheckpoint) {
+                            clip.copy(subtitleStyle = currentUserSubStyle)
+                        } else clip
+                        if (resumePolicyNotice != null || com.ravnex.clip.director.LayoutPolicy.isModeForbidden(withUpdatedStyle.cropMode, resumePolicy)) {
+                            val (safeClipMode, _) = com.ravnex.clip.director.LayoutPolicy.sanitizeRequestedMode(withUpdatedStyle.cropMode, effectiveResumeCfg.cropSettings)
+                            withUpdatedStyle.copy(cropMode = safeClipMode, cropTrack = emptyList())
+                        } else withUpdatedStyle
+                    }
                 }
                 val jobDir = JobHistoryStore.jobDir(appCtx, cp.jobId)
                 val clipsDir = File(jobDir, "clips").apply { mkdirs() }
@@ -1723,7 +1731,7 @@ object ClipPipelineController {
                     jobSeq = jobSeq,
                     jobId = cp.jobId,
                     src = meta,
-                    cfg = cfg,
+                    cfg = effectiveResumeCfg,
                     initialClips = resumeClips,
                     clipsDir = clipsDir,
                     coversDir = coversDir,
@@ -1940,18 +1948,42 @@ object ClipPipelineController {
                     }
                 }
 
-                // V4.7 Pre-render subtitle collision avoidance (gaming seams + HUD + detected embedded source subtitles!)
+                // V4.7 / V4.9.2 Pre-render subtitle collision avoidance — STRICTLY respects user-locked Alt 2 / customVerticalY!
+                val isUserSubPosLocked = clip.subtitleStyle.customVerticalY != null || clip.subtitleStyle.explicitPositionLock
                 val renderSubStyle = if (plan.timeline != null && clip.subtitleStyle.enabled) {
                     val subGate = com.ravnex.clip.director.EditorialQualityGate.auditAndRepair(
                         timeline = plan.timeline,
                         subtitleStyle = clip.subtitleStyle,
                         hudProtectedRects = cachedObs?.hudProtectedRects.orEmpty(),
-                        userLockedSubtitlePosition = clip.subtitleStyle.customVerticalY != null,
+                        userLockedSubtitlePosition = isUserSubPosLocked,
                         layoutPolicy = layoutPolicy,
                         embeddedSubtitleBoxes = cachedObs?.embeddedSubtitleBoxes.orEmpty()
                     )
                     subGate.adjustedSubtitleStyle ?: clip.subtitleStyle
                 } else clip.subtitleStyle
+                val effectivePosLabel = renderSubStyle.effectivePositionSummaryTr(
+                    clip.outputWidth.toFloat(),
+                    clip.outputHeight.toFloat()
+                )
+                val clipVisualFp = "${renderSubStyle.visualConfigFingerprint()}|crop:${plan.resolvedMode.name}|part:${clip.burnPartBadgeOnVideo}|w:${clip.outputWidth}x${clip.outputHeight}"
+                val roiTag = when {
+                    cfg.cropSettings.manualWebcamRoi != null && cfg.cropSettings.manualRoiSourceFingerprint == src.fingerprint -> "Manuel ROI (%99)"
+                    _state.value.webcamDetected -> "Otomatik ROI (%${(_state.value.webcamConfidence * 100f).toInt()})"
+                    else -> "Yok"
+                }
+                val framingSummary = buildString {
+                    append("İstenen: ${clip.cropMode.labelTr} → Etkin: ${effectiveClipMode.labelTr} → Render: ${plan.resolvedMode.labelTr}")
+                    append(" · Webcam ROI: $roiTag")
+                    plan.metrics.fallbackWarningTr?.takeIf { it.isNotBlank() }?.let { append(" · Fallback: ${it.take(60)}") }
+                }
+                DiagnosticLogStore.record(
+                    appCtx,
+                    "SUB_POS_TRACE",
+                    "clip=${clip.id.take(8)} rev=${clip.outputRevision} reqPos=${clip.subtitleStyle.position.name} " +
+                        "effPos=${renderSubStyle.position.name} customY=${renderSubStyle.customVerticalY ?: "auto"} " +
+                        "lock=${renderSubStyle.explicitPositionLock} wm=${renderSubStyle.personalWatermark.isEffectivelyActive} " +
+                        "vfp=${clipVisualFp.take(16)}"
+                )
 
                 plan.metrics.fallbackWarningTr?.let { warn ->
                     updateIfCurrent(jobSeq) { s ->
@@ -1967,6 +1999,9 @@ object ClipPipelineController {
                     cropTrack = plan.track,
                     cropMetrics = plan.metrics,
                     subtitleStyle = renderSubStyle,
+                    visualConfigFingerprint = clipVisualFp,
+                    effectiveSubtitlePositionSummary = effectivePosLabel,
+                    framingTelemetrySummary = framingSummary,
                     status = ClipStatus.ENCODING,
                     progress = 0.35f
                 )
@@ -2035,7 +2070,7 @@ object ClipPipelineController {
                     } else null
                 )
 
-                val outFile = File(clipsDir, "ravnex_${jobId}_clip${clip.index}_${clip.aspectRatio.fileTag}.mp4")
+                val outFile = File(clipsDir, "ravnex_${jobId}_clip${clip.index}_r${clip.outputRevision}_${clip.aspectRatio.fileTag}.mp4")
                 val engine = ClipRenderEngine()
                 activeRenderEngine = engine
 
@@ -2261,9 +2296,25 @@ object ClipPipelineController {
                         s.copy(warnings = (s.warnings + "Klip ${verifiedEdited.index}: $warn").distinct())
                     }
                 }
+                val nextRev = verifiedEdited.outputRevision + 1
+                val editSubStyle = verifiedEdited.subtitleStyle
+                val editPosLabel = editSubStyle.effectivePositionSummaryTr(
+                    verifiedEdited.outputWidth.toFloat(),
+                    verifiedEdited.outputHeight.toFloat()
+                )
+                val editVisualFp = "${editSubStyle.visualConfigFingerprint()}|crop:${plan.resolvedMode.name}|part:${verifiedEdited.burnPartBadgeOnVideo}|w:${verifiedEdited.outputWidth}x${verifiedEdited.outputHeight}"
+                val editFramingSummary = "İstenen: ${verifiedEdited.cropMode.labelTr} → Render: ${plan.resolvedMode.labelTr}" +
+                    (plan.metrics.fallbackWarningTr?.takeIf { it.isNotBlank() }?.let { " · Fallback: ${it.take(60)}" } ?: "")
+                DiagnosticLogStore.record(
+                    appCtx,
+                    "SUB_POS_TRACE",
+                    "reExport clip=${verifiedEdited.id.take(8)} rev=$nextRev pos=${editSubStyle.position.name} " +
+                        "customY=${editSubStyle.customVerticalY ?: "auto"} lock=${editSubStyle.explicitPositionLock} " +
+                        "wm=${editSubStyle.personalWatermark.isEffectivelyActive} vfp=${editVisualFp.take(16)}"
+                )
                 val jobId = verifiedEdited.jobId.ifBlank { "edit_${System.currentTimeMillis()}" }
                 val outDir = File(JobHistoryStore.jobDir(appCtx, jobId), "clips").apply { mkdirs() }
-                val outFile = File(outDir, "ravnex_edit_${System.currentTimeMillis()}_clip${verifiedEdited.index}_${verifiedEdited.aspectRatio.fileTag}.mp4")
+                val outFile = File(outDir, "ravnex_edit_r${nextRev}_${System.currentTimeMillis()}_clip${verifiedEdited.index}_${verifiedEdited.aspectRatio.fileTag}.mp4")
                 val engine = ClipRenderEngine()
                 activeRenderEngine = engine
 
@@ -2289,7 +2340,7 @@ object ClipPipelineController {
                         cropTrack = plan.track,
                         cropTimeline = plan.timeline,
                         subtitles = SubtitleParser.enforceNonOverlapping(verifiedEdited.subtitles, maxEndMs = verifiedEdited.durationMs),
-                        subtitleStyle = verifiedEdited.subtitleStyle,
+                        subtitleStyle = editSubStyle,
                         enhancement = cfg.enhancement,
                         allowMultiPanel = layoutPolicy.allowMultiPanel,
                         allowGamingWebcamPanel = layoutPolicy.allowGamingWebcamPanel,
@@ -2319,9 +2370,9 @@ object ClipPipelineController {
 
                 val hasPriorWorkingMp4 = verifiedEdited.outputFile?.exists() == true && (verifiedEdited.outputFile?.length() ?: 0L) > 1024L
                 val updatedClip = if (res.success && res.outputFile != null) {
-                    val coverFile = verifiedEdited.coverImageFile ?: File(
+                    val coverFile = File(
                         File(JobHistoryStore.jobDir(appCtx, jobId), "covers").apply { mkdirs() },
-                        "cover_edit_${System.currentTimeMillis()}_clip${verifiedEdited.index}.jpg"
+                        "cover_edit_r${nextRev}_${System.currentTimeMillis()}_clip${verifiedEdited.index}.jpg"
                     )
                     val refreshedCover = CoverFrameExtractor.generateBestCover(
                         mp4File = res.outputFile,
@@ -2329,13 +2380,21 @@ object ClipPipelineController {
                         headline = verifiedEdited.seo?.coverHeadline ?: verifiedEdited.title.take(24),
                         outFile = coverFile
                     )
+                    // Clear stale Gallery URI on the NEW revision so the user knows this revision hasn't been exported to Gallery yet
+                    // (previously saved Gallery files are NEVER deleted!).
+                    val freshExportInfo = res.info?.copy(savedGalleryUri = null)
                     verifiedEdited.copy(
                         resolvedCropMode = plan.resolvedMode,
                         cropTrack = plan.track,
                         cropMetrics = plan.metrics,
                         outputFile = res.outputFile,
                         coverImageFile = refreshedCover ?: verifiedEdited.coverImageFile,
-                        exportInfo = res.info,
+                        exportInfo = freshExportInfo,
+                        outputRevision = nextRev,
+                        visualConfigFingerprint = editVisualFp,
+                        effectiveSubtitlePositionSummary = editPosLabel,
+                        savedGalleryRevision = 0,
+                        framingTelemetrySummary = editFramingSummary,
                         status = ClipStatus.READY,
                         progress = 1f,
                         errorMessage = null
@@ -2645,19 +2704,33 @@ object ClipPipelineController {
         }
     }
 
-    /** Records a saved MediaStore Gallery URI on a clip so external editors & social share reuse it cleanly. */
+    /** Records a saved MediaStore Gallery URI + revision on a clip (active OR past jobHistory!) so external editors & social share reuse it cleanly. */
     fun markClipSavedGalleryUri(context: Context, clipId: String, galleryUri: String) {
         val appCtx = context.applicationContext
         scope.launch {
             var targetUpdated: ClipCandidate? = null
             _state.update { s ->
-                s.copy(
-                    clips = s.clips.map { c ->
-                        if (c.id == clipId && c.exportInfo != null) {
-                            c.copy(exportInfo = c.exportInfo.copy(savedGalleryUri = galleryUri)).also { targetUpdated = it }
-                        } else c
+                val updatedActive = s.clips.map { c ->
+                    if (c.id == clipId && c.exportInfo != null) {
+                        c.copy(
+                            exportInfo = c.exportInfo.copy(savedGalleryUri = galleryUri),
+                            savedGalleryRevision = c.outputRevision
+                        ).also { targetUpdated = it }
+                    } else c
+                }
+                if (targetUpdated == null) {
+                    for (job in s.jobHistory) {
+                        val found = job.clips.firstOrNull { it.id == clipId && it.exportInfo != null }
+                        if (found != null) {
+                            targetUpdated = found.copy(
+                                exportInfo = found.exportInfo!!.copy(savedGalleryUri = galleryUri),
+                                savedGalleryRevision = found.outputRevision
+                            )
+                            break
+                        }
                     }
-                )
+                }
+                s.copy(clips = updatedActive)
             }
             targetUpdated?.let {
                 val hist = JobHistoryStore.updateClipInHistory(appCtx, it)
@@ -2883,18 +2956,31 @@ object ClipPipelineController {
         } else {
             (a.subtitles + b.subtitles).distinctBy { "${it.startMs}_${it.text}" }.sortedBy { it.startMs }
         }
+        val mergedHash = com.ravnex.clip.subtitle.SubtitleProvenanceEngine.buildSubtitleContentHash(mergedSubs)
         val merged = a.copy(
             startMs = mergedStart,
             endMs = mergedEnd,
             title = a.title,
             score = ((a.score + b.score) * 0.5f + 2f).coerceAtMost(98f),
             reason = "Kullanıcı tarafından ardışık 2 aday tek klipte birleştirildi",
-            subtitles = mergedSubs
+            subtitles = mergedSubs,
+            subtitleProvenanceHash = mergedHash,
+            subtitleProvenanceNote = if (mergedSubs.isNotEmpty()) "Birleştirildi (${mergedSubs.size} satır)" else null,
+            cropTrack = emptyList(),
+            cropMetrics = null,
+            seo = null,
+            outputFile = null,
+            outputRevision = 1
         )
         val updated = list.toMutableList().apply {
             removeAt(index + 1)
             set(index, merged)
-        }.mapIndexed { idx, c -> c.copy(index = idx + 1) }
+        }.mapIndexed { idx, c ->
+            c.copy(
+                index = idx + 1,
+                partNumber = if (st.config.seriesPartNumberingEnabled) idx + 1 else c.partNumber
+            )
+        }
         _state.update { it.copy(pendingReviewCandidates = updated) }
         return true
     }
@@ -2918,21 +3004,42 @@ object ClipPipelineController {
             .map { it.endMs }
             .filter { it in (c.startMs + minMs)..(c.endMs - minMs) }
             .minByOrNull { kotlin.math.abs(it - mid) } ?: mid
+        val firstSubs = if (globalSubs.isNotEmpty()) SubtitleParser.sliceForClip(globalSubs, c.startMs, snapBoundary)
+            else SubtitleParser.sliceForClip(c.subtitles, 0L, snapBoundary - c.startMs)
+        val secondSubs = if (globalSubs.isNotEmpty()) SubtitleParser.sliceForClip(globalSubs, snapBoundary, c.endMs)
+            else SubtitleParser.sliceForClip(c.subtitles, snapBoundary - c.startMs, c.durationMs)
         val first = c.copy(
             id = java.util.UUID.randomUUID().toString(),
             endMs = snapBoundary,
-            subtitles = if (globalSubs.isNotEmpty()) SubtitleParser.sliceForClip(globalSubs, c.startMs, snapBoundary) else c.subtitles
+            subtitles = firstSubs,
+            subtitleProvenanceHash = com.ravnex.clip.subtitle.SubtitleProvenanceEngine.buildSubtitleContentHash(firstSubs),
+            cropTrack = emptyList(),
+            cropMetrics = null,
+            seo = null,
+            outputFile = null,
+            outputRevision = 1
         )
         val second = c.copy(
             id = java.util.UUID.randomUUID().toString(),
             startMs = snapBoundary,
             title = "${c.title} (2)",
-            subtitles = if (globalSubs.isNotEmpty()) SubtitleParser.sliceForClip(globalSubs, snapBoundary, c.endMs) else c.subtitles
+            subtitles = secondSubs,
+            subtitleProvenanceHash = com.ravnex.clip.subtitle.SubtitleProvenanceEngine.buildSubtitleContentHash(secondSubs),
+            cropTrack = emptyList(),
+            cropMetrics = null,
+            seo = null,
+            outputFile = null,
+            outputRevision = 1
         )
         val updated = list.toMutableList().apply {
             set(index, first)
             add(index + 1, second)
-        }.mapIndexed { idx, item -> item.copy(index = idx + 1) }
+        }.mapIndexed { idx, item ->
+            item.copy(
+                index = idx + 1,
+                partNumber = if (st.config.seriesPartNumberingEnabled) idx + 1 else item.partNumber
+            )
+        }
         _state.update { it.copy(pendingReviewCandidates = updated) }
         return true
     }

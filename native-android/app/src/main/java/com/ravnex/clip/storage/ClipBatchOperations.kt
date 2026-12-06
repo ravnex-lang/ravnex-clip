@@ -67,7 +67,7 @@ object ClipBatchOperations {
             return when (filter) {
                 ClipListFilter.ALL -> true
                 ClipListFilter.READY -> c.status == ClipStatus.READY
-                ClipListFilter.UNSAVED -> c.status == ClipStatus.READY && c.exportInfo?.savedGalleryUri.isNullOrBlank()
+                ClipListFilter.UNSAVED -> c.status == ClipStatus.READY && !c.isCurrentRevisionSavedToGallery
                 ClipListFilter.FAILED -> c.status == ClipStatus.FAILED
             }
         }
@@ -137,7 +137,7 @@ object ClipBatchOperations {
                 missing++
                 continue
             }
-            if (skipAlreadySaved && !c.exportInfo?.savedGalleryUri.isNullOrBlank()) {
+            if (skipAlreadySaved && c.isCurrentRevisionSavedToGallery) {
                 alreadySaved++
                 continue
             }

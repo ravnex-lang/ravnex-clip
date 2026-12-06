@@ -272,6 +272,11 @@ object JobHistoryStore {
         if (c.subtitleProvenanceHash.isNotBlank()) put("subtitleProvenanceHash", c.subtitleProvenanceHash)
         if (c.subtitleTimingOffsetMs != 0L) put("subtitleTimingOffsetMs", c.subtitleTimingOffsetMs)
         if (!c.subtitleProvenanceNote.isNullOrBlank()) put("subtitleProvenanceNote", c.subtitleProvenanceNote)
+        put("outputRevision", c.outputRevision)
+        if (c.visualConfigFingerprint.isNotBlank()) put("visualConfigFingerprint", c.visualConfigFingerprint)
+        if (!c.effectiveSubtitlePositionSummary.isNullOrBlank()) put("effectiveSubPos", c.effectiveSubtitlePositionSummary)
+        if (c.savedGalleryRevision > 0) put("savedGalleryRevision", c.savedGalleryRevision)
+        if (!c.framingTelemetrySummary.isNullOrBlank()) put("framingTelemetry", c.framingTelemetrySummary)
         put("subtitles", JSONArray().apply {
             c.subtitles.forEach { q ->
                 put(JSONObject()
@@ -494,7 +499,12 @@ object JobHistoryStore {
             burnPartBadgeOnVideo = o.optBoolean("burnPartBadgeOnVideo", false),
             subtitleProvenanceHash = o.optString("subtitleProvenanceHash", ""),
             subtitleTimingOffsetMs = o.optLong("subtitleTimingOffsetMs", 0L).coerceIn(-2000L, 2000L),
-            subtitleProvenanceNote = o.optString("subtitleProvenanceNote", "").ifBlank { null }
+            subtitleProvenanceNote = o.optString("subtitleProvenanceNote", "").ifBlank { null },
+            outputRevision = o.optInt("outputRevision", 1).coerceAtLeast(1),
+            visualConfigFingerprint = o.optString("visualConfigFingerprint", ""),
+            effectiveSubtitlePositionSummary = o.optString("effectiveSubPos", "").ifBlank { null },
+            savedGalleryRevision = o.optInt("savedGalleryRevision", 0).coerceAtLeast(0),
+            framingTelemetrySummary = o.optString("framingTelemetry", "").ifBlank { null }
         )
     }
 

@@ -804,6 +804,12 @@ private fun ClipCardItem(
                                 StatusPill(provNote, RavnexColors.Success)
                             }
                         }
+                        if (clip.outputRevision > 1) {
+                            StatusPill("Rev #${clip.outputRevision}", RavnexColors.Purple)
+                        }
+                        clip.effectiveSubtitlePositionSummary?.takeIf { it.isNotBlank() && clip.subtitleStyle.enabled }?.let { posSummary ->
+                            StatusPill("Konum: $posSummary", RavnexColors.Accent)
+                        }
                         if (clip.subtitleStyle.personalWatermark.isEffectivelyActive) {
                             val wmTag = clip.subtitleStyle.personalWatermark.sanitizedText.ifBlank { "Logo" }
                             StatusPill("Filigran: $wmTag", RavnexColors.Accent)
@@ -833,6 +839,10 @@ private fun ClipCardItem(
                         color = RavnexColors.TextSecondary,
                         fontSize = 11.sp
                     )
+                    clip.framingTelemetrySummary?.takeIf { it.isNotBlank() }?.let { ft ->
+                        Spacer(Modifier.height(2.dp))
+                        Text(ft, color = RavnexColors.TextSecondary, fontSize = 10.sp)
+                    }
                     clip.cropMetrics?.takeIf { it.directorSummaryTr.isNotBlank() || it.framingQualityBreakdownTr.isNotBlank() }?.let { cm ->
                         Spacer(Modifier.height(2.dp))
                         val jitterPct = cm.jitterRmsNorm * 100f
@@ -862,7 +872,12 @@ private fun ClipCardItem(
                     if (activePreviewId == clip.id) {
                         val previewW = info?.width?.takeIf { it > 0 } ?: clip.outputWidth
                         val previewH = info?.height?.takeIf { it > 0 } ?: clip.outputHeight
-                        MultiFormatClipPlayer(file = file, videoWidth = previewW, videoHeight = previewH)
+                        MultiFormatClipPlayer(
+                            file = file,
+                            videoWidth = previewW,
+                            videoHeight = previewH,
+                            revisionKey = clip.outputRevision
+                        )
                         Spacer(Modifier.height(6.dp))
                         OutlinedButton(
                             onClick = { onTogglePreview(clip.id) },
@@ -888,13 +903,13 @@ private fun ClipCardItem(
                                             GallerySaver.saveVideoToGallery(
                                                 context,
                                                 file,
-                                                "${GallerySaver.clipBaseFileName(clip)}_${System.currentTimeMillis()}.mp4"
+                                                "${GallerySaver.clipBaseFileName(clip)}_r${clip.outputRevision}_${System.currentTimeMillis()}.mp4"
                                             )
                                         }.getOrNull()
                                     }
                                     if (savedUri != null) {
                                         ClipPipelineController.markClipSavedGalleryUri(context, clip.id, savedUri.toString())
-                                        ClipPipelineController.postToast("${clip.resolvedPartLabel ?: "Klip ${clip.index}"} ($ratioLabel) Galeriye kaydedildi ✓")
+                                        ClipPipelineController.postToast("${clip.resolvedPartLabel ?: "Klip ${clip.index}"} ($ratioLabel · Rev #${clip.outputRevision}) Galeriye kaydedildi ✓")
                                     } else {
                                         ClipPipelineController.postToast("Galeriye kaydetme başarısız.")
                                     }
@@ -947,9 +962,15 @@ private fun ClipCardItem(
 }
 
 @Composable
-private fun MultiFormatClipPlayer(file: File, videoWidth: Int, videoHeight: Int) {
+private fun MultiFormatClipPlayer(
+    file: File,
+    videoWidth: Int,
+    videoHeight: Int,
+    revisionKey: Int = 1
+) {
     val context = LocalContext.current
-    val player = remember(file.absolutePath) {
+    val fileMtime = remember(file.absolutePath, revisionKey) { file.lastModified() }
+    val player = remember(file.absolutePath, fileMtime, revisionKey) {
         ExoPlayer.Builder(context).build().apply {
             setMediaItem(MediaItem.fromUri(Uri.fromFile(file)))
             prepare()

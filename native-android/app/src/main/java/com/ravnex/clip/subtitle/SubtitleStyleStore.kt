@@ -78,6 +78,7 @@ class SubtitleStyleStore(context: Context) {
             .put("spkColor", s.speakerColorCoding)
             .put("trMode", s.translationMode.name)
             .put("avoidEmbedded", s.avoidEmbeddedSubtitles)
+            .put("explicitPosLock", s.explicitPositionLock)
             .put("partBadgePos", s.partBadgePosition.id)
             .put("partBadgeScale", s.partBadgeSizeScale.toDouble())
             .put("partBadgeTextColor", s.partBadgeTextColor)
@@ -176,7 +177,8 @@ class SubtitleStyleStore(context: Context) {
                 partBadgeSizeScale = o.optDouble("partBadgeScale", 1.0).toFloat().coerceIn(0.75f, 1.45f),
                 partBadgeTextColor = o.optInt("partBadgeTextColor", android.graphics.Color.WHITE),
                 partBadgeBgColor = o.optInt("partBadgeBgColor", android.graphics.Color.rgb(14, 16, 26)),
-                personalWatermark = personalWatermark
+                personalWatermark = personalWatermark,
+                explicitPositionLock = o.optBoolean("explicitPosLock", false)
             )
         }
 

@@ -470,7 +470,8 @@ object EditorialQualityGate {
         // 6. Subtitle safe-zone check against gaming panel seam, HUD zones, AND detected embedded source subtitles
         var outSubStyle = subtitleStyle
         var subAdjusted = false
-        if (subtitleStyle != null && subtitleStyle.enabled && !userLockedSubtitlePosition && subtitleStyle.customVerticalY == null) {
+        val isPositionLocked = userLockedSubtitlePosition || subtitleStyle?.customVerticalY != null || subtitleStyle?.explicitPositionLock == true
+        if (subtitleStyle != null && subtitleStyle.enabled && !isPositionLocked) {
             val gamingPose = mutablePoses.firstOrNull {
                 it.activeMode == CropMode.GAMING_FACECAM && it.camDestRect != null && it.camDestRect.height > 0.1f
             }

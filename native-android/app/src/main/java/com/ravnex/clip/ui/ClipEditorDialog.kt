@@ -576,7 +576,13 @@ fun ClipEditorDialog(
                         items = SubtitlePosition.entries,
                         selected = subStyle.position,
                         label = { pos -> posLabels[pos] ?: pos.labelTr },
-                        onSelect = { subStyle = subStyle.copy(position = it, customVerticalY = null) }
+                        onSelect = {
+                            subStyle = subStyle.copy(
+                                position = it,
+                                customVerticalY = null,
+                                explicitPositionLock = (it == SubtitlePosition.LOWER_BOTTOM)
+                            )
+                        }
                     )
                     Spacer(Modifier.height(6.dp))
                     ChoiceChipRow(

@@ -145,12 +145,18 @@ object SubtitleLayoutMath {
      *  - Respects user override: does nothing when `!style.enabled`, `!style.avoidEmbeddedSubtitles`,
      *    or when the user explicitly locked `style.customVerticalY != null`.
      */
+    /** Exact vertical pixel delta between standard `BOTTOM` (Alt) and `LOWER_BOTTOM` (Alt 2) on a given canvas. */
+    fun computeAlt2DeltaPx(canvasWidth: Float, canvasHeight: Float): Float {
+        val safe = FormatSafeArea.forCanvas(canvasWidth, canvasHeight)
+        return (safe.lowerBottomAnchorFraction - safe.bottomAnchorFraction) * canvasHeight
+    }
+
     fun resolveBurnedTextSafeStyle(
         style: SubtitleStyle,
         detectedZone: com.ravnex.clip.video.MediaInspector.BurnedTextZone,
         embeddedSubtitleBoxes: List<NormalizedCropRect> = emptyList()
     ): Pair<SubtitleStyle, String?> {
-        if (!style.enabled || !style.avoidEmbeddedSubtitles || style.customVerticalY != null) {
+        if (!style.enabled || !style.avoidEmbeddedSubtitles || style.customVerticalY != null || style.explicitPositionLock) {
             return style to null
         }
 

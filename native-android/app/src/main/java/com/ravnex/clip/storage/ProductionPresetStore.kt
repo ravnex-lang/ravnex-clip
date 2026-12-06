@@ -174,6 +174,44 @@ object ProductionPresetStore {
     fun listAll(context: Context): List<SavedProductionPreset> =
         builtInPresets() + listCustomPresets(context)
 
+    /**
+     * V4.9.2 Safe Preset Application:
+     * Built-in presets apply workflow/platform/resolution/FPS/framing defaults WITHOUT silently wiping out
+     * the user's explicit SubtitleStyle (including Alt 2 / LOWER_BOTTOM & Personal Watermark), language settings,
+     * active brand profile, AI execution policy, or current video's Manual ROI!
+     * User-saved custom presets restore their full saved snapshot while still preserving current video Manual ROI.
+     */
+    fun applyPresetPreservingUserStyle(current: ExportConfig, preset: SavedProductionPreset): ExportConfig {
+        val baseCrop = preset.config.cropSettings.copy(
+            manualWebcamRoi = current.cropSettings.manualWebcamRoi,
+            manualGameRoi = current.cropSettings.manualGameRoi,
+            manualRoiSourceFingerprint = current.cropSettings.manualRoiSourceFingerprint
+        )
+        return if (preset.isBuiltIn) {
+            preset.config.copy(
+                autoProMode = current.autoProMode,
+                aiQualityProfile = current.aiQualityProfile,
+                customGlossaryText = current.customGlossaryText,
+                subtitleStyle = current.subtitleStyle,
+                speechLanguage = current.speechLanguage,
+                translateTo = current.translateTo,
+                polishTurkishSubtitlesWithAi = current.polishTurkishSubtitlesWithAi,
+                seoLanguage = current.seoLanguage,
+                activeBrandProfileId = current.activeBrandProfileId,
+                aiExecutionPolicyId = current.aiExecutionPolicyId,
+                autoPublishEnabled = current.autoPublishEnabled,
+                cropSettings = baseCrop
+            )
+        } else {
+            preset.config.copy(
+                autoProMode = current.autoProMode,
+                aiQualityProfile = current.aiQualityProfile,
+                customGlossaryText = current.customGlossaryText,
+                cropSettings = baseCrop
+            )
+        }
+    }
+
     fun saveCustomPreset(context: Context, name: String, config: ExportConfig): List<SavedProductionPreset> {
         val clean = name.trim().take(36)
         if (clean.isEmpty()) return listCustomPresets(context)
