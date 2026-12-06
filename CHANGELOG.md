@@ -1,5 +1,28 @@
 # CHANGELOG — RAVNEX Clip
 
+## [4.9.0] (versionCode 52) — 2026-12-06 (`feature/ravnex-clip-v4.9-antigravity`)
+**Final Production & Stability Güncellemesi (TEST APK — V4.5.2–V4.8.0 ile aynı imza sertifikasıyla yerinde yükseltme uyumlu; fiziksel POCO X8 Pro onayı bekleniyor)**
+
+### P0 Kritik Düzeltmeler
+- **Yanlış Klibe Yanlış Altyazı Basılması (~%80 Saha Hatası) Kök Neden Çözümü (`d1733d9`):**
+  - Yeni saf Kotlin `SubtitleProvenanceEngine` eklendi: tam SHA-256 içerik-özetli `asr_v49_*` ve `polish_v49_*` önbellek anahtarları (V4.8'deki `.take(48)` / `.take(56)` kırpma ve iç-indeks çarpışmasını tamamen yok eder), hızlı 3-pencereli dosya içerik özeti (`computeFileSampleHash`), deterministik kararlı `cue.id` / `originCueId` ataması ve sıkı `cue.id`-bazlı imla/çeviri birleştirme (`mergePolishByCueId`, `mergeTranslationByCueId`, `mergeScopedCuesById`).
+  - `AsrPipeline` ve `AIOrchestrator` disk kontrol noktaları `schemaVersion=49`, `sourceFingerprint`, `batchFingerprint` ve `cuesHash` doğrulamasıyla sıkılaştırıldı; eski bozuk `v45_*` önbellekler kullanıcı verisi silinmeden yoksayılır.
+  - `ClipPipelineController` değişmez `rawGlobalSubtitles` katmanına geçti, pozisyonel dizi indeks yazımını kaldırdı, her GPU render & yeniden dışa aktarım öncesi fail-closed `validateClipSubtitleProvenance` bütünlük kapısını ve çapraz kaynak korumasını (`ClipsScreen` + `reExportClip` + sıralı kuyruk önbellek temizliği) etkinleştirdi.
+  - `MediaInspector.inspectFile` 3-pencereli SHA-256 `contentHash` ve ilk video/ses PTS başlangıçlarını kaydeder.
+- **Manuel Zamanlama İnce Ayarı & Tek Klip Altyazı Yenileme (`d1733d9`, `0af2fd9`):** `SubtitleTimingEngine.applyManualTimingOffset` (`±100 ms` adım, `[-2000..+2000 ms]` sınır, ID/kelime korumalı), `AudioExtractor.extractSingleRangeAudioForAsr`, `AsrPipeline.transcribeSingleClipRange`, `ClipPipelineController.regenerateSubtitlesForClip` (kadraj/klip seçimini tekrarlamadan ham metinden yenileme veya tek klip ses yeniden transkripsiyon) ve `saveClipSubtitlesOnly` (yalnız SRT/VTT güncellemesi, gereksiz MP4 render yok) eklendi.
+- **Yeni Altyazı Konumu `Alt 2 (Biraz daha aşağı)` (`0af2fd9`):** `SubtitlePosition.LOWER_BOTTOM` (`FormatSafeArea.lowerBottomAnchorFraction`, 9:16 `0.865f`, 4:5 `0.892f`, 1:1 `0.910f`, 16:9/21:9 `0.935f`) eklendi; mevcut `BOTTOM` (`Alt`) piksel-birebir korundu; 26 stil, gömülü altyazı/HUD kaçınması, 13 dil `strings.xml` ve yedek/geri yükleme uyumu tamamlandı.
+
+### P1 Üretim & Marka Kalitesi
+- **Profesyonel Android Uyarlanabilir Başlatıcı Simgesi (`0af2fd9`):** `AndroidManifest.xml` (`android:icon` / `android:roundIcon`), `mipmap-anydpi-v26/ic_launcher*.xml`, `drawable/ic_launcher_{background,foreground,monochrome}.xml` ve `mipmap-{mdpi,hdpi,xhdpi,xxhdpi,xxxhdpi}` PNG yedekleri eklendi (videolara asla otomatik basılmaz).
+- **İsteğe Bağlı Kişisel Saydam Filigran (`0af2fd9`):** `PersonalWatermarkConfig` (varsayılan **KAPALI**, boş metin = 0 piksel), 4 köşe, `%10–%40` saydamlık (varsayılan `%22`), boyut/renk/gölge, Part etiketi çakışma kaçınması, `ClipEditorDialog` canlı WYSIWYG önizleme, `ClipRenderEngine` tek GPU overlay dokusu ve `SubtitleStyleStore`/`StudioPreferencesStore`/`BackupRestoreManager` kalıcılığı eklendi.
+- **P2 Bilinçli Erteleme:** Sessizlik kesme ve intro/outro ekleme canlı Android MediaCodec A/V doğrulaması yapılamadığı için kapsam dışında tutuldu.
+
+### Test & Derleme (`021a7b9`)
+- `152/152` JVM birim testi PASS (`140` mevcut V1–V4.8 regresyon testi + `12` yeni V4.9 testi: `V49SubtitleMixupAndProvenanceTest` 8, `V49Alt2IconWatermarkAndStabilityTest` 4 — 10 kliplik sıfır çapraz-sızıntı ve gerçek FFmpeg yanık altyazı piksel izolasyonu dahil).
+- `assembleDebug`, `assembleRelease`, `lintVitalRelease`, `aapt2` (uyarlanabilir simge + `versionCode=52`), `apksigner verify` (V4.5.2–V4.8.0 ile birebir aynı sertifika `d8bb97d3...`), 10/10 DEX sembol + ONNX kontrolü ve GitHub `artifacts/v4.9-antigravity` (`123d55a`) `6/6 OK` yeniden indirme/birleştirme doğrulaması PASS.
+
+---
+
 ## [4.8.0] (versionCode 51) — 2026-12-06 (`feature/ravnex-clip-v4.8-antigravity`)
 **Professional Production & Quality Güncellemesi (TEST APK — V4.5.2/V4.6.0/V4.7.0 ile aynı imza sertifikasıyla yerinde yükseltme uyumlu; fiziksel POCO X8 Pro onayı bekleniyor)**
 

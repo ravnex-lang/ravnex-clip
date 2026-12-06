@@ -1,3 +1,59 @@
+# RAVNEX Clip V4.9.0 — Final Production & Stability Doğrulama Raporu (6 Aralık 2026)
+
+> **Dürüst Genel Durum: `INCOMPLETE` (TEST APK Hazır — Fiziksel POCO X8 Pro & Canlı GPU/API Onayı Bekleniyor).**
+> Tüm **152/152 JVM birim testi** (140 mevcut V1–V4.8 regresyon testi + 12 yeni V4.9 testi; 10 kliplik × 3 sıralama × 2 oran = 60 çıktılık sıfır çapraz-sızıntı testi, V4.8 48-karakter önbellek çarpışma yeniden üretimi ve gerçek masaüstü FFmpeg yanık-altyazı piksel izolasyonu dahil), `assembleDebug`, `assembleRelease`, `lintVitalRelease`, `aapt2` (uyarlanabilir simge + `versionCode=52`), `apksigner verify` (V4.5.2–V4.8.0 ile birebir aynı sertifika `d8bb97d3...`), 10/10 V4.9 DEX sembol + ONNX kontrolü ve GitHub `artifacts/v4.9-antigravity` üzerinden 5 parçanın sıfırdan klonlanıp birleştirilerek `sha256sum -c` (`6/6 OK`) doğrulaması **PASS** olmuştur. Bu VM'de `/dev/kvm`, fiziksel POCO X8 Pro / Android 16 cihazı, kullanıcının özel videoları, canlı API anahtarları ve kalıcı `RAVNEX_KEYSTORE_*` sırları bulunmadığı için ilgili maddeler açıkça **BLOCKED / NOT TESTED** olarak raporlanmıştır.
+
+## 1. V4.9.0 Dal, Commit Geçmişi ve Derleme Bilgileri
+
+- **Kaynak Dal:** `feature/ravnex-clip-v4.9-antigravity` (taban: V4.8.0 `5b1b6694f4a81175b9855198c8c9f2f307992d12`, hiçbir önceki dal/etiket/artifact silinmedi)
+- **Sürüm:** `applicationId = com.ravnex.clip` | `versionName = 4.9.0` | `versionCode = 52` | `minSdk = 26` | `targetSdk = 35` | `compileSdk = 36`
+- **V4.9.0 Kod Commit Listesi (APK Derleme Kaynak Commit: `021a7b9521161d65e2bdba6c3acf215cb3ee8e20`):**
+  1. `d1733d9` — P0 Altyazı Karışması Kök Neden Çözümü & Zamanlama/Re-ASR Altyapısı (`SubtitleProvenanceEngine`, `AsrPipeline` v49 SHA-256 önbellek & tek klip ASR, `AIOrchestrator` v49 SHA-256 & `cue.id` eşleme, `ClipPipelineController` değişmez `rawGlobalSubtitles` + fail-closed bütünlük kapısı + çapraz kaynak koruması, `MediaInspector` 3-pencereli içerik özeti & PTS başlangıcı, `SubtitleTimingEngine.applyManualTimingOffset`, `JobHistoryStore`/`StudioPreferencesStore`/`BackupRestoreManager`).
+  2. `0af2fd9` — `Alt 2 (LOWER_BOTTOM)` konumu, `±100 ms` zamanlama ve tek klip altyazı yenileme/SRT-only kaydetme arayüzü, varsayılan KAPALI isteğe bağlı kişisel saydam filigran, 13 dil XML eşitliği (`74` anahtar) ve profesyonel Android uyarlanabilir başlatıcı simgesi (`AndroidManifest.xml` + `mipmap-*` + `drawable/ic_launcher_*`).
+  3. `021a7b9` — `V49SubtitleMixupAndProvenanceTest` (8 test, 10-klip sıfır sızıntı + V4.8 çarpışma kanıtı + FFmpeg piksel izolasyonu dahil) + `V49Alt2IconWatermarkAndStabilityTest` (4 test).
+
+## 2. V4.9.0 Çalıştırılan Doğrulama Komutları ve Kanıtlar
+
+1. **Tam Sıfırdan Derleme + 152/152 JVM Birim Testi + Vital Lint (Commit `021a7b9`):**
+   - Komut: `./gradlew :app:testDebugUnitTest :app:assembleDebug :app:assembleRelease :app:lintVitalRelease -PravnexVersionCode=52 -PravnexVersionName=4.9.0 --no-daemon --rerun-tasks`
+   - Sonuç: **`BUILD SUCCESSFUL in 7m 18s`** (`93 actionable tasks: 93 executed`)
+   - Yeni V4.9 Test Dökümü (tüm 140 mevcut V1–V4.8 testine ek olarak):
+     - `com.ravnex.clip.V49SubtitleMixupAndProvenanceTest`: **8 tests (fail=0, err=0, skip=0)**
+       - `V4.9_10CLIP_ZERO_CONTAMINATION_PROOF`: **10/10 klip × 3 sıralama (`RECOMMENDED/CHRONOLOGICAL/SHUFFLED`) × 2 oran (`9:16 + 1:1`) = 60/60 çıktı tam eşleşme, 0 çapraz-klip kelimesi**.
+       - `reproducesV48FortyEightCharTruncationAndInnerIndexCacheCollisionAndProvesV49Immunity`: V4.8 `.take(48)` çarpışması deterministik olarak yeniden üretildi ve V4.9 SHA-256 önbellek anahtarının sıfır çarpışma verdiği doğrulandı.
+       - `V4.9_FFMPEG_PIXEL_CLIP_ISOLATION`: Gerçek masaüstü FFmpeg 9:16 H.264 çıktılarında `Clip1(t=2.0s=2574 px, t=4.5s=0 px)` ve `Clip2(t=2.0s=0 px, t=4.5s=2596 px)` piksel izolasyonu doğrulandı.
+       - `asrV49AndPolishV49DiskCheckpointsEnforceSchemaFingerprintAndContentIntegrity`: `AsrPipeline` ve `AIOrchestrator` v49 disk kontrol noktalarının yabancı kaynak/eski `v45`/farklı paket içeriğini reddettiği kanıtlandı.
+     - `com.ravnex.clip.V49Alt2IconWatermarkAndStabilityTest`: **4 tests (fail=0, err=0, skip=0)** (`Alt 2` çoklu format/4K güvenli konum, kişisel filigran varsayılan KAPALI/boş = 0 çizim & çakışma kaçınması, prefs/history/backup kayıpsız saklama, manifest/uyarlanabilir simge/10 mipmap PNG & 13 dil `74/74` anahtar eşitliği).
+     - **TOPLAM: `152/152 PASS (fail=0, err=0, skip=0)`**
+
+2. **V4.9.0 APK Bütünlük, İmza Uyumu, Uyarlanabilir Simge, DEX/ONNX ve GitHub Yeniden İndirme Doğrulaması:**
+   - **Artifact Dalı:** `artifacts/v4.9-antigravity` — Commit SHA: `123d55ac5f8df3c6bf14c14aed3fd185ae28f187`
+   - **APK:** `RAVNEX-Clip-V4.9-TEST.apk` | `177,929,210` bayt (`169.69 MiB`)
+   - **APK SHA-256:** `19680041d10dfd246a55ba77f5271df7bd4707ea0078c537faeec35f2fe18dfa` *(V4.8 `b27dafe5...` ile kesinlikle farklı)*
+   - **`aapt2 dump badging` & `xmltree`:** `com.ravnex.clip` | `versionCode='52'` | `versionName='4.9.0'` | `minSdkVersion:'26'` | `targetSdkVersion:'35'` | `compileSdkVersion:'36'` | `native-code: 'arm64-v8a' 'armeabi-v7a' 'x86_64'` | `application-icon-*:'res/BW.xml'` → `<adaptive-icon>` (`ic_launcher_background`, `ic_launcher_foreground`, `ic_launcher_monochrome`) + `mipmap/ic_launcher` & `ic_launcher_round`.
+   - **`apksigner verify --verbose --print-certs`:** `Verifies` (APK Signature Scheme v2), Signer #1 SHA-256: `d8bb97d34facaacdc37173fe77c135da2ee86111009ee9f8b42b5c7ed060e876` *(**V4.5.2–V4.8.0 ile birebir aynı sertifika → POCO X8 Pro'da kaldırmadan yerinde yükseltme uyumlu!**)*
+   - **DEX & Asset Kontrolü:** `SubtitleProvenanceEngine`, `LOWER_BOTTOM`, `PersonalWatermarkConfig`, `applyManualTimingOffset`, `transcribeSingleClipRange`, `regenerateSubtitlesForClip`, `saveClipSubtitlesOnly`, `computePersonalWatermarkRect`, `validateClipSubtitleProvenance`, `buildPolishCacheDirName` **10/10 FOUND**; `assets/models/lr_asd_talkset.onnx` (`3,367,201 B`, SHA-256 `3279f265...`) doğrulandı.
+   - **GitHub Yeniden İndirme + Birleştirme Doğrulaması:** `git clone --depth 1 --branch artifacts/v4.9-antigravity` → `cat part001..part005 > RAVNEX-Clip-V4.9-TEST.apk` → `sha256sum -c SHA256SUMS.txt` **6/6 OK**, `aapt2` + `apksigner verify` PASS, `gh api` 7/7 dosya doğrulandı.
+
+## 3. V4.9.0 PASS / FAIL / BLOCKED / NOT TESTED / DEFERRED Tablosu
+
+| Alan | Gereksinim | Durum | Kanıt / Açıklama |
+|---|---|---|---|
+| **P0 Yanlış Klibe Yanlış Altyazı Kök Nedenleri (§02)** | SHA-256 `v49` ASR/imla önbellekleri, 3-pencereli içerik özeti, değişmez ham transkript, sıkı `cue.id` birleştirme, fail-closed bütünlük kapısı, çapraz kaynak koruması | **PASS (JVM + FFmpeg)** | `V49SubtitleMixupAndProvenanceTest` (`10/10` klip × `60/60` çıktı 0 sızıntı, V4.8 çarpışma kanıtı, FFmpeg piksel izolasyonu `2574/0` & `0/2596`) |
+| **P0 Zamanlama İnce Ayarı & Tek Klip Altyazı Yenileme (§03)** | V4.8 VAD hizasının korunması, `±100 ms` manuel kaydırma + sıfırlama, ham metinden yenileme / tek klip re-ASR, SRT-only kaydetme | **PASS (JVM)** | `V48SubtitleTimingAndSyncTest` (`3000ms → 184ms`) + `V49SubtitleMixupAndProvenanceTest` |
+| **P0 Yeni `Alt 2 (LOWER_BOTTOM)` Konumu (§04)** | `Alt` korunarak 9:16/4:5/1:1/16:9/4K güvenli daha alt konum, 26 stil, gömülü yazı kaçınması, 13 dil XML & yedekleme | **PASS (JVM)** | `V49Alt2IconWatermarkAndStabilityTest` (`74/74` anahtar × 13 dil, tüm formatlarda `Alt`'ın `3.5–4.5%` altında güvenli sınırda) |
+| **P0 Mevcut Hata Denetimi & Geriye Dönük Uyum (§05–§07)** | 140 mevcut V1–V4.8 regresyonu + çapraz kaynak `reExportClip`/kuyruk temizliği + boş `catch` / hatalı `READY` taraması | **PASS (JVM)** | **`152/152 PASS (fail=0, err=0, skip=0)`**, 0 boş `catch` |
+| **P1 Profesyonel Başlatıcı Simgesi (§08)** | Adaptive icon XML + monochrome + `mdpi..xxxhdpi` PNG + `AndroidManifest.xml`, videoya asla otomatik basılmaz | **PASS** | `aapt2 dump xmltree` + `V49Alt2IconWatermarkAndStabilityTest` + görsel PNG incelemesi |
+| **P1 İsteğe Bağlı Kişisel Saydam Filigran (§09)** | Varsayılan KAPALI (boş metin = 0 piksel), 4 köşe, %10–%40 saydamlık, Part çakışma kaçınması, tek GPU overlay geçişi, yedekleme | **PASS (JVM)** | `V49Alt2IconWatermarkAndStabilityTest` + `ClipRenderEngine` tek overlay dokusu |
+| **P2 Sessizlik Kesme & Intro/Outro Ekleme (§11)** | İsteğe bağlı kesme / ekleme | **DEFERRED** | `/dev/kvm` ve fiziksel cihaz olmadan canlı MediaCodec A/V senkronu doğrulanamadığından güvenli olarak ertelendi |
+| **Derleme, Lint & GitHub APK Teslimatı (§13)** | `assembleDebug`, `assembleRelease`, `lintVitalRelease`, `aapt2`, `apksigner`, 10/10 DEX/ONNX, GitHub yeniden indirme `6/6 OK` | **PASS** | `123d55a`, `177,929,210 B`, `19680041...`, sertifika `d8bb97d3...` |
+| **GitHub Release Upload & Actions CI** | Tek dosya Release yükleme & Actions CI | **BLOCKED** | VM proxy `uploads.github.com` 401 & GitHub Free Actions kotası (`[skip ci]` + `artifacts/v4.9-antigravity`) |
+| **Emülatör Android GPU E2E** | KVM üzerinde canlı Android MediaCodec/OpenGL MP4 render | **BLOCKED** | VM'de `/dev/kvm` yok |
+| **Fiziksel POCO X8 Pro, Özel Videolar & Canlı API** | Yerinde yükseltme, gerçek konuşma ASR/imla/çeviri, cihaz içi GPU yanık altyazı ve 2K/4K/90/120 FPS | **NOT TESTED** | Fiziksel cihaz, kullanıcının özel videoları ve canlı API anahtarları bu ortamda yok |
+| **Kalıcı Ticari İmza (`RELEASE-FINAL`)** | Kalıcı keystore imzası | **BLOCKED** | Depoda `RAVNEX_KEYSTORE_*` sırları yok (`TEST` imzasıyla sunuldu) |
+
+---
+
 # RAVNEX Clip V4.8.0 — Professional Production & Quality Doğrulama Raporu (6 Aralık 2026)
 
 > **Dürüst Genel Durum: `INCOMPLETE` (TEST APK Hazır — Fiziksel POCO X8 Pro & Canlı GPU/API Onayı Bekleniyor).**

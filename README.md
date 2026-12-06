@@ -1,3 +1,37 @@
+# RAVNEX Clip V4.9.0 — Final Production & Stability (6 Aralık 2026)
+
+Reklamsız, zorunlu filigransız, bilgisayar veya zorunlu ücretli abonelik gerektirmeden Android üzerinde (**POCO X8 Pro** / Android 8–16, `arm64-v8a` / `armeabi-v7a` / `x86_64`) çalışan bağımsız Kotlin + Jetpack Compose + OpenGL ES 2.0 + MediaCodec video üretim stüdyosu. V4.8.0'ın tüm çalışan özellikleri korunarak **yanlış klibe yanlış altyazı basılması (~%80 saha sorunu) kök nedenleri**, manuel `±100 ms` altyazı zamanlama ayarı, tek klip altyazı yenileme/re-ASR, yeni **`Alt 2 (Biraz daha aşağı)`** altyazı konumu, profesyonel Android uyarlanabilir uygulama simgesi ve varsayılan KAPALI isteğe bağlı kişisel saydam filigran eklenmiştir.
+
+> **Dürüst Durum Notu (`INCOMPLETE` — TEST APK Hazır, Fiziksel POCO X8 Pro Kabul Testi Bekleniyor):** V4.9.0 (`feature/ravnex-clip-v4.9-antigravity`, `versionName = 4.9.0`, `versionCode = 52`, `applicationId = com.ravnex.clip`) **152/152 JVM birim testi** (140 mevcut V1–V4.8 regresyon testi + 12 yeni V4.9 testi; 10 kliplik sıfır çapraz-sızıntı doğrulaması, V4.8 48-karakter önbellek çarpışma yeniden üretimi ve gerçek masaüstü FFmpeg piksel izolasyon doğrulaması dahil), `assembleDebug`, `assembleRelease`, `lintVitalRelease`, `aapt2`, `apksigner verify` ve GitHub `artifacts/v4.9-antigravity` 5-parça sıfırdan klonlama/birleştirme (`6/6 OK`) doğrulamasından geçti. Bu VM'de `/dev/kvm`, fiziksel POCO X8 Pro cihazı, kullanıcının özel videoları, canlı API anahtarları ve kalıcı `RAVNEX_KEYSTORE_*` sırları bulunmadığı için nihai ticari sürüm (`RELEASE-FINAL`) değil, açıkça etiketli **`RAVNEX-Clip-V4.9-TEST.apk`** olarak sunulmaktadır. P2 isteğe bağlı sessizlik kesme ve intro/outro ekleme canlı MediaCodec A/V ekleme doğrulaması yapılamadığından bilinçli olarak ertelenmiştir.
+
+## V4.9.0 Temel İyileştirmeler (V4.8'in Tamamı Korunarak)
+
+- **P0 Yanlış Klibe Yanlış Altyazı Basılması Kök Neden Çözümü (`SubtitleProvenanceEngine` + `AsrPipeline` + `AIOrchestrator` + `ClipPipelineController` + `MediaInspector` + `ClipsScreen`):**
+  1. V4.8'deki `polish_v45_${safeKey.take(48)}` kırpma çarpışması ve `AsrPipeline` 56-karakter parmak izi kırpması tam **SHA-256 içerik-özetli `v49` önbellek ad alanlarıyla** (`asr_v49_<sha256>` & `polish_v49_<sha256>`) ortadan kaldırıldı; her parça/paket dosyası `schemaVersion=49`, `sourceFingerprint`, `batchFingerprint` ve `cuesHash` doğrulaması yapar (eski `v45_*` bozuk önbellekler kullanıcı geçmişi veya MP4'lerine dokunmadan güvenle yoksayılır).
+  2. `MediaInspector` hızlı 3-pencereli (baş/orta/son 64 KiB) SHA-256 içerik örneği (`contentHash`) ve ilk video/ses PTS başlangıçlarını kaydeder; aynı dosya adı/boyuta sahip farklı videolar artık çarpışamaz.
+  3. Ham ASR çıktısı `PipelineState.rawGlobalSubtitles` içinde değişmez (immutable) tutulur; imla ve çeviri `cue.id` anahtarıyla sıkı eşlenir (`mergePolishByCueId` / `mergeTranslationByCueId` / `mergeScopedCuesById` — pozisyonel dizi indeks yazımı tamamen kaldırıldı; bilinmeyen/tekrarlı ID'ler reddedilir, kelime sayısı ayrışırsa eski `words` temizlenir, `verifyTimestampAndIdPreservation` canlı çağrılır).
+  4. Her GPU render ve yeniden-dışa-aktarım öncesinde **`validateClipSubtitleProvenance` fail-closed bütünlük kapısı** çalışır; yabancı klip/kaynak sızıntısı veya taşan zaman damgası saptanırsa klip `READY` olmaz ve maskeli tanılama kaydı tutulur. `ClipsScreen` ve `reExportClip` çapraz kaynak klip düzenleme/render sızıntısını engeller.
+- **P0 Zamanlama İnce Ayarı & Tek Klip Altyazı Yenileme (`SubtitleTimingEngine` + `AudioExtractor` + `AsrPipeline` + `ClipEditorDialog`):** Klip düzenleyiciye `±100 ms` adımlı / sıfırlanabilir manuel altyazı zamanlama kaydırması (`[-2000..+2000 ms]`), klip seçimi/kadraj analizini tekrarlamadan **"Ham Metinden Yenile"** ve **"Sesi Tekrar Çöz (Tek Klip ASR)"** seçenekleri ile video render zorlamadan **"Yalnız Altyazıyı Kaydet (SRT/VTT)"** eylemi eklendi.
+- **P0 Yeni Altyazı Konumu `Alt 2 (Biraz daha aşağı)` (`SubtitlePosition.LOWER_BOTTOM`):** Mevcut varsayılan `Alt` (`BOTTOM`) konumu piksel-birebir korunarak 9:16, 4:5, 1:1, 16:9 ve 4K kanvaslarda `Alt`'ın ~3.5–4.5 yüzde puan altında, güvenli kenarlar içinde kalan `Alt 2` eklendi (26 stil, çift dil, 13 dil XML ve yedek/geri yükleme tam uyumlu).
+- **P1 Profesyonel Android Uyarlanabilir Başlatıcı Simgesi (`AndroidManifest.xml` + `mipmap-*` + `drawable/ic_launcher_*`):** Koyu lacivert/siyah stüdyo zemininde elektrik mavi-camgöbeği stilize `R` + oynat/klip simgesi (uyarlanabilir ön/arka plan + Android 13–16 Material You tek-renk + `mdpi`–`xxxhdpi` yedek PNG'ler); videolara asla otomatik filigran olarak basılmaz.
+- **P1 İsteğe Bağlı Kişisel Saydam Filigran (`PersonalWatermarkConfig` + `SubtitleRenderer` + `ClipRenderEngine`):** Varsayılan **KAPALI** (`enabled=false`, boş metin = sıfır piksel); açıldığında 4 köşe, %10–%40 saydamlık (varsayılan %22), boyut, renk, Part etiketi çakışma kaçınması, canlı WYSIWYG önizleme ve tek GPU overlay geçişiyle çalışır.
+
+## İndirilebilir V4.9.0 TEST APK (`artifacts/v4.9-antigravity`, Commit `123d55a`)
+
+> **Not:** Depo özel (`private`) olduğundan GitHub indirme bağlantıları oturum açılmış GitHub hesabı gerektirir.
+
+- **Manifest & Checksumlar:** `https://github.com/ravnex-lang/ravnex-clip/blob/123d55ac5f8df3c6bf14c14aed3fd185ae28f187/MANIFEST.md`
+- **APK Boyutu:** `177,929,210` bayt (`169.69 MiB`) | **APK SHA-256:** `19680041d10dfd246a55ba77f5271df7bd4707ea0078c537faeec35f2fe18dfa`
+- **İmza Sertifikası SHA-256:** `d8bb97d34facaacdc37173fe77c135da2ee86111009ee9f8b42b5c7ed060e876` *(**V4.5.2, V4.6.0, V4.7.0 ve V4.8.0 ile birebir aynı sertifika** — POCO X8 Pro'da mevcut kurulumu kaldırmadan doğrudan üzerine kurabilirsiniz!)*
+- **5 Parçalı (≤40 MiB) Değişmez Commit-Sabitli İndirme Bağlantıları (`123d55ac5f8df3c6bf14c14aed3fd185ae28f187`):**
+  - `part001`: `https://github.com/ravnex-lang/ravnex-clip/raw/123d55ac5f8df3c6bf14c14aed3fd185ae28f187/RAVNEX-Clip-V4.9-TEST.apk.part001`
+  - `part002`: `https://github.com/ravnex-lang/ravnex-clip/raw/123d55ac5f8df3c6bf14c14aed3fd185ae28f187/RAVNEX-Clip-V4.9-TEST.apk.part002`
+  - `part003`: `https://github.com/ravnex-lang/ravnex-clip/raw/123d55ac5f8df3c6bf14c14aed3fd185ae28f187/RAVNEX-Clip-V4.9-TEST.apk.part003`
+  - `part004`: `https://github.com/ravnex-lang/ravnex-clip/raw/123d55ac5f8df3c6bf14c14aed3fd185ae28f187/RAVNEX-Clip-V4.9-TEST.apk.part004`
+  - `part005`: `https://github.com/ravnex-lang/ravnex-clip/raw/123d55ac5f8df3c6bf14c14aed3fd185ae28f187/RAVNEX-Clip-V4.9-TEST.apk.part005`
+
+---
+
 # RAVNEX Clip V4.8.0 — Professional Production & Quality (6 Aralık 2026)
 
 Reklamsız, filigransız, bilgisayar veya zorunlu ücretli abonelik gerektirmeden Android üzerinde (**POCO X8 Pro** / Android 8–16, `arm64-v8a` / `armeabi-v7a` / `x86_64`) çalışan bağımsız Kotlin + Jetpack Compose + OpenGL ES 2.0 + MediaCodec video üretim stüdyosu. V4.7.0'ın tüm çalışan özellikleri ve performans kazanımları korunarak **erken çıkan ilk altyazı zamanlama kök nedeni**, yönetmen aktif konuşmacı/OCR-UI kadrajı, anlamlı klip bütünlüğü, isteğe bağlı akıllı vurgu yakınlaştırma, render sonrası kalite denetimi (QC), gürültü-güvenli ses DSP ve çift dilli tekrarsız SEO/kapak kalitesi yükseltilmiştir.
