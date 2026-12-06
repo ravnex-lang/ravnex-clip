@@ -1,5 +1,27 @@
 # CHANGELOG — RAVNEX Clip
 
+## [4.9.1] (V4.9+ · versionCode 53) — 2026-12-06 (`feature/ravnex-clip-v4.9-plus-antigravity`)
+**Autonomous AI Production Studio Güncellemesi (TEST APK — V4.5.2–V4.9.0 ile aynı imza sertifikasıyla yerinde yükseltme uyumlu; fiziksel POCO X8 Pro onayı bekleniyor)**
+
+### P0 Saha Hata Çözümleri (`71677f0`)
+- **Bug A (Oyun/Webcam Algılama + Manuel ROI Seçici):** `WebcamOverlayDetector` karanlık oda adaptif kenar eşiği + genişletilmiş köşe taraması; `ClipPipelineController` manuel `GAMING` modunda görsel ön-analizi etkinleştirdi; etkileşimli `ManualRoiPickerDialog` (`ManualRoiMath`) ve `LayoutDirector` sıkı `sourceFingerprint` izolasyonu eklendi.
+- **Bug B (Geçmiş İş Grupları Toplu İşlemleri):** `ClipBatchOperations` + `ClipsScreen` arama/filtre/sıralama, açılır aktif+geçmiş iş grupları, çoklu seçim, idempotent Galeriye kayıt (çift kopya atlama + ilerleme/iptal), ZIP paket, Yayın Kuyruğu'na gönderim ve onaylı toplu silme eklendi; alt çubuk toplam benzersiz klip sayacı düzeltildi.
+- **Bug C (`"Sadece"` → `"SADECE"` Kök Neden Çözümü):** `TurkishCasing` normalizasyonu, `OnDeviceOcrEngine` ALL-CAPS afiş filtresi, `SubtitleContextDisambiguator` OCR/kullanıcı sözlüğü ayrımı, `SeoGenerator` doğal yazım + 5'e kadar alternatif + yalnız YouTube etiketleri ve `CoverFrameExtractor` doğal yazım varsayılanı uygulandı.
+- **Bug D (Ardışık İlgili Klip Birleştirme & Ön-Render Manuel Birleştir/Böl):** `HighlightSelectionMath.mergeAdjacentRelatedSegments` (`maxSec` ve hariç tutulan aralık korumalı) + `StudioScreen` ön-render aday listesinde Birleştir/Böl kontrolleri eklendi.
+- **Bug E (Dürüst 0-Yüz Metrikleri & Düzen Histerezisi):** `ShotDetectionEngine` `< 450 ms` mikro-çekim konsolidasyonu, `LayoutDirector.suppressRapidInterShotLayoutChurn` (`< 1.35 sn` salınım önleme), `EditorialQualityGate` 0 yüzlü videoda `faceCoverageAvailable=false` (`N/A`) ve yüksek geçiş cezası eklendi.
+- **Bug F (404/429 Model Sağlık Devre Kesicisi):** `ModelHealthRegistry` (`BLACKLISTED_404`, `QUOTA_EXHAUSTED_429` paylaşımlı kota grubu, `AUTH_INVALID`, `NO_BALANCE`) `AIOrchestrator` içine bağlandı; anahtar güncellendiğinde `ApiKeyStore` engeli anında sıfırlar.
+
+### AI Hub, Ücretsiz Model Merkezi, Marka/SEO/Kapak/Filigran Stüdyosu & Sosyal/L1-L3 (`d344554`, `3fbfb05`, `1ec47e1`)
+- **RAVNEX AI Hub & Model Merkezi:** `AiExecutionPolicy` (`LOCAL_ONLY`/`FREE_CLOUD_ALLOWED`/`HYBRID`), `DataUploadConsentMatrix`, `PromptInjectionGuard`, `ModelCenterCatalog`, `ModelDownloadManager` (HTTP 206 devam + Wi-Fi + depolama + SHA-256 + bozuk dosya temizliği), `ModelRamGuard`, `OnDeviceAudioVad`, canlı ML Kit çevrimdışı dil indir/sil ve gerçek Android AICore paket sorgusu.
+- **Stüdyo & Simge:** `BrandProfileStore` (`RAVNEX`, `Ezgi`, özel), `SeoStudioEngine` (QC + videosuz tek-klip yenileme + opsiyonel YouTube Data API v3 anahtar kelime), `CoverDesignEngine` (3 şablon, 4 oran, JPG/PNG, JSON proje), `WatermarkStudioDialog` (sürükle-bırak X/Y, 9 nokta, güvenli PNG logo, %0–%100 opaklık, döndürme, zaman penceresi/fade, çakışma uyarısı) ve yeni mercan-pembe/mor/koyu-lacivert uyarlanabilir başlatıcı simgesi.
+- **RAVNEX Sosyal & L1/L2/L3:** `SocialCapabilityMatrix`, `PublicationQueueEngine` (otomatik yayın KAPALI, değişiklikte anında onay düşürme, çift paylaşım/lease/`UNCERTAIN` koruması), `ScheduledPublishJobService`, YouTube `publishAt` + `thumbnails.set` + `YouTubeAnalyticsAdapter` (`N/A`), `AnalyticsFeedbackEngine` (`< 5` yetersiz veri koruması) ve `EditorIntegrationRegistry` + `RavnexProjectManifestExporter`.
+
+### Test & Derleme (`1ec47e1`)
+- `169/169` JVM birim testi PASS (`152` mevcut V1–V4.9 regresyon + `17` yeni V4.9+ testi) + masaüstü FFmpeg 9:16 H.264/AAC doğrulaması.
+- `assembleDebug`, `assembleRelease`, `lintVitalRelease`, `aapt2` (`versionCode=53`, `<adaptive-icon>`, `ScheduledPublishJobService`), `apksigner verify` (V4.5.2–V4.9.0 ile birebir aynı sertifika `d8bb97d3...`), `17/17` DEX sembol + ONNX kontrolü ve GitHub `artifacts/v4.9-plus-antigravity` (`c3b36bd`) `6/6 OK` yeniden indirme/birleştirme doğrulaması PASS.
+
+---
+
 ## [4.9.0] (versionCode 52) — 2026-12-06 (`feature/ravnex-clip-v4.9-antigravity`)
 **Final Production & Stability Güncellemesi (TEST APK — V4.5.2–V4.8.0 ile aynı imza sertifikasıyla yerinde yükseltme uyumlu; fiziksel POCO X8 Pro onayı bekleniyor)**
 

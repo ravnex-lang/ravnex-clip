@@ -1,3 +1,64 @@
+# RAVNEX Clip V4.9+ (4.9.1) — Autonomous AI Production Studio Doğrulama Raporu (6 Aralık 2026)
+
+> **Dürüst Genel Durum: `INCOMPLETE` (TEST APK Hazır — Fiziksel POCO X8 Pro, Canlı API & NDK/KVM Dışı Onay Bekleniyor).**
+> Tüm **169/169 JVM birim testi** (`152` mevcut V1–V4.9 regresyon testi + `17` yeni V4.9+ testi; `MockWebServer` 404/429 devre kesici, `LOCAL_ONLY` sıfır bulut çıkışı, resumable HTTP 206 SHA-256 model indirme, YouTube Data API v3 `publishAt` + `thumbnails.set` + analitik/anahtar kelime sözleşme testleri ve masaüstü FFmpeg 9:16 1080×1920 MP4 doğrulaması dahil), `assembleDebug`, `assembleRelease`, `lintVitalRelease`, `aapt2` (yeni mercan-mor uyarlanabilir simge + `versionCode=53` + `ScheduledPublishJobService`), `apksigner verify` (V4.5.2–V4.9.0 ile birebir aynı sertifika `d8bb97d3...`), `17/17` V4.9+ DEX sembol + ONNX (`3,367,201 B`) kontrolü ve GitHub `artifacts/v4.9-plus-antigravity` üzerinden 5 parçanın sıfırdan klonlanıp birleştirilerek `sha256sum -c` (`6/6 OK`, `gh api` 7/7 dosya) doğrulaması **PASS** olmuştur. Bu VM'de `/dev/kvm`, Android NDK (`whisper.cpp` çevrimdışı ASR derlemesi), fiziksel POCO X8 Pro / Android 16 cihazı, kullanıcının özel videoları, canlı API anahtarları ve kalıcı `RAVNEX_KEYSTORE_*` sırları bulunmadığı için ilgili maddeler açıkça **BLOCKED / NOT TESTED / DEFERRED** olarak raporlanmıştır.
+
+## 1. V4.9+ Dal, Commit Geçmişi ve Derleme Bilgileri
+
+- **Kaynak Dal:** `feature/ravnex-clip-v4.9-plus-antigravity` (taban: V4.9.0 `3f2bdaed4e8261dcf965e6ac3f989ed1ead8a575`, hiçbir önceki dal/etiket/artifact silinmedi)
+- **Sürüm:** `applicationId = com.ravnex.clip` | `versionName = 4.9.1` | `versionCode = 53` | `minSdk = 26` | `targetSdk = 35` | `compileSdk = 36`
+- **V4.9+ Kod Commit Listesi (APK Kaynak Commit: `1ec47e1ff6a7fe927c0a6c015934d35975ccb71d`):**
+  1. `71677f0` — Milestone A (P0 Bugs A–F): `ModelHealthRegistry`, `TurkishCasing`, `ClipBatchOperations`, `ManualRoiPickerDialog`, `WebcamOverlayDetector`, `LayoutDirector` ROI izolasyonu & histerezis, `ShotDetectionEngine` mikro-çekim konsolidasyonu, `EditorialQualityGate` 0-yüz dürüst metriği, `HighlightSelectionMath.mergeAdjacentRelatedSegments`, `OnDeviceOcrEngine` & `SubtitleContextDisambiguator` & `SeoGenerator` doğal yazım + `V49PlusMilestoneACoreFixesTest` (6 test).
+  2. `d344554` — Milestone B (RAVNEX AI Hub & Ücretsiz Model Merkezi): `AiHubRouter` (`AiExecutionPolicy`, `DataUploadConsentMatrix`, `PromptInjectionGuard`, maliyet kuralı, telemetri), `ModelCenterCatalog` (AICore sorgusu + dürüst katalog), `ModelDownloadManager` (HTTP 206 devam + Wi-Fi + depolama + SHA-256 + `ModelRamGuard`), `OnDeviceAudioVad`, `ModelCenterAndAiHubSection`, `ApiKeyStore` & `AIOrchestrator` bağlantısı + `V49PlusAiHubAndModelCenterTest` (4 test).
+  3. `3fbfb05` — Milestone C (Marka, SEO, Katmanlı Kapak, Filigran Stüdyosu & Yeni Mercan-Mor Simge): `BrandProfileStore`, `SeoStudioEngine` (`YouTubeKeywordResearchAdapter` + QC + tek-klip yenileme), `CoverDesignEngine` (3 şablon, 4 oran, JPG/PNG, JSON), `WatermarkLogoStorage`, `SubtitleRenderer` & `ClipRenderEngine` yükseltmesi, `WatermarkStudioDialog`, `SeoCoverDialog` yükseltmesi, mercan-pembe/mor uyarlanabilir başlatıcı simgesi + 10 mipmap PNG + reduced-motion `Crossfade` + `V49PlusStudioBrandCoverWatermarkTest` (4 test).
+  4. `1ec47e1` — Milestone D (RAVNEX Sosyal & L1/L2/L3): `SocialCapabilityMatrix`, `PublicationQueueEngine` & `PublicationQueueStore`, `ScheduledPublishJobService`, `SocialShareHub` (`publishAt` + `thumbnails.set`), `YouTubeAnalyticsAdapter`, `AnalyticsFeedbackEngine`, `EditorIntegrationRegistry` & `RavnexProjectManifestExporter` + Canva/Adobe L3 sözleşmeleri, `SocialPublishQueueDialog`, `AndroidManifest.xml` + `V49PlusSocialAndIntegrationsTest` (3 test).
+
+## 2. V4.9+ Çalıştırılan Doğrulama Komutları ve Kanıtlar
+
+1. **Tam Sıfırdan Derleme + 169/169 JVM Birim Testi + Vital Lint (Commit `1ec47e1`):**
+   - Komut: `./gradlew :app:testDebugUnitTest :app:assembleDebug :app:assembleRelease :app:lintVitalRelease -PravnexVersionCode=53 -PravnexVersionName=4.9.1 --no-daemon --rerun-tasks`
+   - Sonuç: **`BUILD SUCCESSFUL in 7m 4s`** (`93 actionable tasks: 93 executed`)
+   - Yeni V4.9+ Test Dökümü (`152` mevcut V1–V4.9 testine ek olarak):
+     - `com.ravnex.clip.V49PlusMilestoneACoreFixesTest`: **6 tests (fail=0, err=0, skip=0)**
+     - `com.ravnex.clip.V49PlusAiHubAndModelCenterTest`: **4 tests (fail=0, err=0, skip=0)**
+     - `com.ravnex.clip.V49PlusStudioBrandCoverWatermarkTest`: **4 tests (fail=0, err=0, skip=0)**
+     - `com.ravnex.clip.V49PlusSocialAndIntegrationsTest`: **3 tests (fail=0, err=0, skip=0)**
+     - **TOPLAM: `169/169 PASS (fail=0, err=0, skip=0)`**
+2. **Masaüstü FFmpeg 9:16 MP4 Doğrulaması:** `1920×1080 → 1080×1920` hareketli kadraj + doğal Türkçe altyazı (`h264 + aac`, `30/1 fps`, `4.000000 s`, `1,870,977 B`) `ffprobe` PASS.
+3. **V4.9+ APK Bütünlük, İmza Uyumu, Uyarlanabilir Simge, DEX/ONNX ve GitHub Yeniden İndirme Doğrulaması:**
+   - **Artifact Dalı:** `artifacts/v4.9-plus-antigravity` — Commit SHA: `c3b36bdb386c8445f7148f1ee53e580839e96b36`
+   - **APK:** `RAVNEX-Clip-V4.9-PLUS-TEST.apk` | `178,181,674` bayt (`169.93 MiB`)
+   - **APK SHA-256:** `44d892c6985ee199076b0774c0b6fefcde314369003ace8a6237e7ab36864ad8` *(V4.9 `19680041...` ile kesinlikle farklı)*
+   - **`aapt2 dump badging` & `xmltree`:** `com.ravnex.clip` | `versionCode='53'` | `versionName='4.9.1'` | `minSdkVersion:'26'` | `targetSdkVersion:'35'` | `compileSdkVersion:'36'` | `native-code: 'arm64-v8a' 'armeabi-v7a' 'x86_64'` | `res/BW.xml` → `<adaptive-icon>` (`background`, `foreground`, `monochrome`) + `ScheduledPublishJobService` + `com.frontrow.vlog` / `com.shallwaystudio.nodevideo` / `com.adobe.psmobile` / `com.google.android.aicore`.
+   - **`apksigner verify --verbose --print-certs`:** `Verifies` (APK Signature Scheme v2), Signer #1 SHA-256: `d8bb97d34facaacdc37173fe77c135da2ee86111009ee9f8b42b5c7ed060e876` *(V4.5.2–V4.9.0 ile birebir aynı sertifika → POCO X8 Pro yerinde yükseltme uyumlu)*.
+   - **DEX & Asset Kontrolü:** `17/17` V4.9+ sınıfı FOUND, `assets/models/lr_asd_talkset.onnx` (`3,367,201 B`, SHA-256 `3279f265...`) doğrulandı.
+   - **GitHub Yeniden İndirme + Birleştirme Doğrulaması:** `git clone --depth 1 --branch artifacts/v4.9-plus-antigravity` → `cat part001..part005 > RAVNEX-Clip-V4.9-PLUS-TEST.apk` → `sha256sum -c SHA256SUMS.txt` **6/6 OK**, `aapt2` + `apksigner verify` PASS, `gh api` **7/7 dosya** doğrulandı.
+
+## 3. V4.9+ PASS / FAIL / BLOCKED / NOT TESTED / DEFERRED Tablosu
+
+| Alan | Gereksinim | Durum | Kanıt / Açıklama |
+|---|---|---|---|
+| **Bug A (Webcam & Manuel ROI)** | Karanlık köşe/manuel GAMING algılama + etkileşimli ROI seçici + kaynak parmak izi izolasyonu | **PASS (JVM)** | `V49PlusMilestoneACoreFixesTest` (`bugA_*`) — Video A ROI Video B'ye sızmaz |
+| **Bug B (Geçmiş İş Toplu İşlemler)** | Aktif+geçmiş iş grupları, arama/filtre/sıralama, idempotent Galeriye kayıt, ZIP, toplu silme | **PASS (JVM)** | `V49PlusMilestoneACoreFixesTest` (`bugB_*`) + `ClipsScreen` |
+| **Bug C (`"Sadece"` → `"SADECE"`)** | OCR, Disambiguator, SeoGenerator, CoverFrameExtractor doğal Türkçe büyük-küçük harf | **PASS (JVM)** | `V49PlusMilestoneACoreFixesTest` (`bugC_*`) + `TurkishCasing` |
+| **Bug D (Ardışık Birleştirme & Birleştir/Böl)** | İlgili ardışık klip birleştirme (`maxSec` ve hariç aralık korumalı) + ön-render Birleştir/Böl | **PASS (JVM)** | `V49PlusMilestoneACoreFixesTest` (`bugD_*`) |
+| **Bug E (Dürüst Metrikler & Histerezis)** | 0 yüz = `N/A` (sahte %100 yok), `<450ms` mikro-çekim temizliği, `<1.35sn` düzen histerezisi | **PASS (JVM)** | `V49PlusMilestoneACoreFixesTest` (`bugE_*`) |
+| **Bug F (404/429 Devre Kesici)** | 404 kara liste (0 tekrar 404), 429 paylaşımlı kota grubu, 401/402 engel & anahtar güncellemede sıfırlama | **PASS (JVM + MockWebServer)** | `V49PlusMilestoneACoreFixesTest` (`bugF_*`, tam 5 istek = 0 tekrar 404) |
+| **RAVNEX AI Hub (§06, §17)** | `LOCAL_ONLY/FREE_CLOUD/HYBRID`, veri izin matrisi, bilinmeyen fiyat ≠ ücretsiz, prompt-injection & gizli maskeleme | **PASS (JVM + MockWebServer)** | `V49PlusAiHubAndModelCenterTest` (`LOCAL_ONLY` = 0 HTTP isteği) |
+| **Ücretsiz Yerel Model Merkezi (§07, §08)** | Gömülü LR-ASD/ML Kit, canlı ML Kit çeviri paketleri, HTTP 206 SHA-256 ONNX indirme, `ModelRamGuard`, `OnDeviceAudioVad`, gerçek AICore sorgusu | **PASS (JVM + MockWebServer)** | `V49PlusAiHubAndModelCenterTest` (Wi-Fi, disk, resume 206, bozuk SHA silme) |
+| **Tam Çevrimdışı Whisper C++ ASR (§07)** | Cihaz içi anahtarsız `whisper.cpp` Türkçe ses tanıma | **BLOCKED** | VM SDK'sında Android NDK (`NO_NDK_DIR`) yok; katalogda dürüst `BLOCKED` etiketli |
+| **Marka Profilleri, SEO Stüdyosu & Katmanlı Kapak (§09, §10)** | İzole profiller (`RAVNEX`/`Ezgi`/özel), QC, videosuz tek-klip SEO yenileme, YouTube anahtar kelime, 3 şablon / 4 oran JPG/PNG kapak | **PASS (JVM + MockWebServer)** | `V49PlusStudioBrandCoverWatermarkTest` |
+| **Filigran Stüdyosu & Yeni Mercan-Mor Simge (§11, §16)** | Varsayılan KAPALI, 0% = 0 çizim, sürükle-bırak X/Y, 9 nokta, PNG logo, döndürme, fade/pencere, çakışma uyarısı, yeni uyarlanabilir simge | **PASS (JVM + aapt2)** | `V49PlusStudioBrandCoverWatermarkTest` + `aapt2 dump xmltree` |
+| **RAVNEX Sosyal, Analitik & L1/L2/L3 (§12–§14)** | Yetenek matrisi, onay düşürmeli idempotent kuyruk, `JobScheduler`, YouTube `publishAt` + `thumbnails.set` + `N/A` analitik, `<5` veri koruması, L1/L2 JSON manifesto / L3 dürüst sözleşme | **PASS (JVM + MockWebServer)** | `V49PlusSocialAndIntegrationsTest` |
+| **V1–V4.9 Geriye Dönük Uyum & 13 Dil Eşitliği** | 152 mevcut test + 74/74 anahtar × 13 dil + şema v7/minor 9 + yedek v5 | **PASS (JVM)** | `169/169 PASS (fail=0, err=0, skip=0)` |
+| **Derleme, Vital Lint & GitHub APK Teslimatı (§19)** | `assembleDebug`, `assembleRelease`, `lintVitalRelease`, `aapt2`, `apksigner`, `17/17` DEX, yeniden indirme `6/6 OK` | **PASS** | `c3b36bd`, `178,181,674 B`, `44d892c6...`, sertifika `d8bb97d3...` |
+| **GitHub Release Upload & Actions CI** | Tek dosya Release yükleme & Actions CI | **BLOCKED** | VM proxy `uploads.github.com` 401 & GitHub Free Actions kotası (`[skip ci]` + `artifacts/v4.9-plus-antigravity`) |
+| **Emülatör Android GPU E2E** | KVM üzerinde canlı Android MediaCodec/OpenGL MP4 render | **BLOCKED** | VM'de `/dev/kvm` yok |
+| **Fiziksel POCO X8 Pro, Özel Videolar & Canlı API/OAuth** | Yerinde yükseltme, canlı GPU render (2K/4K/90/120fps), gerçek YouTube/AI API çağrıları, cihaz içi AICore/ML Kit indirme | **NOT TESTED** | Fiziksel cihaz, özel videolar ve canlı API/OAuth belirteçleri bu VM'de yok |
+| **Kalıcı Ticari İmza (`RELEASE-FINAL`)** | Kalıcı keystore imzası | **BLOCKED** | Depoda `RAVNEX_KEYSTORE_*` sırları yok (`TEST` imzasıyla sunuldu) |
+
+---
+
 # RAVNEX Clip V4.9.0 — Final Production & Stability Doğrulama Raporu (6 Aralık 2026)
 
 > **Dürüst Genel Durum: `INCOMPLETE` (TEST APK Hazır — Fiziksel POCO X8 Pro & Canlı GPU/API Onayı Bekleniyor).**
