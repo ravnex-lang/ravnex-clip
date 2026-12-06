@@ -33,7 +33,10 @@ data class AsrRunResult(
  *    even when 1 chunk fails — explicitly reporting failed chunk time ranges!
  *  - NEVER treats an empty transcript as silent ASR success!
  */
-class AsrPipeline(private val orchestrator: AIOrchestrator) {
+class AsrPipeline(
+    private val orchestrator: AIOrchestrator,
+    private val localModelDir: File? = null
+) {
 
     companion object {
         private const val TAG = "AsrPipeline"
@@ -141,6 +144,107 @@ class AsrPipeline(private val orchestrator: AIOrchestrator) {
         }
     }
 
+    private fun canRunLocalWhisper(): Boolean {
+        val dir = localModelDir ?: return false
+        return com.ravnex.clip.modelcenter.LocalWhisperNative.isAvailable() &&
+            com.ravnex.clip.modelcenter.LocalWhisperEngine.findBestInstalledModel(dir) != null
+    }
+
+    private fun runLocalWhisperFullVideo(
+        sourcePath: String,
+        sourceFingerprint: String,
+        durationMs: Long,
+        language: String,
+        onProgress: (String, Float) -> Unit
+    ): AsrRunResult {
+        val dir = localModelDir ?: return AsrRunResult(false, emptyList(), null, null, language, 0, 0, errorDetail = "Yerel model dizini yok.")
+        val startedMs = System.currentTimeMillis()
+        val chunkMs = 120_000L // 2-minute 16 kHz mono PCM windows (~3.8 MB RAM per window)
+        val overlapMs = 3_000L
+        val stepMs = chunkMs - overlapMs
+        val totalChunks = (((durationMs.coerceAtLeast(1000L) - 1L) / stepMs) + 1L).toInt().coerceAtLeast(1)
+        val allCues = mutableListOf<SubtitleCue>()
+        var succeeded = 0
+        var lastModelName: String? = null
+        var detectedLang = if (language == "auto") "tr" else language
+        var anyWords = false
+        var lastErr: String? = null
+
+        var cursorMs = 0L
+        var idx = 0
+        while (cursorMs < durationMs) {
+            if (orchestrator.isCancelled()) {
+                com.ravnex.clip.modelcenter.LocalWhisperEngine.requestAbort()
+                throw java.util.concurrent.CancellationException("Yerel Whisper ASR iptal edildi.")
+            }
+            val endMs = (cursorMs + chunkMs).coerceAtMost(durationMs)
+            onProgress("Çevrimdışı Whisper ses çıkarımı (${idx + 1}/$totalChunks)…", (idx.toFloat() / totalChunks) * 0.9f)
+            val pcm = AudioExtractor.decodeIntervalTo16kMonoPcm(
+                sourcePath = sourcePath,
+                startMs = cursorMs,
+                endMs = endMs,
+                maxDurationMs = chunkMs + 1000L,
+                isCancelled = { orchestrator.isCancelled() }
+            )
+            if (pcm != null && pcm.size >= 1600) {
+                val res = com.ravnex.clip.modelcenter.LocalWhisperEngine.transcribePcm16kMono(
+                    storageDir = dir,
+                    pcm16kMono = pcm,
+                    language = language,
+                    sourceFingerprint = sourceFingerprint,
+                    baseOffsetMs = cursorMs,
+                    isCancelled = { orchestrator.isCancelled() }
+                ) { msg, p ->
+                    val frac = ((idx + p) / totalChunks).coerceIn(0f, 1f)
+                    onProgress(msg, frac)
+                }
+                lastModelName = res.modelSpec?.name ?: lastModelName
+                if (res.success && res.cues.isNotEmpty()) {
+                    allCues += res.cues
+                    detectedLang = res.detectedLanguage
+                    if (res.hasRealWordTimestamps) anyWords = true
+                    succeeded++
+                } else {
+                    lastErr = res.errorDetail
+                }
+            }
+            if (endMs >= durationMs) break
+            cursorMs += stepMs
+            idx++
+        }
+
+        val deduped = SubtitleParser.deduplicateOverlapCues(allCues)
+        val cleaned = com.ravnex.clip.subtitle.SubtitleProvenanceEngine.assignStableCueIds(
+            cues = SubtitleParser.filterHallucinations(deduped),
+            sourceFingerprint = sourceFingerprint,
+            chunkIndex = 0
+        )
+        com.ravnex.clip.ai.hub.AiHubRouter.recordTelemetry(
+            com.ravnex.clip.ai.hub.AiRouteTelemetryRecord(
+                timestampMs = System.currentTimeMillis(),
+                task = Task.TRANSCRIPTION,
+                mode = com.ravnex.clip.ai.hub.RouteExecutionMode.LOCAL_ON_DEVICE,
+                providerId = "whisper_cpp_jni",
+                model = lastModelName ?: "ggml-whisper",
+                success = cleaned.isNotEmpty(),
+                latencyMs = (System.currentTimeMillis() - startedMs).coerceAtLeast(1L),
+                dataUploadedTr = "0 bayt (tamamen cihaz içi whisper.cpp)",
+                reasonTr = if (cleaned.isNotEmpty()) "Çevrimdışı whisper.cpp (${cleaned.size} satır)" else (lastErr ?: "Konuşma algılanamadı")
+            )
+        )
+        return AsrRunResult(
+            success = cleaned.isNotEmpty(),
+            cues = cleaned,
+            providerName = "Cihaz İçi whisper.cpp",
+            modelName = lastModelName ?: "whisper.cpp v1.9.6",
+            detectedLanguage = detectedLang,
+            succeededChunks = succeeded,
+            totalChunks = totalChunks,
+            hasRealWordTimestamps = anyWords,
+            errorDetail = if (cleaned.isEmpty()) (lastErr ?: "Yerel Whisper konuşma metni çıkaramadı.") else null
+        )
+    }
+
     fun transcribeWithCheckpoints(
         sourcePath: String,
         sourceFingerprint: String,
@@ -149,7 +253,24 @@ class AsrPipeline(private val orchestrator: AIOrchestrator) {
         checkpointDir: File,
         onProgress: (String, Float) -> Unit = { _, _ -> }
     ): AsrRunResult {
-        if (!orchestrator.hasAnyProviderFor(Task.TRANSCRIPTION)) {
+        val policy = orchestrator.currentExecutionPolicy()
+        val consent = orchestrator.currentUploadConsent()
+        val cloudPermitted = policy != com.ravnex.clip.ai.hub.AiExecutionPolicy.LOCAL_ONLY &&
+            consent.isPermittedFor(Task.TRANSCRIPTION, includesVideoMedia = false) &&
+            orchestrator.hasAnyProviderFor(Task.TRANSCRIPTION)
+
+        if (!cloudPermitted) {
+            if (canRunLocalWhisper()) {
+                return runLocalWhisperFullVideo(sourcePath, sourceFingerprint, durationMs, language, onProgress)
+            }
+            val msg = when {
+                policy == com.ravnex.clip.ai.hub.AiExecutionPolicy.LOCAL_ONLY ->
+                    "Sadece Yerel mod açık ve indirilmiş Whisper GGML modeli yok. AI Merkezi > Model Merkezi'nden Whisper Tiny/Base indirin."
+                !consent.isPermittedFor(Task.TRANSCRIPTION, includesVideoMedia = false) ->
+                    "Bulut ASR ses yükleme izni kapalı ve yerel Whisper modeli indirilmemiş. Model Merkezi'nden Whisper indirin veya izni açın."
+                else ->
+                    "Etkin bulut ASR anahtarı veya indirilmiş yerel Whisper modeli yok (AI Merkezi'nden Whisper indirin ya da ücretsiz Groq/Gemini anahtarı ekleyin)."
+            }
             return AsrRunResult(
                 success = false,
                 cues = emptyList(),
@@ -158,7 +279,7 @@ class AsrPipeline(private val orchestrator: AIOrchestrator) {
                 detectedLanguage = language,
                 succeededChunks = 0,
                 totalChunks = 0,
-                errorDetail = "Ücretsiz modda etkin ASR sağlayıcısı yok (Hesaplar'dan Groq veya Gemini API anahtarı ekleyin)."
+                errorDetail = msg
             )
         }
 
@@ -298,6 +419,12 @@ class AsrPipeline(private val orchestrator: AIOrchestrator) {
         val hasRealWords = cleaned.any { it.hasRealWordTimestamps && it.words.isNotEmpty() }
 
         if (cleaned.isEmpty()) {
+            // Automatic fallback to downloaded local whisper.cpp when cloud ASR fails completely!
+            if (canRunLocalWhisper() && !orchestrator.isCancelled()) {
+                onProgress("Bulut ASR başarısız — çevrimdışı yerel Whisper yedeğine geçiliyor…", 0.55f)
+                val localFallback = runLocalWhisperFullVideo(sourcePath, sourceFingerprint, durationMs, language, onProgress)
+                if (localFallback.success) return localFallback
+            }
             val detail = if (chunkErrors.isNotEmpty()) {
                 "ASR başarısız ($succeeded/${chunks.size} parça): ${chunkErrors.joinToString("; ")}"
             } else {
@@ -336,9 +463,7 @@ class AsrPipeline(private val orchestrator: AIOrchestrator) {
     }
 
     /**
-     * V4.9 Single-clip targeted ASR re-transcription (§02e / §03):
-     * Extracts ONLY `[clipStartMs, clipEndMs]` audio and transcribes solely that clip (NEVER re-runs full video ASR!).
-     * Returns clip-relative sanitized cues tagged with [sourceFingerprint] & deterministic cue IDs.
+     * V4.9 / V4.9.2 Single-clip targeted ASR re-transcription (supports both cloud ASR AND keyless local whisper.cpp!).
      */
     fun transcribeSingleClipRange(
         sourcePath: String,
@@ -349,7 +474,48 @@ class AsrPipeline(private val orchestrator: AIOrchestrator) {
         workDir: File,
         onProgress: (String) -> Unit = {}
     ): AsrRunResult {
-        if (!orchestrator.hasAnyProviderFor(Task.TRANSCRIPTION)) {
+        val policy = orchestrator.currentExecutionPolicy()
+        val consent = orchestrator.currentUploadConsent()
+        val cloudPermitted = policy != com.ravnex.clip.ai.hub.AiExecutionPolicy.LOCAL_ONLY &&
+            consent.isPermittedFor(Task.TRANSCRIPTION, includesVideoMedia = false) &&
+            orchestrator.hasAnyProviderFor(Task.TRANSCRIPTION)
+
+        if (!cloudPermitted) {
+            val dir = localModelDir
+            if (dir != null && canRunLocalWhisper()) {
+                onProgress("Yalnızca bu klibin sesi çevrimdışı Whisper ile çözülüyor…")
+                val pcm = AudioExtractor.decodeIntervalTo16kMonoPcm(
+                    sourcePath = sourcePath,
+                    startMs = clipStartMs,
+                    endMs = clipEndMs,
+                    maxDurationMs = (clipEndMs - clipStartMs + 2_000L).coerceAtLeast(5_000L),
+                    isCancelled = { orchestrator.isCancelled() }
+                ) ?: return AsrRunResult(false, emptyList(), null, null, language, 0, 1, errorDetail = "Klip aralığından 16 kHz PCM çıkarılamadı.")
+                val localRes = com.ravnex.clip.modelcenter.LocalWhisperEngine.transcribePcm16kMono(
+                    storageDir = dir,
+                    pcm16kMono = pcm,
+                    language = language,
+                    sourceFingerprint = sourceFingerprint,
+                    baseOffsetMs = 0L,
+                    isCancelled = { orchestrator.isCancelled() }
+                ) { m, _ -> onProgress(m) }
+                val tagged = com.ravnex.clip.subtitle.SubtitleProvenanceEngine.assignStableCueIds(
+                    cues = SubtitleParser.filterHallucinations(localRes.cues),
+                    sourceFingerprint = sourceFingerprint,
+                    chunkIndex = 99
+                )
+                return AsrRunResult(
+                    success = tagged.isNotEmpty(),
+                    cues = tagged,
+                    providerName = "Cihaz İçi whisper.cpp",
+                    modelName = localRes.modelSpec?.name ?: "whisper.cpp v1.9.6",
+                    detectedLanguage = localRes.detectedLanguage,
+                    succeededChunks = if (tagged.isNotEmpty()) 1 else 0,
+                    totalChunks = 1,
+                    hasRealWordTimestamps = localRes.hasRealWordTimestamps,
+                    errorDetail = if (tagged.isEmpty()) (localRes.errorDetail ?: "Bu klip aralığında konuşma metni algılanamadı.") else null
+                )
+            }
             return AsrRunResult(
                 success = false,
                 cues = emptyList(),
@@ -358,7 +524,7 @@ class AsrPipeline(private val orchestrator: AIOrchestrator) {
                 detectedLanguage = language,
                 succeededChunks = 0,
                 totalChunks = 0,
-                errorDetail = "Etkin ASR sağlayıcısı yok (Hesaplar'dan Groq veya Gemini API anahtarı ekleyin)."
+                errorDetail = "Etkin ASR sağlayıcısı veya indirilmiş yerel Whisper modeli yok (AI Merkezi'nden Whisper indirin veya Groq/Gemini ekleyin)."
             )
         }
         onProgress("Yalnızca bu klibin sesi çıkarılıyor…")

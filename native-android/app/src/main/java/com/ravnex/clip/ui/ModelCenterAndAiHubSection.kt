@@ -235,6 +235,11 @@ fun FreeModelCenterPanel(
     var tick by remember { mutableIntStateOf(0) }
     var wifiOnly by remember(tick) { mutableStateOf(keyStore.isModelDownloadWifiOnly()) }
     val aiCoreReport = remember(context, tick) { ModelCenterCatalog.probeAndroidAiCore(context) }
+    var genAiProbe by remember { mutableStateOf<com.ravnex.clip.modelcenter.MlKitGenAiProbeResult?>(null) }
+    var genAiBusyNote by remember { mutableStateOf<String?>(null) }
+    var vadSelfTestNote by remember { mutableStateOf<String?>(null) }
+    val whisperJniReady = remember(tick) { com.ravnex.clip.modelcenter.LocalWhisperNative.isAvailable() }
+    val whisperJniSummary = remember(tick) { com.ravnex.clip.modelcenter.LocalWhisperNative.statusSummaryTr() }
     val downloadingProgress = remember { mutableStateMapOf<String, Float>() }
     val cancelFlags = remember { mutableMapOf<String, AtomicBoolean>() }
     var mlKitInstalledLangs by remember { mutableStateOf<Set<String>>(emptySet()) }
@@ -260,6 +265,7 @@ fun FreeModelCenterPanel(
             }.getOrDefault(emptySet())
         }
         mlKitInstalledLangs = downloaded
+        genAiProbe = runCatching { com.ravnex.clip.modelcenter.MlKitGenAiEngine.probeCapabilities(context) }.getOrNull()
     }
 
     val downloadedBytes = remember(tick) { downloadManager.totalDownloadedBytes() }
@@ -267,8 +273,22 @@ fun FreeModelCenterPanel(
 
     SectionCard(
         title = "Ücretsiz & Açık Kaynak Yerel Model Merkezi",
-        subtitle = "API anahtarı gerekmeden cihaz içi çalışan modeller, doğrulanmış açık ağırlıklar, ML Kit çevrimdışı diller ve gerçek cihaz yetenek durumu."
+        subtitle = "API anahtarı gerekmeden cihaz içi çalışan whisper.cpp JNI, Silero VAD v5 ONNX, LR-ASD ONNX, ML Kit GenAI ve çevrimdışı çeviri paketleri."
     ) {
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            StatusPill(
+                if (whisperJniReady) "whisper.cpp JNI Hazır ✓" else "whisper.cpp JNI Yok",
+                if (whisperJniReady) RavnexColors.Success else RavnexColors.Warning
+            )
+            StatusPill("İndirilen: $downloadedMbStr", RavnexColors.Purple)
+            StatusPill("Boş RAM: ~${availRamMb} MB", RavnexColors.TextSecondary)
+        }
+        Spacer(Modifier.height(4.dp))
+        Text(whisperJniSummary, color = RavnexColors.TextSecondary, fontSize = 10.sp)
+        Spacer(Modifier.height(6.dp))
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -276,7 +296,7 @@ fun FreeModelCenterPanel(
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text("Yalnızca Wi-Fi ile Model İndir", color = RavnexColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                Text("İndirilen modeller: $downloadedMbStr · Kullanılabilir RAM: ~${availRamMb} MB", color = RavnexColors.TextSecondary, fontSize = 11.sp)
+                Text("Mobil veri koruma kilidi · SHA-256 doğrulama + kaldığı yerden devam", color = RavnexColors.TextSecondary, fontSize = 11.sp)
             }
             Switch(
                 checked = wifiOnly,
@@ -300,9 +320,10 @@ fun FreeModelCenterPanel(
         }
     }
 
-    // Individual Model Cards
+    // Individual Model Cards with Honest 6-State Lifecycle Badges
     ModelCenterCatalog.entries.forEach { spec ->
         val installState = ModelCenterCatalog.installState(spec, storageDir, aiCoreReport)
+        val lifecycle = ModelCenterCatalog.resolveLifecycleStage(spec, storageDir, aiCoreReport, genAiProbe)
         val ramDecision = ModelRamGuard.evaluate(
             spec = spec,
             availableRamMb = availRamMb,
@@ -320,14 +341,16 @@ fun FreeModelCenterPanel(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                val badgeColor = when (installState) {
-                    LocalModelInstallState.INSTALLED_BUNDLED, LocalModelInstallState.INSTALLED_DOWNLOADED, LocalModelInstallState.SYSTEM_AVAILABLE -> RavnexColors.Success
-                    LocalModelInstallState.AVAILABLE_TO_DOWNLOAD -> RavnexColors.Accent
-                    LocalModelInstallState.NOT_INSTALLED_ON_DEVICE -> RavnexColors.TextSecondary
-                    LocalModelInstallState.BLOCKED_RUNTIME -> RavnexColors.Warning
+                val badgeColor = when (lifecycle) {
+                    com.ravnex.clip.modelcenter.ModelLifecycleStage.INFERENCE_VERIFIED,
+                    com.ravnex.clip.modelcenter.ModelLifecycleStage.RUNTIME_READY -> RavnexColors.Success
+                    com.ravnex.clip.modelcenter.ModelLifecycleStage.DOWNLOADED_VERIFIED -> RavnexColors.Purple
+                    com.ravnex.clip.modelcenter.ModelLifecycleStage.NOT_INSTALLED -> RavnexColors.Accent
+                    com.ravnex.clip.modelcenter.ModelLifecycleStage.DEVICE_TEST_PENDING -> RavnexColors.Warning
+                    com.ravnex.clip.modelcenter.ModelLifecycleStage.BLOCKED_EXTERNAL -> RavnexColors.TextSecondary
                 }
-                StatusPill(installState.labelTr, badgeColor)
-                StatusPill(spec.runtime.labelTr, RavnexColors.Purple)
+                StatusPill(lifecycle.labelTr, badgeColor)
+                StatusPill(installState.labelTr, RavnexColors.Purple)
                 if (!spec.canCoexistWith4kRender) {
                     StatusPill("4K Render Öncesi Boşaltılır", RavnexColors.Warning)
                 }
@@ -336,17 +359,93 @@ fun FreeModelCenterPanel(
             Text(spec.taskSummaryTr, color = RavnexColors.TextPrimary, fontSize = 12.sp)
             Text("Doğrulama: ${spec.deviceTestStatusTr}", color = RavnexColors.TextSecondary, fontSize = 11.sp)
             Text("RAM Koruması: ${ramDecision.reasonTr}", color = RavnexColors.TextSecondary, fontSize = 10.sp)
+
             if (spec.id == "android_aicore_gemini_nano") {
                 Spacer(Modifier.height(4.dp))
                 Text("${aiCoreReport.statusLabelTr}: ${aiCoreReport.detailTr}", color = RavnexColors.Accent, fontSize = 11.sp)
+                genAiProbe?.let { gp ->
+                    Text("ML Kit GenAI Canlı Sorgu: ${gp.summaryTr}", color = if (gp.anyAvailable) RavnexColors.Success else RavnexColors.Warning, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                    Text(gp.detailTr, color = RavnexColors.TextSecondary, fontSize = 10.sp)
+                }
+                genAiBusyNote?.let { note ->
+                    Text(note, color = RavnexColors.Purple, fontSize = 11.sp)
+                }
+                Spacer(Modifier.height(6.dp))
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OutlinedButton(
+                        onClick = {
+                            scope.launch {
+                                genAiBusyNote = "ML Kit GenAI yetenekleri sorgulanıyor…"
+                                genAiProbe = com.ravnex.clip.modelcenter.MlKitGenAiEngine.probeCapabilities(context)
+                                genAiBusyNote = null
+                                tick++
+                            }
+                        }
+                    ) { Text("Canlı Sorgula", fontSize = 11.sp) }
+                    if (genAiProbe?.anyDownloadable == true) {
+                        Button(
+                            onClick = {
+                                scope.launch {
+                                    genAiBusyNote = "ML Kit GenAI modeli indiriliyor…"
+                                    val (_, msg) = com.ravnex.clip.modelcenter.MlKitGenAiEngine.downloadPromptModel { st -> genAiBusyNote = st }
+                                    genAiBusyNote = msg
+                                    genAiProbe = com.ravnex.clip.modelcenter.MlKitGenAiEngine.probeCapabilities(context)
+                                    ClipPipelineController.postToast(msg)
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = RavnexColors.Accent)
+                        ) { Text("Gemini Nano İndir", fontSize = 11.sp) }
+                    }
+                    if (genAiProbe?.anyAvailable == true) {
+                        Button(
+                            onClick = {
+                                scope.launch {
+                                    genAiBusyNote = "Cihaz içi test çıkarımı çalışıyor…"
+                                    val out = com.ravnex.clip.modelcenter.MlKitGenAiEngine.runOnDevicePrompt("Reply with one short confirmation word: OK")
+                                    genAiBusyNote = if (out.ok) "Gerçek Çıkarım ✓ (${out.modelName}): ${out.text.take(60)}" else "Test Hatası: ${out.errorDetail}"
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = RavnexColors.Success)
+                        ) { Text("Gerçek Çıkarım Testi", fontSize = 11.sp, color = Color.Black) }
+                    }
+                }
             }
+
+            if (spec.id == "silero_vad_v5_onnx" && installState == LocalModelInstallState.INSTALLED_DOWNLOADED) {
+                vadSelfTestNote?.let { note ->
+                    Spacer(Modifier.height(4.dp))
+                    Text(note, color = RavnexColors.Success, fontSize = 11.sp)
+                }
+                Spacer(Modifier.height(4.dp))
+                OutlinedButton(
+                    onClick = {
+                        scope.launch {
+                            vadSelfTestNote = "Silero ONNX çıkarım testi çalışıyor…"
+                            val msg = withContext(Dispatchers.IO) {
+                                val f = ModelCenterCatalog.resolvedFileFor(storageDir, spec)
+                                val samplePcm = ShortArray(16_000 * 2) { i ->
+                                    if (i in 4000..24000) (11000.0 * kotlin.math.sin(2.0 * kotlin.math.PI * 340.0 * i / 16000.0)).toInt().toShort() else 0
+                                }
+                                val res = com.ravnex.clip.modelcenter.OnDeviceAudioVad.detectSpeechSegmentsWithEngine(samplePcm, sileroModelFile = f)
+                                if (res.usedOnnx) "Gerçek ONNX Testi ✓ (${res.backendTag} · ${res.onnxFramesEvaluated} kare değerlendirildi)"
+                                else "Yedek: ${res.backendTag} (${res.fallbackNoteTr.orEmpty()})"
+                            }
+                            vadSelfTestNote = msg
+                        }
+                    }
+                ) { Text("Silero ONNX Çıkarım Testi", fontSize = 11.sp, color = RavnexColors.Success) }
+            }
+
             spec.honestLimitationTr?.let { lim ->
                 Spacer(Modifier.height(4.dp))
                 Text("Dürüst Not: $lim", color = RavnexColors.Warning, fontSize = 11.sp)
             }
             if (!savedSha.isNullOrBlank()) {
-                Text("SHA-256: ${savedSha.take(16)}…", color = RavnexColors.Success, fontSize = 10.sp)
+                Text("SHA-256 ✓: ${savedSha.take(20)}…", color = RavnexColors.Success, fontSize = 10.sp)
             }
+
+            val isDirectDownload = spec.runtime == LocalModelRuntime.DOWNLOADABLE_ONNX ||
+                spec.runtime == LocalModelRuntime.DOWNLOADABLE_GGML_JNI
 
             if (progress != null) {
                 Spacer(Modifier.height(6.dp))
@@ -361,7 +460,7 @@ fun FreeModelCenterPanel(
                         Text("Duraklat", fontSize = 11.sp)
                     }
                 }
-            } else if (spec.runtime == LocalModelRuntime.DOWNLOADABLE_ONNX) {
+            } else if (isDirectDownload) {
                 Spacer(Modifier.height(8.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (installState != LocalModelInstallState.INSTALLED_DOWNLOADED) {

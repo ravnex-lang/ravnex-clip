@@ -20,6 +20,7 @@ if (strictReleaseSigning && !hasReleaseKey) {
 android {
     namespace 'com.ravnex.clip'
     compileSdk 36
+    ndkVersion '27.2.12479018'
 
     defaultConfig {
         // Keep exact package ID from V1 (2e9e4da) and V2 (26628bd) for upgrade compatibility & encrypted store schema
@@ -31,6 +32,18 @@ android {
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
         ndk {
             abiFilters 'arm64-v8a', 'armeabi-v7a', 'x86_64'
+        }
+        externalNativeBuild {
+            cmake {
+                cppFlags '-std=c++17'
+            }
+        }
+    }
+
+    externalNativeBuild {
+        cmake {
+            path file('src/main/cpp/CMakeLists.txt')
+            version '3.22.1'
         }
     }
 
@@ -114,13 +127,19 @@ dependencies {
     implementation 'com.squareup.okhttp3:okhttp:4.12.0'
     implementation 'androidx.security:security-crypto:1.1.0'
 
-    // On-device, offline, free: ML Kit face detection, text recognition (HUD/OCR), language ID & translation
+    // On-device, offline, free: ML Kit face detection, text recognition (HUD/OCR), language ID, translation & subject segmentation
     implementation 'com.google.mlkit:face-detection:16.1.7'
     implementation 'com.google.mlkit:text-recognition:16.0.1'
     implementation 'com.google.mlkit:language-id:17.0.6'
     implementation 'com.google.mlkit:translate:17.0.3'
+    implementation 'com.google.mlkit:segmentation-selfie:16.0.0-beta6'
 
-    // Single lightweight neural runtime for MIT-licensed LR-ASD Active Speaker Detection (3.21 MiB ONNX)
+    // Official Google ML Kit GenAI (Android AICore / Gemini Nano on-device prompt, summarization & rewriting)
+    implementation 'com.google.mlkit:genai-prompt:1.0.0-beta4'
+    implementation 'com.google.mlkit:genai-summarization:1.0.0-beta1'
+    implementation 'com.google.mlkit:genai-rewriting:1.0.0-beta1'
+
+    // Single lightweight neural runtime for MIT-licensed LR-ASD Active Speaker Detection (3.21 MiB ONNX) + Silero VAD v5 ONNX
     implementation 'com.microsoft.onnxruntime:onnxruntime-android:1.22.0'
 
     // Unit & instrumented testing

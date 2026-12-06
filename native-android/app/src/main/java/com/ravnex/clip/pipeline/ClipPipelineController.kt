@@ -701,6 +701,7 @@ object ClipPipelineController {
         activeJobSequence.incrementAndGet()
         activeOrchestrator?.cancelActiveCalls()
         activeOrchestrator = null
+        com.ravnex.clip.modelcenter.LocalWhisperEngine.requestAbort()
         activeRenderEngine?.cancel()
         activeJob?.cancel()
         activeJob = null
@@ -903,7 +904,7 @@ object ClipPipelineController {
                         if (allowContinueWithoutAsr) {
                             runWarnings += "Kullanıcı seçimiyle otomatik altyazı atlandı; klipler altyazısız üretiliyor."
                         } else {
-                            val asrPipeline = AsrPipeline(orchestrator)
+                            val asrPipeline = AsrPipeline(orchestrator, com.ravnex.clip.modelcenter.ModelCenterCatalog.modelStorageDir(appCtx))
                             val asrRes = asrPipeline.transcribeWithCheckpoints(
                                 sourcePath = src.localFilePath,
                                 sourceFingerprint = src.fingerprint,
@@ -960,10 +961,10 @@ object ClipPipelineController {
                                 return@launch
                             }
                         }
-                    } else if (!allowContinueWithoutAsr && orchestrator.hasAnyProviderFor(Task.TRANSCRIPTION)) {
+                    } else if (!allowContinueWithoutAsr && (orchestrator.hasAnyProviderFor(Task.TRANSCRIPTION) || com.ravnex.clip.modelcenter.LocalWhisperEngine.isReadyForInference(appCtx))) {
                         // Subtitle OFF: attempt lightweight non-blocking ASR ONLY for semantic clip selection & SEO (never blocks!)
                         runCatching {
-                            val asrPipeline = AsrPipeline(orchestrator)
+                            val asrPipeline = AsrPipeline(orchestrator, com.ravnex.clip.modelcenter.ModelCenterCatalog.modelStorageDir(appCtx))
                             val asrRes = asrPipeline.transcribeWithCheckpoints(
                                 sourcePath = src.localFilePath,
                                 sourceFingerprint = src.fingerprint,
@@ -1200,8 +1201,25 @@ object ClipPipelineController {
                     ) { msg ->
                         updateIfCurrent(jobSeq) { it.copy(phaseMessage = msg, stageDetail = msg) }
                     }
-                    sharedAudio = outcome.audioAnalysis
-                    outcome.audioAnalysis?.let { cachedAudioAnalysis = src.fingerprint to it }
+                    val rawAudio = outcome.audioAnalysis
+                    val sileroFile = com.ravnex.clip.modelcenter.ModelCenterCatalog.sileroVadFileIfInstalled(appCtx)
+                    val refinedAudio = if (rawAudio != null && sileroFile != null) {
+                        com.ravnex.clip.modelcenter.OnDeviceAudioVad.refineAudioFromSourceIfInstalled(
+                            sourcePath = src.localFilePath,
+                            durationMs = src.durationMs,
+                            base = rawAudio,
+                            sileroModelFile = sileroFile
+                        )
+                    } else rawAudio
+                    sharedAudio = refinedAudio
+                    refinedAudio?.let {
+                        cachedAudioAnalysis = src.fingerprint to it
+                        com.ravnex.clip.storage.DiagnosticLogStore.record(
+                            appCtx,
+                            "VAD_ENGINE",
+                            "backend=${it.vadBackend} pauses=${it.pauseTimestampsMs.size} speech=${it.hasSpeechEnergy}"
+                        )
+                    }
                     outcome.sourceShotIndex?.let { cachedShotIndex = it }
                     outcome.clips
                 }
@@ -2514,7 +2532,7 @@ object ClipPipelineController {
                 qualityProfileOverride = { cfg.aiQualityProfile },
                 onUsageEvent = { recordUsageEvent(it) }
             )
-            val asrRes = AsrPipeline(orchestrator).transcribeSingleClipRange(
+            val asrRes = AsrPipeline(orchestrator, com.ravnex.clip.modelcenter.ModelCenterCatalog.modelStorageDir(appCtx)).transcribeSingleClipRange(
                 sourcePath = source.localFilePath,
                 sourceFingerprint = source.fingerprint,
                 clipStartMs = clip.startMs,

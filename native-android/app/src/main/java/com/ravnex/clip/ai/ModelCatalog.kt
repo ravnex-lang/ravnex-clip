@@ -300,6 +300,22 @@ object ModelCatalogParser {
                         else -> 10
                     }
                 }, { it }))
+                Provider.QWEN_DASHSCOPE -> list.sortWith(compareBy({
+                    when {
+                        it == "qwen-plus" || it.startsWith("qwen-plus-") -> 0
+                        it == "qwen-turbo" || it.startsWith("qwen-turbo-") -> 1
+                        it.contains("qwen2.5-72b") || it.contains("qwen3") -> 2
+                        it.contains("-vl") -> 3
+                        else -> 8
+                    }
+                }, { it }))
+                Provider.HUGGINGFACE -> list.sortWith(compareBy({
+                    when {
+                        it.contains("Qwen2.5-72B", ignoreCase = true) || it.contains("Llama-3.3-70B", ignoreCase = true) -> 0
+                        it.contains("Instruct", ignoreCase = true) -> 2
+                        else -> 8
+                    }
+                }, { it }))
                 else -> {}
             }
         }

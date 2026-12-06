@@ -25,7 +25,9 @@ data class AudioAnalysisResult(
     val rmsEnvelope: FloatArray,
     /** Timestamps (ms) of natural speech pauses / quiet boundaries suitable for clean cuts. */
     val pauseTimestampsMs: List<Long>,
-    val hasSpeechEnergy: Boolean
+    val hasSpeechEnergy: Boolean,
+    /** Honest VAD backend used to derive pauses/onset refinement (Silero-VAD-v5-ONNX vs Deterministic-Energy-VAD). */
+    val vadBackend: String = "Deterministic-Energy-VAD"
 )
 
 /**

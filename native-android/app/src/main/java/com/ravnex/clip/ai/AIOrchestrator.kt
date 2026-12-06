@@ -300,6 +300,10 @@ class AIOrchestrator(
 
     fun hasAnyProviderFor(task: Task): Boolean = orderedPermittedProviders(task).isNotEmpty()
 
+    fun currentExecutionPolicy(): com.ravnex.clip.ai.hub.AiExecutionPolicy = executionPolicyProvider()
+
+    fun currentUploadConsent(): com.ravnex.clip.ai.hub.DataUploadConsentMatrix = uploadConsentProvider()
+
     fun resolveCacheSignatureForAsr(language: String): String {
         val top = orderedPermittedProviders(Task.TRANSCRIPTION).firstOrNull()
         val provId = top?.id ?: "none"
@@ -342,11 +346,30 @@ class AIOrchestrator(
         val freeOnly = freeOnlyModeProvider()
         val effectiveProfile = profileOverride ?: qualityProfileProvider()
         val candidates = orderedPermittedProviders(task, excludeProviders)
+        val routePlan = com.ravnex.clip.ai.hub.AiHubRouter.planRoute(
+            task = task,
+            policy = policy,
+            consent = consent,
+            qualityProfile = effectiveProfile,
+            permittedCloudProviders = candidates,
+            includesVideoMedia = imagesJpegBase64.isNotEmpty(),
+            freeOnlyMode = freeOnly,
+            healthRegistry = healthRegistry
+        )
+        if (routePlan.mode == com.ravnex.clip.ai.hub.RouteExecutionMode.BLOCKED_BY_POLICY) {
+            throw AllProvidersFailedException(listOf(routePlan.reasonTr))
+        }
+        val safePrompt = com.ravnex.clip.ai.hub.PromptInjectionGuard.redactSecrets(prompt)
+        val requiresVision = task == Task.VISION || imagesJpegBase64.isNotEmpty()
         var firstAttemptedModel: String? = null
         var firstFailureReason: String? = null
 
         for (p in candidates) {
             checkNotCancelled()
+            if (requiresVision && !p.supportsVision) {
+                errors += "${p.displayName}: Görsel (Vision) desteklemiyor — atlandı."
+                continue
+            }
             val base = resolveBaseUrl(p)
             val key = keyProvider(p)
 
@@ -356,7 +379,13 @@ class AIOrchestrator(
                     // Never allow a paid pinned OpenRouter model in strict free-only mode
                     !(freeOnly && p == Provider.OPENROUTER && !ModelCatalogParser.isOpenRouterModelVerifiedFree(pinnedId, null))
                 }
-                if (pinned != null) (listOf(pinned) + live).distinct() else live
+                val combined = if (pinned != null) (listOf(pinned) + live).distinct() else live
+                if (requiresVision) {
+                    val visionCapable = combined.filter { m -> ModelCatalogParser.inferCapabilities(p, m).supportsVision }
+                    if (visionCapable.isNotEmpty()) visionCapable else emptyList()
+                } else {
+                    combined
+                }
             } catch (e: ApiException) {
                 recordUsage(task, p, "catalog", false, "HTTP ${e.code}: ${e.message}")
                 val reason = "${p.displayName}: Katalog hatası (HTTP ${e.code})"
@@ -374,7 +403,8 @@ class AIOrchestrator(
             }
 
             if (models.isEmpty()) {
-                errors += "${p.displayName}: Ücretsiz modda kullanılabilir model yok"
+                errors += if (requiresVision) "${p.displayName}: Görsel (Vision) destekli uygun model yok"
+                else "${p.displayName}: Ücretsiz modda kullanılabilir model yok"
                 continue
             }
 
@@ -395,9 +425,9 @@ class AIOrchestrator(
                 try {
                     val text = executeWithTransientRetry(p, model) {
                         when (p) {
-                            Provider.GEMINI -> callGemini(base, key!!, model, prompt, imagesJpegBase64, null)
-                            Provider.CLAUDE -> callClaude(base, key!!, model, prompt, imagesJpegBase64)
-                            else -> callOpenAiCompatible(p, base, key, model, prompt, imagesJpegBase64)
+                            Provider.GEMINI -> callGemini(base, key!!, model, safePrompt, imagesJpegBase64, null)
+                            Provider.CLAUDE -> callClaude(base, key!!, model, safePrompt, imagesJpegBase64)
+                            else -> callOpenAiCompatible(p, base, key, model, safePrompt, imagesJpegBase64)
                         }
                     }
                     if (text.isBlank()) throw ApiException(p, 502, "Boş model yanıtı")

@@ -202,6 +202,36 @@ enum class Provider(
         supportsVision = false,
         chatFallbacks = listOf("deepseek-chat", "deepseek-reasoner")
     ),
+    HUGGINGFACE(
+        id = "huggingface",
+        displayName = "Hugging Face Router",
+        subtitleTr = "Hugging Face Inference Router · Açık Modeller (Ücretsiz Aylık Kota / Token)",
+        baseUrl = "https://router.huggingface.co/v1",
+        consoleUrl = "https://huggingface.co/settings/tokens",
+        authMode = AuthMode.API_KEY,
+        costTier = CostTier.FREE_TIER,
+        freeTierNoteTr = "Ücretsiz aylık çıkarım kotası (kota dolunca 402/429 ile güvenli atlanır)",
+        supportsAudioAsr = false,
+        supportsVision = false,
+        chatFallbacks = listOf(
+            "Qwen/Qwen2.5-72B-Instruct",
+            "meta-llama/Llama-3.3-70B-Instruct",
+            "mistralai/Mistral-Small-24B-Instruct-2501"
+        )
+    ),
+    QWEN_DASHSCOPE(
+        id = "qwen_dashscope",
+        displayName = "Qwen / Alibaba DashScope (Ücretli / Kota)",
+        subtitleTr = "Alibaba Cloud Model Studio (OpenAI-Uyumlu) · Qwen Metin & VL",
+        baseUrl = "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
+        consoleUrl = "https://dashscope.console.aliyun.com/apiKey",
+        authMode = AuthMode.API_KEY,
+        costTier = CostTier.PAID_API,
+        freeTierNoteTr = "Fiyat/kota hesaba bağlı olduğundan Ücretsiz Modda kilitlidir; izninizle açılır",
+        supportsAudioAsr = false,
+        supportsVision = true,
+        chatFallbacks = listOf("qwen-plus", "qwen-turbo", "qwen2.5-72b-instruct", "qwen-vl-plus")
+    ),
     MOONSHOT(
         id = "moonshot",
         displayName = "Kimi / Moonshot AI (Ücretli / Kotalı)",
@@ -219,11 +249,11 @@ enum class Provider(
     companion object {
         val defaultPriority: Map<Task, List<Provider>> = mapOf(
             Task.TRANSCRIPTION to listOf(GROQ, GEMINI, OPENAI),
-            Task.CONTENT_ANALYSIS to listOf(GEMINI, GROQ, NVIDIA, OPENROUTER, MISTRAL, CUSTOM_SERVER, OPENAI, CLAUDE, DEEPSEEK, MOONSHOT),
-            Task.SUBTITLE_POLISH to listOf(GEMINI, GROQ, NVIDIA, OPENROUTER, MISTRAL, CUSTOM_SERVER, DEEPSEEK, OPENAI, CLAUDE, MOONSHOT),
-            Task.VISION to listOf(GEMINI, NVIDIA, OPENROUTER, OPENAI, CLAUDE),
-            Task.TRANSLATION to listOf(GEMINI, NVIDIA, GROQ, OPENROUTER, MISTRAL, CUSTOM_SERVER, DEEPSEEK, OPENAI, CLAUDE, MOONSHOT),
-            Task.SEO to listOf(GEMINI, GROQ, NVIDIA, OPENROUTER, MISTRAL, CUSTOM_SERVER, OPENAI, CLAUDE, DEEPSEEK, MOONSHOT)
+            Task.CONTENT_ANALYSIS to listOf(GEMINI, GROQ, NVIDIA, OPENROUTER, HUGGINGFACE, MISTRAL, CUSTOM_SERVER, OPENAI, CLAUDE, DEEPSEEK, QWEN_DASHSCOPE, MOONSHOT),
+            Task.SUBTITLE_POLISH to listOf(GEMINI, GROQ, NVIDIA, OPENROUTER, HUGGINGFACE, MISTRAL, CUSTOM_SERVER, DEEPSEEK, QWEN_DASHSCOPE, OPENAI, CLAUDE, MOONSHOT),
+            Task.VISION to listOf(GEMINI, NVIDIA, OPENROUTER, QWEN_DASHSCOPE, OPENAI, CLAUDE),
+            Task.TRANSLATION to listOf(GEMINI, NVIDIA, GROQ, OPENROUTER, HUGGINGFACE, MISTRAL, CUSTOM_SERVER, DEEPSEEK, QWEN_DASHSCOPE, OPENAI, CLAUDE, MOONSHOT),
+            Task.SEO to listOf(GEMINI, GROQ, NVIDIA, OPENROUTER, HUGGINGFACE, MISTRAL, CUSTOM_SERVER, QWEN_DASHSCOPE, OPENAI, CLAUDE, DEEPSEEK, MOONSHOT)
         )
     }
 }
