@@ -1,3 +1,46 @@
+# RAVNEX Clip V4.9+ Completion (4.9.2 · versionCode 54) — Doğrulama Raporu (6 Aralık 2026)
+
+> **Dürüst Genel Durum: `INCOMPLETE` (TEST APK Hazır — Fiziksel POCO X8 Pro, Canlı GPU Render & Canlı OAuth/API Kabul Testi Bekleniyor).**
+> Tüm **186/186 JVM birim testi** (`169` mevcut V1–V4.9.1 regresyon testi bozulmadan + `17` yeni V4.9.2 testi; gerçek `OrtSession` Silero VAD v5.1.2 ONNX çıkarımı, 10 senaryolu SEO kalite kıyaslaması, 6 kapak şablonu + WCAG kontrast, 13 dilli `strings_studio.xml` eşitliği, Google OAuth 2.0 PKCE + `channels.list?mine=true` + akış ilerlemeli yükleme, L2 manifesto round-trip ve telemetri doğrulamaları dahil), gerçek x86_64 host `whisper.cpp v1.9.6` + resmi `ggml-tiny-q5_1.bin` (`samples/jfk.wav`) ses transkripsiyon kanıtı, masaüstü FFmpeg 9:16 1080×1920@60fps Alt vs Alt 2 (`+202.0px`) piksel doğrulaması, `assembleDebug`, `assembleRelease`, `lintVitalRelease`, Android NDK `27.2.12479018` + CMake `3.22.1` 3-ABI `libravnex_whisper.so` (`arm64-v8a` `2,794,192 B` ELF aarch64), `aapt2` (`versionCode=54`, `versionName=4.9.2`), `apksigner verify` (V4.5.2–V4.9.1 ile birebir aynı sertifika `d8bb97d3...`), `12/12` DEX sembol kontrolü ve GitHub `artifacts/v4.9-plus-completion-antigravity` (`d88afae`) sıfırdan klonlama/birleştirme (`7/7 OK`, `gh api` `8/8` dosya) **PASS** olmuştur. Bu VM'de `/dev/kvm`, fiziksel POCO X8 Pro cihazı, canlı Google/AI hesapları ve kalıcı `RAVNEX_KEYSTORE_*` sırları bulunmadığından ilgili maddeler açıkça `IMPLEMENTED_NOT_DEVICE_TESTED` / `BLOCKED_EXTERNAL` olarak işaretlenmiştir.
+
+## 1. V4.9.2 Dal, Commit Geçmişi ve Derleme Kanıtları
+
+- **Kaynak Dal:** `feature/ravnex-clip-v4.9-plus-completion-antigravity` (taban: V4.9.1 `46e03ce5d2abca67a6070cdc26f89923e3dd5c6a`)
+- **APK Kaynak Commit:** `ed2de4a530a28d1a8ce3198aa54deec064de4f37`
+- **Artifact Dalı & Commit:** `artifacts/v4.9-plus-completion-antigravity` @ `d88afaec629edd3d2a567212eac7d5907a28c5e6`
+- **Kod Commit Listesi:**
+  1. `77a24b1` — M0+M1: `versionCode=54`/`versionName=4.9.2`, Alt 2 6 kök neden çözümü (`explicitPositionLock`, `applyPresetPreservingUserStyle`, revizyonlu `_r{rev}_` MP4, Galeri URI eşitleme, `MultiFormatClipPlayer` anahtarlama), `detectConflictingSettings`, `merge/split` provenance yenileme, `V492CoreAlt2WebcamAndDirectorTest` (5 test) & `CAPABILITY_LEDGER_V49_PLUS_COMPLETION.md`.
+  2. `9cdec66` — M2: Derli MIT `whisper.cpp v1.9.6` JNI (`libravnex_whisper.so`), `LocalWhisperEngine` → `AsrPipeline` & `ClipPipelineController`, gerçek Silero VAD v5.1.2 ONNX (`OrtSession`) → `AudioAnalysisResult` hizalama, resmi ML Kit GenAI SDK (`genai-prompt:1.0.0-beta4`, `summarization`, `rewriting`), `HUGGINGFACE` & `QWEN_DASHSCOPE`, canlı `AiHubRouter` + modalite kapısı + gizli maskeleme & `V492LocalAiAndHubCompletionTest` (4 test).
+  3. `ed2de4a` — M3+M4: Bağımsız Marka & Filigran kartı + gerçek video kareli `WatermarkStudioDialog`, 6 şablonlu + ML Kit Selfie Segmentation Kapak Tasarımcısı, 5 sekmeli mobil arayüz (`Stüdyo/Klipler/AI Merkezi/Yayın/Ayarlar`), `LazyColumn` Klipler, 13 dilli `strings_studio.xml`, `PublishHubScreen`, `SocialOAuthManager` (Google OAuth 2.0 PKCE + `channels.list?mine=true`), akış ilerlemeli yükleme, L2 manifesto round-trip, `PerformanceBenchmarkStore`, opt-in P2 efektler & `V492UiSeoCoverWatermarkCompletionTest` (4 test) + `V492SocialIntegrationsAndPerfTest` (4 test).
+
+## 2. V4.9.2 Çalıştırılan Doğrulamalar ve Ham Sonuçlar
+
+- **Birim Testleri:** **`186/186 PASS (fail=0, err=0, skip=0)`** (`V492CoreAlt2WebcamAndDirectorTest` 5, `V492LocalAiAndHubCompletionTest` 4, `V492UiSeoCoverWatermarkCompletionTest` 4, `V492SocialIntegrationsAndPerfTest` 4 + 169 mevcut V1–V4.9.1 regresyon testi).
+- **Gerçek Yerel `whisper.cpp v1.9.6` Ses Transkripsiyon Kanıtı (x86_64 host, vendored kaynak):** Resmi `ggml-tiny-q5_1.bin` (`818710568da3ca15689e31a743197b520007872ff9576237bda97bd1b469c3d7`) + `samples/jfk.wav` → `SEGMENTS=1`, `[0..10000] And so my fellow Americans ask not what your country can do for you ask what you can do for your country.`
+- **Gerçek Silero VAD v5.1.2 ONNX Çıkarım Kanıtı:** Resmi `silero_vad_v5.1.2.onnx` (`2623a2953f6ff3d2c1e61740c6cdb7168133479b267dfef114a4a3cc5bdd788f`) üzerinde `OrtSession` ile 125 kare gerçek ONNX çıkarımı doğrulandı.
+- **Masaüstü FFmpeg 9:16 1080×1920@60fps Alt vs Alt 2 Doğrulaması:** `h264 + aac`, `1080×1920`, `60/1 fps`, `3.000000 s`, `ALT_Y=1477.5px`, `ALT2_Y=1679.5px`, `DELTA_Y=+202.0px`.
+- **APK & Yeniden İndirme Doğrulaması:**
+  - `RAVNEX-Clip-V4.9-PLUS-COMPLETION-TEST.apk`: **`215,673,676 B` (`205.68 MiB`)**, SHA-256: **`f1bb9b9b63e0aa081bb824d23638dc5993ee6a284f69ff7170d25f55007dd908`**
+  - `aapt2`: `com.ravnex.clip` · `versionCode='54'` · `versionName='4.9.2'` · `arm64-v8a / armeabi-v7a / x86_64`
+  - `apksigner verify`: `Verifies` (v2), Signer #1 SHA-256: `d8bb97d34facaacdc37173fe77c135da2ee86111009ee9f8b42b5c7ed060e876`
+  - NDK `.so`: `lib/arm64-v8a/libravnex_whisper.so` (`2,794,192 B` ELF 64-bit ARM aarch64 stripped), `armeabi-v7a` (`2,034,644 B`), `x86_64` (`3,088,504 B`), `assets/models/lr_asd_talkset.onnx` (`3,367,201 B`), **`12/12` DEX sembolü FOUND**.
+  - Sıfırdan klonlama (`artifacts/v4.9-plus-completion-antigravity` @ `d88afae`): `sha256sum -c SHA256SUMS.txt` **`7/7 OK`**, `gh api` **`8/8` dosya** doğrulandı.
+
+## 3. V4.9.2 PASS / FAIL / BLOCKED / NOT TESTED Tablosu
+
+| Alan | Durum | Kanıt / Açıklama |
+|---|---|---|
+| **Alt 2 Kök Neden + Revizyon + Preset Koruma + Çakışma Çözücü** | **PASS (JVM + FFmpeg)** / **NOT DEVICE TESTED (GPU MP4)** | `V492CoreAlt2WebcamAndDirectorTest` (5/5) + FFmpeg `DELTA_Y=+202.0px` |
+| **Çevrimdışı `whisper.cpp` v1.9.6 JNI + Silero VAD v5.1.2 ONNX** | **PASS (NDK 3-ABI + Host Audio + JVM ONNX)** / **NOT DEVICE TESTED (POCO X8 Pro)** | `libravnex_whisper.so` APK içinde + JFK WAV transkripsiyon + `OrtSession` Silero ONNX |
+| **Resmi ML Kit GenAI SDK & Selfie Segmentation** | **PASS (Maven + Compile + DEX)** / **NOT DEVICE TESTED (Cihaz AICore/GPU)** | `12/12` DEX sembol; AICore yoksa sahte yanıt üretmeden dürüst durum bildirir |
+| **AI Hub Canlı Yönlendirme + Qwen + Hugging Face + Maskeleme** | **PASS (JVM + MockWebServer)** | `V492LocalAiAndHubCompletionTest` (0 kaçak çağrı, gizli maskeleme doğrulandı) |
+| **Bağımsız Filigran + 6 Şablonlu Kapak + 10 Senaryolu SEO** | **PASS (JVM)** / **NOT DEVICE TESTED (Canlı Dokunmatik/Kare)** | `V492UiSeoCoverWatermarkCompletionTest` (10/10 SEO QC + WCAG + altyazı kapalıyken filigran) |
+| **5 Sekmeli Mobil Arayüz + `LazyColumn` + 13 Dil + Opt-in P2** | **PASS (Compile + Lint + 13-Dil Eşitliği)** / **NOT DEVICE TESTED (POCO X8 Pro UI)** | `strings.xml == 74` korundu + 13 × 26 anahtar `strings_studio.xml` |
+| **YouTube OAuth 2.0 PKCE + `channels.list` + İlerlemeli Yükleme + L2 Round-Trip + Telemetri** | **PASS (JVM + MockWebServer)** / **BLOCKED_EXTERNAL (Canlı OAuth/Meta/TikTok)** | `V492SocialIntegrationsAndPerfTest` (4/4); sıfır gömülü gizli anahtar |
+| **Tam Derleme, Vital Lint, APK/NDK/DEX & GitHub Artifact** | **PASS (TEST APK)** / **BLOCKED_EXTERNAL (`RELEASE-FINAL` & Actions CI)** | `186/186` test, `d88afae` `7/7 OK`, aynı yükseltme sertifikası `d8bb97d3...` |
+
+---
+
 # RAVNEX Clip V4.9+ (4.9.1) — Autonomous AI Production Studio Doğrulama Raporu (6 Aralık 2026)
 
 > **Dürüst Genel Durum: `INCOMPLETE` (TEST APK Hazır — Fiziksel POCO X8 Pro, Canlı API & NDK/KVM Dışı Onay Bekleniyor).**

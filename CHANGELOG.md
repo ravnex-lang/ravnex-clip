@@ -1,5 +1,30 @@
 # CHANGELOG — RAVNEX Clip
 
+## [4.9.2] (V4.9+ Completion · versionCode 54) — 2026-12-06 (`feature/ravnex-clip-v4.9-plus-completion-antigravity`)
+**Autonomous AI Production Studio Tamamlama Sürümü (TEST APK — V4.5.2–V4.9.1 ile aynı imza sertifikasıyla yerinde yükseltme uyumlu; fiziksel POCO X8 Pro onayı bekleniyor)**
+
+### M0–M1: Alt 2 Kök Neden Çözümü, Revizyon Takibi & Çakışma Çözücü (`77a24b1`)
+- **Alt 2 (`LOWER_BOTTOM`) 6 Kök Neden Çözümü:** `SubtitleStyle.explicitPositionLock` eklendi; açıkça seçilen `Alt 2` artık `EditorialQualityGate` ve `resolveBurnedTextSafeStyle` tarafından sessizce yukarı (`Y=0.66/0.68`) taşınmıyor (otomatik `avoidEmbeddedSubtitles` test değişmezi korunarak). `ProductionPresetStore.applyPresetPreservingUserStyle` hazır preset seçiminde kullanıcı Alt 2, filigran ve manuel ROI ayarlarını korur.
+- **Revizyonlu MP4 Çıktıları & Galeri URI Eşitleme:** `ClipCandidate` üzerine `outputRevision`, `visualConfigFingerprint`, `effectiveSubtitlePositionSummary`, `savedGalleryRevision` ve `framingTelemetrySummary` eklendi (`JobHistoryStore` kalıcı); `reExportClip` benzersiz `_r{rev}_` dosya adı üretir, eski Galeri kopyasını silmeden `savedGalleryUri` alanını günceller; `MultiFormatClipPlayer` `(path, mtime, rev)` anahtarlamasıyla eski önbellek karesini göstermez; `markClipSavedGalleryUri` hem aktif hem geçmiş işleri günceller.
+- **Çakışma Algılayıcı & Birleştir/Böl Bütünlüğü:** `ExportConfig.detectConflictingSettings()` tek dokunuşla düzeltme önerileri üretir; `mergePendingCandidateWithNext` / `splitPendingCandidate` provenance/Part alanlarını yeniler.
+
+### M2: Gerçek Yerel Anahtarsız AI — `whisper.cpp` JNI, Silero VAD ONNX, ML Kit GenAI & AI Hub (`9cdec66`)
+- **Derli MIT `whisper.cpp v1.9.6` JNI (`libravnex_whisper.so`):** Android NDK `27.2.12479018` + CMake `3.22.1` ile 3 ABI (`arm64-v8a` `2.79 MB`, `armeabi-v7a` `2.03 MB`, `x86_64` `3.09 MB`) derlendi; `LocalWhisperEngine` (30 sn / 2 sn örtüşmeli parçalama, `finally { nativeFreeContext }` RAM tahliyesi, iptal desteği) `AsrPipeline` ve `ClipPipelineController` içine bağlandı; resmi SHA-256 doğrulamalı GGML ağırlıkları (`tiny-q5_1`, `base-q5_1`, `base-f16`) AI Merkezi'nden indirilir.
+- **Gerçek Silero VAD v5.1.2 ONNX Runtime:** `OnDeviceAudioVad` artık indirilen `silero_vad_v5.1.2.onnx` modelini gerçek `ai.onnxruntime.OrtSession` (`input`, `state [2,1,128]`, `sr`) ile çalıştırır ve `ClipPipelineController` ses başlangıç hizalamasını (`AudioAnalysisResult.vadBackend`) besler.
+- **Resmi Google ML Kit GenAI & AI Hub Canlı Bağlantı:** `MlKitGenAiEngine` (`genai-prompt:1.0.0-beta4`, `genai-summarization:1.0.0-beta1`, `genai-rewriting:1.0.0-beta1`) gerçek `checkStatus()`/`download()`/`generateContent()` uygular (sahte çevrimdışı LLM uydurmaz). `Provider.HUGGINGFACE` (`FREE_TIER`) ve `Provider.QWEN_DASHSCOPE` (`PAID_API`) eklendi; `AIOrchestrator.complete` içinde canlı `AiHubRouter.planRoute`, görsel modalite kapısı ve `PromptInjectionGuard.redactSecrets` zorunlu kılındı.
+
+### M3–M4: Bağımsız Filigran, ML Kit Kapak Tasarımcısı, 5 Sekmeli Mobil Arayüz, YouTube OAuth PKCE & Telemetri (`ed2de4a`)
+- **Bağımsız Marka & Filigran + Gerçek Video Kareli Önizleme:** Filigran ayarı Altyazı kartından çıkarılıp üst seviye bağımsız **Marka ve Filigran** kartına alındı (altyazı kapalıyken de çalışır); `WatermarkStudioDialog` gerçek video karesi + zaman kaydırıcı + mıknatıslı kılavuz + ince X/Y sürgüleri kazandı.
+- **6 Şablonlu Kapak Tasarımcısı (ML Kit Selfie Segmentation):** `CoverDesignEngine` 6 kategori şablonu (`PODCAST_TALK`, `EDUCATION_TECH`, `SPORTS_DYNAMIC` eklendi), `com.google.mlkit:segmentation-selfie:16.0.0-beta6` ile yüzü değiştirmeden arka plan yumuşatma/karartma ve WCAG 2.1 kontrast hesabı kazandı.
+- **5 Sekmeli Mobil Arayüz & 13 Dil:** `Stüdyo / Klipler / AI Merkezi / Yayın / Ayarlar` alt çubuğu, `CollapsibleSectionCard` aranabilir Stüdyo akordeonları, çakışma uyarı bandı, sabit alt Üret çubuğu, `LazyColumn` Klipler ekranı, 13 dilli `strings_studio.xml` (`strings.xml` 74 anahtar korundu), varsayılan KAPALI başlangıç animasyonu ve sessiz moda uyan tamamlanma sesi.
+- **Yayın Merkezi, YouTube OAuth 2.0 PKCE, L2 Manifesto & Performans Telemetrisi:** `PublishHubScreen`, `SocialOAuthManager` (`S256` PKCE, yapılandırılabilir Client ID, `ravnexclip://oauth/youtube`, yenileme, iptal, `channels.list?mine=true`), `SocialShareHub` akış ilerlemeli yükleme, `RavnexProjectManifestExporter.importManifestJson` round-trip doğrulama ve `PerformanceBenchmarkStore` (RAM, termal, önbellek isabeti, temiz JSON dışa aktarım).
+
+### Test & Derleme (`ed2de4a` / `d88afae`)
+- **186/186 JVM birim testi PASS** (`169` mevcut V1–V4.9.1 testi + `17` yeni V4.9.2 testi), x86_64 host `whisper.cpp v1.9.6` gerçek JFK ses transkripsiyonu, gerçek Silero VAD v5.1.2 ONNX çıkarımı, FFmpeg 9:16 1080×1920@60fps Alt vs Alt 2 (`+202.0px`) doğrulaması.
+- `assembleDebug`, `assembleRelease`, `lintVitalRelease`, `aapt2` (`versionCode=54`, `versionName=4.9.2`), `apksigner verify` (V4.5.2–V4.9.1 ile aynı sertifika `d8bb97d3...`), 3-ABI `libravnex_whisper.so`, `12/12` DEX sembol kontrolü ve GitHub `artifacts/v4.9-plus-completion-antigravity` (`d88afae`) `7/7 OK` yeniden indirme/birleştirme doğrulaması PASS.
+
+---
+
 ## [4.9.1] (V4.9+ · versionCode 53) — 2026-12-06 (`feature/ravnex-clip-v4.9-plus-antigravity`)
 **Autonomous AI Production Studio Güncellemesi (TEST APK — V4.5.2–V4.9.0 ile aynı imza sertifikasıyla yerinde yükseltme uyumlu; fiziksel POCO X8 Pro onayı bekleniyor)**
 
