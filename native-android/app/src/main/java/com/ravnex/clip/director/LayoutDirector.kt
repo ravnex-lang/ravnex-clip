@@ -353,11 +353,12 @@ object LayoutDirector {
             }
         }
 
-        // 4. Pre-render Director Plan Validator + V4.8 Opt-In Smart Emphasis Zoom + EditorialQualityGate:
+        // 4. Pre-render Director Plan Validator + V4.9+ Inter-Shot Layout Hysteresis + V4.8 Opt-In Smart Emphasis Zoom + EditorialQualityGate:
+        val (hystSegments, hystPoses) = suppressRapidInterShotLayoutChurn(allSegments, ensureMonotonicPoses(allPoses))
         val (validatedSegments, validatedPosesRaw) = validateAndSanitizePlan(
             shots = normalizedShots,
-            segments = allSegments,
-            poses = ensureMonotonicPoses(allPoses)
+            segments = hystSegments,
+            poses = hystPoses
         )
         val validatedPoses = applySmartEmphasisZoom(
             poses = validatedPosesRaw,
@@ -437,6 +438,7 @@ object LayoutDirector {
         )
         val metrics = baseMetrics.copy(
             detectedShotCount = normalizedShots.size,
+            sourceShotCount = normalizedShots.size,
             hardCutCount = hardCutCount,
             dissolveCount = dissolveCount,
             identitySwitchCount = totalIdentitySwitches,
@@ -457,7 +459,9 @@ object LayoutDirector {
             faceClipViolationsRepaired = qgReport.faceClipViolationsRepaired,
             unfitMultiSubjectIntervals = qgReport.unfitMultiSubjectIntervalsCount,
             sourceBlackBarDetected = hasBlackBars,
-            asdInferenceMs = totalAsdInferenceMs
+            asdInferenceMs = totalAsdInferenceMs,
+            faceCoverageAvailable = qgReport.faceCoverageAvailable && baseMetrics.totalFaceFrames > 0,
+            framingQualityBreakdownTr = qgReport.framingQualityBreakdownTr
         )
 
         val timeline = qgReport.timeline.copy(
@@ -724,12 +728,16 @@ object LayoutDirector {
         shotPreviousWebcamRoi: WebcamOverlayRoi? = null,
         spanDurUs: Long = 0L
     ): WebcamOverlayRoi? {
-        // 1. User per-source manual webcam ROI override (strictly scoped to matching source fingerprint!)
+        // 1. User per-source manual webcam ROI override (STRICTLY scoped to matching source fingerprint!)
         val manualRect = cropSettings.manualWebcamRoi
         if (manualRect != null && manualRect.width >= 0.06f && manualRect.height >= 0.06f) {
-            val fpMatches = cropSettings.manualRoiSourceFingerprint.isBlank() ||
-                obsSet.sourceFingerprint.isBlank() ||
-                cropSettings.manualRoiSourceFingerprint == obsSet.sourceFingerprint
+            val fpMatches = if (obsSet.sourceFingerprint.isNotBlank()) {
+                cropSettings.manualRoiSourceFingerprint.isNotBlank() &&
+                    cropSettings.manualRoiSourceFingerprint == obsSet.sourceFingerprint
+            } else {
+                // Allow headless unit tests that construct ClipObservationSet without a fingerprint
+                cropSettings.manualRoiSourceFingerprint.isBlank()
+            }
             if (fpMatches) {
                 val facesInRoi = spanObs.flatMap { it.faces }.filter { f ->
                     f.normX in manualRect.left..(manualRect.left + manualRect.width) &&
@@ -1574,11 +1582,13 @@ object LayoutDirector {
                 }
 
                 val manualGameRect = cropSettings.manualGameRoi?.takeIf { r ->
-                    r.width >= 0.20f && r.height >= 0.20f && (
-                        cropSettings.manualRoiSourceFingerprint.isBlank() ||
-                            obsSet.sourceFingerprint.isBlank() ||
+                    val fpMatches = if (obsSet.sourceFingerprint.isNotBlank()) {
+                        cropSettings.manualRoiSourceFingerprint.isNotBlank() &&
                             cropSettings.manualRoiSourceFingerprint == obsSet.sourceFingerprint
-                        )
+                    } else {
+                        cropSettings.manualRoiSourceFingerprint.isBlank()
+                    }
+                    r.width >= 0.20f && r.height >= 0.20f && fpMatches
                 }
                 val panelStyle = cropSettings.gamingPanelStyle
 
@@ -2643,6 +2653,59 @@ object LayoutDirector {
             spanStart = spanEnd
         }
         return out
+    }
+
+    /**
+     * V4.9+ Bug E: Inter-shot layout-switch hysteresis.
+     * Eliminates distracting rapid layout-mode flip-flops (e.g., 13 switches in 31.9s between FACE_TRACK,
+     * OBJECT_TRACK, and BLUR_BG across brief < 1.35s micro-shots sandwiched between identical surrounding layouts)
+     * while strictly preserving real sustained mode shifts, explicit GAMING_FACECAM, and STEP_HOLD cut boundaries!
+     */
+    internal fun suppressRapidInterShotLayoutChurn(
+        segments: List<LayoutSegment>,
+        poses: List<CropPose>,
+        minSwitchHoldUs: Long = 1_350_000L
+    ): Pair<List<LayoutSegment>, List<CropPose>> {
+        if (segments.size < 3 || poses.isEmpty()) return segments to poses
+        val outSegs = segments.toMutableList()
+        val outPoses = poses.toMutableList()
+
+        for (i in 1 until outSegs.lastIndex) {
+            val prev = outSegs[i - 1]
+            val cur = outSegs[i]
+            val next = outSegs[i + 1]
+            val durUs = (cur.endPtsUs - cur.startPtsUs).coerceAtLeast(0L)
+            val isSandwichFlipFlop = durUs < minSwitchHoldUs &&
+                prev.layout == next.layout &&
+                cur.layout != prev.layout &&
+                cur.layout != CropMode.GAMING_FACECAM &&
+                prev.layout != CropMode.GAMING_FACECAM &&
+                cur.layout != CropMode.SPLIT_SCREEN &&
+                prev.layout != CropMode.SPLIT_SCREEN
+            if (isSandwichFlipFlop) {
+                // Keep framing safe inside the suppressed micro-shot while stabilizing the active layout mode
+                val mergedSeg = cur.copy(
+                    layout = prev.layout,
+                    splitStackedVertical = prev.splitStackedVertical,
+                    blurForegroundBox = if (prev.layout == CropMode.BLUR_BG) prev.blurForegroundBox else null,
+                    sharpAreaRatio = if (prev.layout == CropMode.BLUR_BG) prev.sharpAreaRatio else 1f,
+                    reason = "${cur.reason} [histerezis: <1.35sn salınım önlendi]"
+                )
+                outSegs[i] = mergedSeg
+                for (k in outPoses.indices) {
+                    val p = outPoses[k]
+                    if (p.layoutId == cur.layoutId) {
+                        outPoses[k] = p.copy(
+                            activeMode = prev.layout,
+                            splitStackedVertical = prev.splitStackedVertical,
+                            sharpAreaRatio = mergedSeg.sharpAreaRatio,
+                            decisionReason = "${p.decisionReason} [histerezis]"
+                        )
+                    }
+                }
+            }
+        }
+        return outSegs to outPoses
     }
 
     private fun resolveDominantMode(segments: List<LayoutSegment>, requested: CropMode): CropMode {

@@ -105,10 +105,16 @@ fun StudioScreen(
     }
     var showShortConfirmDialog by remember { mutableStateOf(false) }
     var showHelpDialog by remember { mutableStateOf(false) }
+    var showManualRoiDialog by remember { mutableStateOf(false) }
     var showAsrSrtPaste by remember { mutableStateOf(false) }
     var asrSrtDraft by remember { mutableStateOf("") }
     var multiFormatEnabled by remember { mutableStateOf(cfg.outputAspectRatios.size > 1) }
     var selectedSubtitleCategory by remember { mutableStateOf("Tümü") }
+
+    val manualRoiMatchesCurrentSource = state.source != null &&
+        cfg.cropSettings.manualWebcamRoi != null &&
+        cfg.cropSettings.manualRoiSourceFingerprint.isNotBlank() &&
+        cfg.cropSettings.manualRoiSourceFingerprint == state.source.fingerprint
 
     fun launchGeneration(allowOutOfRangeShort: Boolean = false) {
         ClipPipelineController.generateClips(
@@ -117,6 +123,23 @@ fun StudioScreen(
         ) { clips ->
             if (clips.isNotEmpty()) onNavigateToClips()
         }
+    }
+
+    if (showManualRoiDialog && state.source != null) {
+        ManualRoiPickerDialog(
+            source = state.source,
+            initialWebcamRoi = if (manualRoiMatchesCurrentSource) cfg.cropSettings.manualWebcamRoi else null,
+            initialGameRoi = if (manualRoiMatchesCurrentSource) cfg.cropSettings.manualGameRoi else null,
+            onDismiss = { showManualRoiDialog = false },
+            onSave = { camRoi, gameRoi ->
+                showManualRoiDialog = false
+                ClipPipelineController.setManualRoiForCurrentSource(camRoi, gameRoi)
+                ClipPipelineController.postToast(
+                    if (camRoi != null) "Manuel Webcam ROI bu video için kaydedildi ✓"
+                    else "Manuel ROI temizlendi — otomatik algılama aktif"
+                )
+            }
+        )
     }
 
     if (showHelpDialog) {
@@ -224,9 +247,9 @@ fun StudioScreen(
                         color = RavnexColors.TextSecondary,
                         fontSize = 11.sp
                     )
-                    state.pendingReviewCandidates.forEach { cand ->
+                    state.pendingReviewCandidates.forEachIndexed { idx, cand ->
                         val isChecked = cand.id in selectedIds
-                        Row(
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(8.dp))
@@ -235,22 +258,42 @@ fun StudioScreen(
                                     selectedIds = if (isChecked) selectedIds - cand.id else selectedIds + cand.id
                                 }
                                 .padding(8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            Text(if (isChecked) "☑" else "☐", color = if (isChecked) RavnexColors.Accent else RavnexColors.TextSecondary, fontSize = 16.sp)
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    "${cand.resolvedPartLabel?.let { "$it · " } ?: ""}${cand.title} [${cand.aspectRatio.shortLabel}]",
-                                    color = RavnexColors.TextPrimary,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                                Text(
-                                    "${formatMs(cand.startMs)} → ${formatMs(cand.endMs)} (${"%.0f".format(cand.durationMs / 1000.0)} sn) · %${cand.score.toInt()}",
-                                    color = RavnexColors.TextSecondary,
-                                    fontSize = 10.sp
-                                )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(if (isChecked) "☑" else "☐", color = if (isChecked) RavnexColors.Accent else RavnexColors.TextSecondary, fontSize = 16.sp)
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        "${cand.resolvedPartLabel?.let { "$it · " } ?: ""}${cand.title} [${cand.aspectRatio.shortLabel}]",
+                                        color = RavnexColors.TextPrimary,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Text(
+                                        "${formatMs(cand.startMs)} → ${formatMs(cand.endMs)} (${"%.0f".format(cand.durationMs / 1000.0)} sn) · %${cand.score.toInt()}",
+                                        color = RavnexColors.TextSecondary,
+                                        fontSize = 10.sp
+                                    )
+                                }
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                if (idx < state.pendingReviewCandidates.lastIndex) {
+                                    OutlinedButton(
+                                        onClick = { ClipPipelineController.mergePendingCandidateWithNext(idx) },
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                        modifier = Modifier.height(28.dp)
+                                    ) { Text("Sonrakiyle Birleştir", fontSize = 10.sp, color = RavnexColors.Purple) }
+                                }
+                                if (cand.durationMs >= cfg.minDurationSec * 2000L) {
+                                    OutlinedButton(
+                                        onClick = { ClipPipelineController.splitPendingCandidate(idx) },
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                        modifier = Modifier.height(28.dp)
+                                    ) { Text("İkiye Böl", fontSize = 10.sp, color = RavnexColors.Warning) }
+                                }
                             }
                         }
                     }
@@ -991,8 +1034,24 @@ fun StudioScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(modifier = Modifier.weight(1f)) {
+                    Text("Ardışık İlgili Klipleri Birleştir", color = RavnexColors.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                    Text("Aynı olayı anlatan ardışık bölümleri maksimum süre (${cfg.maxDurationSec} sn) içinde tek bütünlüklü klipte toplar.", color = RavnexColors.TextSecondary, fontSize = 11.sp)
+                }
+                Switch(
+                    checked = cfg.mergeAdjacentRelatedClips,
+                    onCheckedChange = { on -> ClipPipelineController.updateConfig { it.copy(mergeAdjacentRelatedClips = on) } },
+                    colors = SwitchDefaults.colors(checkedTrackColor = RavnexColors.Accent)
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
                     Text("Render Öncesi Aday Önizleme", color = RavnexColors.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                    Text("Varsayılan kapalı (tek dokunuşla üretim). Açılırsa kodlamadan önce aday klipleri onaylarsınız.", color = RavnexColors.TextSecondary, fontSize = 11.sp)
+                    Text("Varsayılan kapalı (tek dokunuşla üretim). Açılırsa kodlamadan önce aday klipleri onaylayıp birleştirebilir/bölebilirsiniz.", color = RavnexColors.TextSecondary, fontSize = 11.sp)
                 }
                 Switch(
                     checked = cfg.reviewCandidatesBeforeRender,
@@ -1277,6 +1336,22 @@ fun StudioScreen(
                         valueRange = 0.22f..0.42f,
                         onValueChange = { v -> ClipPipelineController.updateConfig { it.copy(cropSettings = it.cropSettings.copy(webcamScaleFraction = v)) } }
                     )
+                    Spacer(Modifier.height(6.dp))
+                    OutlinedButton(
+                        enabled = state.source != null && !state.isBusy,
+                        onClick = { showManualRoiDialog = true },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = when {
+                                state.source == null -> "Manuel Webcam / Oyun ROI Seç (Önce video seçin)"
+                                manualRoiMatchesCurrentSource -> "Manuel Webcam / Oyun ROI Aktif ✓ — Düzenle"
+                                else -> "Manuel Webcam / Oyun ROI İşaretle (Kare Üzerinden)"
+                            },
+                            fontSize = 11.sp,
+                            color = if (manualRoiMatchesCurrentSource) RavnexColors.Success else RavnexColors.Accent
+                        )
+                    }
                 }
 
                 Spacer(Modifier.height(8.dp))
@@ -1916,7 +1991,9 @@ fun StudioScreen(
                         asdBackendUsed = state.asdBackendUsed,
                         analysisEvidenceSummary = state.analysisEvidenceSummary,
                         detectedSpeakerCount = state.detectedSpeakerCount,
-                        hasAnalysis = true
+                        hasAnalysis = true,
+                        manualRoiActive = manualRoiMatchesCurrentSource,
+                        onOpenManualRoiPicker = if (state.source != null) ({ showManualRoiDialog = true }) else null
                     )
                 }
             }

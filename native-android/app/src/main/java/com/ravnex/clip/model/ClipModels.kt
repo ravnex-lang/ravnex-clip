@@ -621,7 +621,13 @@ data class CropQualityMetrics(
     val faceClipViolationsRepaired: Int = 0,
     val unfitMultiSubjectIntervals: Int = 0,
     val sourceBlackBarDetected: Boolean = false,
-    val asdInferenceMs: Long = 0L
+    val asdInferenceMs: Long = 0L,
+    /** V4.9+ Honest flag: false when 0 faces were detected so UI shows N/A instead of misleading 100%! */
+    val faceCoverageAvailable: Boolean = totalFaceFrames > 0,
+    /** V4.9+ Raw source shot cuts separated clearly from director layout mode switches. */
+    val sourceShotCount: Int = detectedShotCount,
+    /** V4.9+ Explainable quality score breakdown shown honestly in Clips telemetry. */
+    val framingQualityBreakdownTr: String = ""
 )
 
 data class NormalizedCropRect(
@@ -834,9 +840,48 @@ enum class WatermarkCorner(val id: String, val labelTr: String) {
     }
 }
 
+/** V4.9+ Watermark Studio content mode (TEXT, transparent PNG LOGO, or TEXT_AND_LOGO). */
+enum class WatermarkContentType(val id: String, val labelTr: String) {
+    TEXT("text", "Metin / @Kanal"),
+    LOGO("logo", "Logo (PNG)"),
+    TEXT_AND_LOGO("text_logo", "Logo + Metin");
+
+    companion object {
+        fun fromIdOrName(value: String?): WatermarkContentType =
+            entries.firstOrNull { it.id.equals(value, ignoreCase = true) || it.name.equals(value, ignoreCase = true) }
+                ?: TEXT
+    }
+}
+
+/** V4.9+ 9-point (3x3) Watermark anchor preset grid (maps cleanly from legacy 4 corners too). */
+enum class WatermarkAnchor9(val id: String, val labelTr: String, val normX: Float, val normY: Float) {
+    TOP_LEFT("top_left", "Sol Üst", 0.06f, 0.07f),
+    TOP_CENTER("top_center", "Üst Orta", 0.50f, 0.07f),
+    TOP_RIGHT("top_right", "Sağ Üst", 0.94f, 0.07f),
+    MIDDLE_LEFT("middle_left", "Sol Orta", 0.06f, 0.50f),
+    CENTER("center", "Merkez", 0.50f, 0.50f),
+    MIDDLE_RIGHT("middle_right", "Sağ Orta", 0.94f, 0.50f),
+    BOTTOM_LEFT("bottom_left", "Sol Alt", 0.06f, 0.92f),
+    BOTTOM_CENTER("bottom_center", "Alt Orta", 0.50f, 0.92f),
+    BOTTOM_RIGHT("bottom_right", "Sağ Alt", 0.94f, 0.92f);
+
+    companion object {
+        fun fromCorner(corner: WatermarkCorner): WatermarkAnchor9 = when (corner) {
+            WatermarkCorner.TOP_LEFT -> TOP_LEFT
+            WatermarkCorner.TOP_RIGHT -> TOP_RIGHT
+            WatermarkCorner.BOTTOM_LEFT -> BOTTOM_LEFT
+            WatermarkCorner.BOTTOM_RIGHT -> BOTTOM_RIGHT
+        }
+
+        fun fromIdOrName(value: String?): WatermarkAnchor9 =
+            entries.firstOrNull { it.id.equals(value, ignoreCase = true) || it.name.equals(value, ignoreCase = true) }
+                ?: TOP_RIGHT
+    }
+}
+
 /**
- * V4.9 Optional user-customizable transparent personal watermark (e.g., "@kanal" or user handle).
- * Strictly OFF by default (`enabled = false`, `text = ""`); when disabled or blank, ZERO pixels are drawn!
+ * V4.9 / V4.9+ Optional user-customizable transparent personal Watermark & Brand Studio.
+ * Strictly OFF by default (`enabled = false`, `text = ""`, `logoFilePath = ""`); when disabled or empty, ZERO pixels are drawn!
  */
 data class PersonalWatermarkConfig(
     val enabled: Boolean = false,
@@ -844,24 +889,75 @@ data class PersonalWatermarkConfig(
     val corner: WatermarkCorner = WatermarkCorner.TOP_RIGHT,
     /** Relative text scale [0.75..1.40] around clean subtle 28px@1080p base. */
     val sizeScale: Float = 1.0f,
-    /** Transparent opacity [0.10..0.40] (default 0.22 = 22% subtle non-intrusive watermark). */
+    /** Transparent opacity [0.00..1.00] (default 0.22 = 22% subtle non-intrusive watermark; legacy range 0.10..0.40 preserved). */
     val opacity: Float = 0.22f,
     /** Watermark RGB color (default clean white; alpha is strictly controlled by [opacity]). */
     val colorArgb: Int = Color.WHITE,
-    val shadowEnabled: Boolean = true
+    val shadowEnabled: Boolean = true,
+    /** V4.9+ Watermark Studio: TEXT / LOGO (PNG) / TEXT_AND_LOGO. */
+    val contentType: WatermarkContentType = WatermarkContentType.TEXT,
+    /** V4.9+ Safe internal local copy of user-selected PNG transparent logo. */
+    val logoFilePath: String = "",
+    /** V4.9+ Optional 9-point anchor override (null = derive directly from legacy [corner]). */
+    val anchor9: WatermarkAnchor9? = null,
+    /** V4.9+ Free normalized drag position override (`[0.04..0.96]`). */
+    val useCustomPosition: Boolean = false,
+    val customNormX: Float = 0.86f,
+    val customNormY: Float = 0.08f,
+    /** V4.9+ Rotation angle in degrees (`[-45f..45f]`). */
+    val rotationDeg: Float = 0f,
+    /** V4.9+ Optional font family and outline stroke. */
+    val fontFamily: SubtitleFontFamily = SubtitleFontFamily.SANS_MEDIUM,
+    val outlineEnabled: Boolean = false,
+    val outlineColorArgb: Int = Color.BLACK,
+    /** V4.9+ Relative PNG logo scale (`[0.50..2.00]`, aspect ratio strictly locked). */
+    val logoScale: Float = 1.0f,
+    /** V4.9+ Optional time-window visibility in clip-local ms (null = full clip duration). */
+    val timeStartMs: Long? = null,
+    val timeEndMs: Long? = null,
+    /** V4.9+ Optional subtle fade-in/out duration in ms (`[0..1500]`, default 0 = static). */
+    val fadeDurationMs: Long = 0L
 ) {
     companion object {
         const val MAX_TEXT_LENGTH = 32
         const val MIN_OPACITY = 0.10f
         const val MAX_OPACITY = 0.40f
+        const val STUDIO_MIN_OPACITY = 0.0f
+        const val STUDIO_MAX_OPACITY = 1.0f
         const val DEFAULT_OPACITY = 0.22f
     }
 
     val sanitizedText: String
         get() = text.replace(Regex("[\\r\\n\\t]+"), " ").trim().take(MAX_TEXT_LENGTH)
 
+    val hasValidLogo: Boolean
+        get() = logoFilePath.isNotBlank() && java.io.File(logoFilePath).let { it.isFile && it.length() > 32L }
+
+    val resolvedAnchor9: WatermarkAnchor9
+        get() = anchor9 ?: WatermarkAnchor9.fromCorner(corner)
+
     val isEffectivelyActive: Boolean
-        get() = enabled && sanitizedText.isNotEmpty()
+        get() {
+            if (!enabled || opacity <= 0.005f) return false
+            return when (contentType) {
+                WatermarkContentType.TEXT -> sanitizedText.isNotEmpty()
+                WatermarkContentType.LOGO -> hasValidLogo
+                WatermarkContentType.TEXT_AND_LOGO -> sanitizedText.isNotEmpty() || hasValidLogo
+            }
+        }
+
+    /** Computes time-window + fade alpha multiplier `[0..1]` for [clipTimeMs] inside [clipDurationMs]. */
+    fun temporalAlphaAt(clipTimeMs: Long, clipDurationMs: Long): Float {
+        if (!isEffectivelyActive) return 0f
+        val start = (timeStartMs ?: 0L).coerceAtLeast(0L)
+        val end = (timeEndMs ?: clipDurationMs.coerceAtLeast(start + 1L)).coerceAtLeast(start + 1L)
+        if (clipTimeMs < start || clipTimeMs > end) return 0f
+        val fade = fadeDurationMs.coerceIn(0L, 1_500L)
+        if (fade <= 0L) return 1f
+        val inFactor = ((clipTimeMs - start).toFloat() / fade.toFloat()).coerceIn(0f, 1f)
+        val outFactor = ((end - clipTimeMs).toFloat() / fade.toFloat()).coerceIn(0f, 1f)
+        return minOf(inFactor, outFactor)
+    }
 }
 
 data class SubtitleStyle(
@@ -1227,7 +1323,13 @@ data class SeoPackage(
     val hookSuggestion: String,
     /** Always clearly marked as heuristic/AI estimate, NEVER real platform trend data or guaranteed views. */
     val estimatedRetentionLabel: String,
-    val generatedBy: String
+    val generatedBy: String,
+    /** V4.9+ Provenance & QC metadata (zero breaking changes to legacy JSON). */
+    val clipId: String = "",
+    val brandProfileId: String = "default",
+    val qcPassed: Boolean = true,
+    val qcNotes: List<String> = emptyList(),
+    val trendResearchNote: String = "Trend araştırması yapılmadı"
 )
 
 enum class ClipStatus {
@@ -1399,7 +1501,15 @@ data class ExportConfig(
     /** V4.6 Optional Part badge burned onto video top-left (default OFF — never forced). */
     val burnPartBadgeOnVideo: Boolean = false,
     /** V4.6 Optional candidate review before GPU render (default OFF — 1-tap instant production preserved). */
-    val reviewCandidatesBeforeRender: Boolean = false
+    val reviewCandidatesBeforeRender: Boolean = false,
+    /** V4.9+ Bug D: Merge consecutive related clips within maxDurationSec instead of splitting one narrative. */
+    val mergeAdjacentRelatedClips: Boolean = true,
+    /** V4.9+ §06 AI Hub execution policy (local_only / free_cloud_allowed / hybrid). */
+    val aiExecutionPolicyId: String = "hybrid",
+    /** V4.9+ §09 Active creator brand profile ID (isolated tone, forbidden words, cover & watermark defaults). */
+    val activeBrandProfileId: String = "default",
+    /** V4.9+ §12 Social auto-publish guard: STRICTLY OFF by default (requires explicit per-item approval). */
+    val autoPublishEnabled: Boolean = false
 ) {
     val primaryAspectRatio: VideoAspectRatio
         get() = outputAspectRatios.firstOrNull() ?: VideoAspectRatio.VERTICAL_9_16

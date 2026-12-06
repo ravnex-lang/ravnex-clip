@@ -163,6 +163,112 @@ object HighlightSelectionMath {
     }
 
     /**
+     * V4.9+ Bug D / §05 Adjacent Related Clip Merger:
+     * Merges consecutive related clips (e.g. 20s + 25s -> ~45s within maxSec = 60s) into ONE complete,
+     * coherent narrative clip instead of fragmenting one story into broken pieces.
+     *
+     * Strict hard invariants:
+     *  - NEVER exceeds `maxSec * 1000L` (e.g. `maxSec = 30` strictly forbids merging 20s + 25s!).
+     *  - NEVER merges across gaps larger than `maxGapMs` (default 3.2s) or across excluded ranges.
+     *  - NEVER exceeds `sourceDurationMs` or invents artificial filler clips when count decreases.
+     */
+    fun mergeAdjacentRelatedSegments(
+        segments: List<RawHighlightSegment>,
+        cues: List<SubtitleCue>,
+        minSec: Int,
+        maxSec: Int,
+        sourceDurationMs: Long,
+        excludedRanges: List<Pair<Long, Long>> = emptyList(),
+        maxGapMs: Long = 3_200L
+    ): List<RawHighlightSegment> {
+        if (segments.size <= 1) return segments
+        val hardMinMs = (minSec * 1000L).coerceAtLeast(3_000L)
+        val hardMaxMs = (maxSec * 1000L).coerceAtLeast(hardMinMs)
+        val safeDur = sourceDurationMs.coerceAtLeast(1_000L)
+        val sorted = segments.sortedBy { it.startMs }
+        val result = mutableListOf<RawHighlightSegment>()
+        var current = sorted.first()
+
+        for (i in 1 until sorted.size) {
+            val next = sorted[i]
+            val gapMs = next.startMs - current.endMs
+            val mergedStart = current.startMs.coerceIn(0L, safeDur)
+            val mergedEnd = next.endMs.coerceIn(mergedStart, safeDur)
+            val mergedDur = mergedEnd - mergedStart
+
+            val withinDuration = mergedDur in hardMinMs..hardMaxMs
+            val gapClose = gapMs in -500L..maxGapMs
+            val exclusionClear = !ClipBoundaryValidator.overlapsAny(
+                mergedStart,
+                mergedEnd,
+                excludedRanges,
+                ClipBoundaryValidator.MAX_EXCLUSION_OVERLAP_RATIO
+            )
+            val shouldMerge = withinDuration && gapClose && exclusionClear &&
+                areAdjacentSegmentsRelated(current, next, cues, gapMs)
+
+            if (shouldMerge) {
+                val mergedScore = ((current.score + next.score) * 0.5f + 2.5f).coerceAtMost(98f)
+                val mergedReason = if (current.reason == next.reason) {
+                    "${current.reason} (ilgili ardışık bölüm bütünleştirildi)"
+                } else {
+                    "İlgili ardışık iki bölüm tek bütünlüklü anlatıda birleştirildi"
+                }
+                current = current.copy(
+                    endMs = mergedEnd,
+                    score = mergedScore,
+                    reason = mergedReason
+                )
+            } else {
+                result += current
+                current = next
+            }
+        }
+        result += current
+        return result
+    }
+
+    private fun areAdjacentSegmentsRelated(
+        a: RawHighlightSegment,
+        b: RawHighlightSegment,
+        cues: List<SubtitleCue>,
+        gapMs: Long
+    ): Boolean {
+        val cuesA = cues.filter { it.endMs > a.startMs && it.startMs < a.endMs }.sortedBy { it.startMs }
+        val cuesB = cues.filter { it.endMs > b.startMs && it.startMs < b.endMs }.sortedBy { it.startMs }
+        if (cuesA.isEmpty() || cuesB.isEmpty()) {
+            // Without transcript cues, only merge very tight continuous action segments (<= 1.0s gap)
+            return gapMs in -300L..1_000L
+        }
+        val tokensA = extractContentTokens(cuesA.joinToString(" ") { it.text })
+        val tokensB = extractContentTokens(cuesB.joinToString(" ") { it.text })
+        val sim = jaccard(tokensA, tokensB)
+        if (sim >= 0.14f) return true
+
+        val lastAText = cuesA.last().text.trim()
+        val firstBText = cuesB.first().text.trim()
+        val lastAChar = lastAText.lastOrNull()
+        val aEndedMidThought = lastAChar != null && lastAChar !in setOf('.', '!', '?', '…')
+        val firstBWord = firstBText.lowercase(TR_LOCALE)
+            .replace(Regex("[^a-zçğıöşü0-9\\s]"), " ")
+            .trim()
+            .substringBefore(' ')
+        val bContinuesThought = firstBWord in setOf(
+            "ve", "ama", "fakat", "ancak", "çünkü", "yani", "sonra", "ardından", "ayrıca",
+            "hatta", "üstelik", "böylece", "bu", "o", "işte", "and", "but", "so", "because", "then", "also"
+        )
+        if ((aEndedMidThought || bContinuesThought) && gapMs <= 2_600L) return true
+
+        // Continuous dialogue with minimal pause (<= 1.2s) and shared title topic or shared speaker
+        val sharedSpeaker = !cuesA.last().speakerLabel.isNullOrBlank() &&
+            cuesA.last().speakerLabel == cuesB.first().speakerLabel
+        if (gapMs <= 1_200L && (sharedSpeaker || jaccard(extractContentTokens(a.title), extractContentTokens(b.title)) >= 0.25f)) {
+            return true
+        }
+        return false
+    }
+
+    /**
      * V4.2 dead-air trimming + natural 100–300 ms breath buffers + sentence-boundary snapping:
      *  - Strips leading dead air (>600ms) & trailing silence (>800ms) while preserving 140ms lead-in and 220ms tail breath.
      *  - Respects `hasRealWordTimestamps` (does not aggressively sub-slice estimated word timings).
@@ -1116,6 +1222,7 @@ class HighlightAnalyzer(private val orchestrator: AIOrchestrator?) {
         workDir: java.io.File? = null,
         selectionStrategy: com.ravnex.clip.model.ClipSelectionStrategy = com.ravnex.clip.model.ClipSelectionStrategy.CLASSIC_BALANCED,
         precomputedAudio: AudioAnalysisResult? = null,
+        mergeAdjacentRelatedClips: Boolean = true,
         isCancelled: () -> Boolean = { false },
         onProgress: (Float, String, Boolean) -> Unit = { _, _, _ -> },
         onStatus: (String) -> Unit = {}
@@ -1163,7 +1270,7 @@ class HighlightAnalyzer(private val orchestrator: AIOrchestrator?) {
         }
 
         if (isCancelled()) throw java.util.concurrent.CancellationException("Highlight analysis cancelled")
-        val finalSegments = if (selectionStrategy == com.ravnex.clip.model.ClipSelectionStrategy.CHRONOLOGICAL_SERIES) {
+        val preMergeSegments = if (selectionStrategy == com.ravnex.clip.model.ClipSelectionStrategy.CHRONOLOGICAL_SERIES) {
             onStatus("Kaynak video doğal sınırlarda ardışık kronolojik bölümlere ayrılıyor…")
             onProgress(0.75f, "Ardışık kronolojik bölümler hesaplanıyor…", false)
             HighlightSelectionMath.selectContiguousChronologicalSeries(
@@ -1226,6 +1333,24 @@ class HighlightAnalyzer(private val orchestrator: AIOrchestrator?) {
             } else {
                 offlineSegments
             }
+        }
+
+        // V4.9+ Bug D: Merge consecutive related clips into ONE coherent narrative when strictly within [minSec..maxSec]
+        val finalSegments = if (
+            mergeAdjacentRelatedClips &&
+            selectionStrategy != com.ravnex.clip.model.ClipSelectionStrategy.CHRONOLOGICAL_SERIES &&
+            preMergeSegments.size > 1
+        ) {
+            HighlightSelectionMath.mergeAdjacentRelatedSegments(
+                segments = preMergeSegments,
+                cues = globalCues,
+                minSec = minSec,
+                maxSec = maxSec,
+                sourceDurationMs = durationMs,
+                excludedRanges = excludedRanges
+            )
+        } else {
+            preMergeSegments
         }
 
         onProgress(0.97f, "Klip sınırları doğrulanıyor…", false)

@@ -496,7 +496,26 @@ object ShotDetectorMath {
             idx++
         }
 
-        val sortedBoundaries = boundaries.sortedBy { it.ptsUs }
+        // V4.9+ Bug E: Consolidate spurious rapid-burst micro-cuts (< 450 ms) produced by gaming explosions/whips
+        // when the boundary isn't a high-confidence direct hard cut (keeps genuine deliberate cuts intact!).
+        val sortedRaw = boundaries.sortedBy { it.ptsUs }
+        val sortedBoundaries = mutableListOf<DetectedBoundary>()
+        for (b in sortedRaw) {
+            val prev = sortedBoundaries.lastOrNull()
+            if (prev != null) {
+                val gapUs = b.ptsUs - prev.ptsUs
+                val isBorderlineBurst = gapUs < 450_000L && b.type == TransitionType.HARD_CUT && b.confidence < 0.93f
+                if (isBorderlineBurst) {
+                    // Keep the stronger impulse inside the micro-burst window instead of emitting two rapid false cuts
+                    if (b.peakScore > prev.peakScore * 1.15f) {
+                        sortedBoundaries[sortedBoundaries.lastIndex] = b
+                    }
+                    continue
+                }
+            }
+            sortedBoundaries += b
+        }
+
         val shots = mutableListOf<Shot>()
         var curStartUs = frames.first().ptsUs
         var curType = TransitionType.START

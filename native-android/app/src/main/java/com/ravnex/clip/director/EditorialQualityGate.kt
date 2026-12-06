@@ -32,7 +32,11 @@ data class QualityGateReport(
     /** V4.8 Explicit separation of source-inherent limitations vs engine-detected defects. */
     val sourceDefects: List<String> = emptyList(),
     val engineDefects: List<String> = emptyList(),
-    val subtitleTimingIssuesCount: Int = 0
+    val subtitleTimingIssuesCount: Int = 0,
+    /** V4.9+ True ONLY when >= 1 living face frame was measured (false -> UI must display N/A, never 100%). */
+    val faceCoverageAvailable: Boolean = true,
+    /** V4.9+ Explainable quality score breakdown. */
+    val framingQualityBreakdownTr: String = ""
 )
 
 /**
@@ -413,16 +417,21 @@ object EditorialQualityGate {
                 if (ok) cleanlyFramedFaces++
             }
         }
-        val faceCoverage = if (measuredFaceFrames > 0) {
+        val faceCoverageAvailable = measuredFaceFrames > 0
+        val faceCoverage = if (faceCoverageAvailable) {
             cleanlyFramedFaces.toFloat() / measuredFaceFrames.toFloat()
-        } else 1f
+        } else 0f
 
-        // Compute normalized intra-shot jitter penalty
+        // Compute normalized intra-shot jitter penalty & layout-switch churn rate
         var smoothSteps = 0
         var sumSqDx = 0.0
+        var poseModeSwitches = 0
         for (i in 1 until mutablePoses.size) {
             val prev = mutablePoses[i - 1]
             val cur = mutablePoses[i]
+            if (cur.activeMode != prev.activeMode || cur.splitStackedVertical != prev.splitStackedVertical) {
+                poseModeSwitches++
+            }
             if (cur.interpolation != InterpolationMode.STEP_HOLD && cur.shotId == prev.shotId && cur.layoutId == prev.layoutId) {
                 val dx = (cur.centerX - prev.centerX).toDouble()
                 sumSqDx += dx * dx
@@ -433,12 +442,30 @@ object EditorialQualityGate {
         val stabilityScore = (1f - (jitterRms / 0.14f)).coerceIn(0.25f, 1f)
         val avgSharp = mutablePoses.map { it.sharpAreaRatio }.average().toFloat().coerceIn(0.4f, 1f)
         val unfitPenalty = (unfitMultiSubjectCount * 0.03f).coerceAtMost(0.20f)
-        val framingQuality = (
-            faceCoverage * 0.62f +
-                stabilityScore * 0.22f +
-                avgSharp * 0.16f -
-                unfitPenalty
-            ).coerceIn(0f, 1f)
+        val durSec = (clipDurationMs.coerceAtLeast(1_000L) / 1000f)
+        val switchRatePerSec = poseModeSwitches.toFloat() / durSec
+        val layoutChurnPenalty = if (poseModeSwitches >= 4 && switchRatePerSec > 0.15f) {
+            ((switchRatePerSec - 0.15f) * 0.65f + (poseModeSwitches - 3) * 0.02f).coerceIn(0f, 0.32f)
+        } else 0f
+        if (poseModeSwitches >= 6 && switchRatePerSec > 0.22f) {
+            warnings += "Yüksek düzen geçişi tespit edildi ($poseModeSwitches geçiş / ${"%.1f".format(durSec)} sn); sahne kararlılığı puanı düşürüldü."
+        }
+        val framingQuality = if (faceCoverageAvailable) {
+            (
+                faceCoverage * 0.60f +
+                    stabilityScore * 0.24f +
+                    avgSharp * 0.16f -
+                    unfitPenalty -
+                    layoutChurnPenalty
+                ).coerceIn(0f, 1f)
+        } else {
+            // 0 detected faces: NEVER pretend 100% face coverage! Score honestly from stability, active area, and switch discipline.
+            (
+                stabilityScore * 0.56f +
+                    avgSharp * 0.34f -
+                    layoutChurnPenalty
+                ).coerceIn(0.20f, 0.90f)
+        }
 
         // 6. Subtitle safe-zone check against gaming panel seam, HUD zones, AND detected embedded source subtitles
         var outSubStyle = subtitleStyle
@@ -536,6 +563,17 @@ object EditorialQualityGate {
             }
         }
 
+        val breakdownTr = buildString {
+            if (faceCoverageAvailable) {
+                append("Yüz %${(faceCoverage * 100f).toInt()} ($cleanlyFramedFaces/$measuredFaceFrames)")
+            } else {
+                append("Yüz N/A (0 yüz)")
+            }
+            append(" · Kararlılık %${(stabilityScore * 100f).toInt()}")
+            append(" · Net Alan %${(avgSharp * 100f).toInt()}")
+            if (poseModeSwitches > 0) append(" · $poseModeSwitches düzen geçişi")
+        }
+
         return QualityGateReport(
             passed = monotonicOk,
             repairsApplied = repairs,
@@ -554,7 +592,9 @@ object EditorialQualityGate {
             unfitMultiSubjectIntervalsCount = unfitMultiSubjectCount,
             sourceDefects = sourceDefects,
             engineDefects = engineDefects,
-            subtitleTimingIssuesCount = subtitleTimingIssues
+            subtitleTimingIssuesCount = subtitleTimingIssues,
+            faceCoverageAvailable = faceCoverageAvailable,
+            framingQualityBreakdownTr = breakdownTr
         )
     }
 

@@ -91,8 +91,21 @@ object SubtitleContextDisambiguator {
             hasContext && !hasAntiContext
         }
 
+        // V4.9+ Bug C fix: sanitize OCR terms separately from explicit user glossary so on-screen shouting words
+        // like "SADECE" or "HEMEN" can NEVER overwrite normal Turkish spoken words ("Sadece" -> "SADECE")!
+        val safeOcrTerms = ocrContextTerms
+            .map { it.trim() }
+            .filter { term ->
+                if (term.length < 2) return@filter false
+                if (com.ravnex.clip.seo.TurkishCasing.isCommonDictionaryWord(term)) return@filter false
+                val letters = term.filter { it.isLetter() }
+                val isAllUpper = letters.length >= 2 && letters.all { it.isUpperCase() }
+                !isAllUpper || com.ravnex.clip.seo.TurkishCasing.isLegitimateAllCapsToken(term)
+            }
+        val explicitUserSet = customGlossary.map { it.trim().lowercase() }.toSet()
+
         // Longest terms first so multi-word glossary entries (e.g. "Tor Browser") match cleanly before substrings
-        val combinedGlossary = (customGlossary + ocrContextTerms)
+        val combinedGlossary = (customGlossary + safeOcrTerms)
             .map { it.trim() }
             .filter { it.length >= 2 }
             .distinctBy { it.lowercase() }
@@ -108,14 +121,23 @@ object SubtitleContextDisambiguator {
                     text = replaced
                 }
             }
-            // Apply exact phonetic/casing corrections from explicit user/OCR glossary (single- & multi-word)
+            // Apply exact phonetic/casing corrections from explicit user / sanitized OCR glossary
             for (term in combinedGlossary) {
+                val isExplicitUser = term.lowercase() in explicitUserSet
                 if (term.length >= 3 || (' ' !in term && term.all { it.isUpperCase() })) {
                     val escaped = Regex.escape(term)
                     val pat = Regex("""\b$escaped(['’][a-zçğıöşü]+)?\b""", RegexOption.IGNORE_CASE)
                     val replaced = pat.replace(text) { m ->
+                        val matchedWord = m.value
                         val suffix = m.groupValues.getOrNull(1).orEmpty()
-                        term + suffix
+                        // Never turn a normal-cased word into ALL-CAPS unless explicitly requested by user or verified acronym!
+                        val termLetters = term.filter { it.isLetter() }
+                        val termAllUpper = termLetters.length >= 2 && termLetters.all { it.isUpperCase() }
+                        if (!isExplicitUser && termAllUpper && !com.ravnex.clip.seo.TurkishCasing.isLegitimateAllCapsToken(term)) {
+                            matchedWord
+                        } else {
+                            term + suffix
+                        }
                     }
                     if (replaced != text) {
                         correctionCount++

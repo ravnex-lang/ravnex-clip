@@ -26,7 +26,9 @@ fun AnalysisInfoPanel(
     asdBackendUsed: String?,
     analysisEvidenceSummary: String?,
     detectedSpeakerCount: Int,
-    hasAnalysis: Boolean
+    hasAnalysis: Boolean,
+    manualRoiActive: Boolean = false,
+    onOpenManualRoiPicker: (() -> Unit)? = null
 ) {
     Column(modifier = Modifier.fillMaxWidth()) {
         SectionCard(
@@ -54,7 +56,6 @@ fun AnalysisInfoPanel(
                     )
                 }
                 Spacer(Modifier.height(8.dp))
-                Spacer(Modifier.height(8.dp))
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -62,15 +63,33 @@ fun AnalysisInfoPanel(
                 ) {
                     Text("Webcam", color = RavnexColors.TextSecondary, fontSize = 12.sp, modifier = Modifier.width(110.dp))
                     Spacer(Modifier.width(8.dp))
-                    val camText = if (webcamDetected) "Algılandı" else "Algılanamadı"
-                    val camColor = if (webcamDetected) RavnexColors.Success else RavnexColors.TextSecondary
+                    val camText = when {
+                        manualRoiActive -> "Manuel ROI Aktif ✓"
+                        webcamDetected -> "Algılandı"
+                        else -> "Algılanamadı"
+                    }
+                    val camColor = if (webcamDetected || manualRoiActive) RavnexColors.Success else RavnexColors.Warning
                     Text(text = camText, color = camColor, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                    if (webcamDetected && webcamConfidence > 0f) {
+                    if (webcamDetected && !manualRoiActive && webcamConfidence > 0f) {
                         Spacer(Modifier.width(8.dp))
                         Text(
                             text = "(güven: ${"%.2f".format(webcamConfidence.coerceIn(0f, 1f))})",
                             color = RavnexColors.TextSecondary,
                             fontSize = 11.sp
+                        )
+                    }
+                }
+                if (onOpenManualRoiPicker != null) {
+                    Spacer(Modifier.height(6.dp))
+                    androidx.compose.material3.OutlinedButton(
+                        onClick = onOpenManualRoiPicker,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            if (manualRoiActive) "Manuel Webcam / Oyun ROI Düzenle"
+                            else "Webcam Algılanamadıysa Manuel ROI İşaretle",
+                            fontSize = 11.sp,
+                            color = RavnexColors.Accent
                         )
                     }
                 }

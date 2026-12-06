@@ -176,6 +176,7 @@ class AIOrchestrator(
     private val catalog: ModelCatalog = ModelCatalog(),
     private val http: OkHttpClient = ModelCatalog.defaultClient(),
     private val retryBackoffBaseMs: Long = 1_200L,
+    private val healthRegistry: ModelHealthRegistry = if (baseUrlOverrides.isNotEmpty()) ModelHealthRegistry() else ModelHealthRegistry.global,
     private val onStatus: (String) -> Unit = {},
     private val onRetryWait: (String?) -> Unit = {},
     private val onUsageEvent: (AiUsageEvent) -> Unit = {}
@@ -190,6 +191,7 @@ class AIOrchestrator(
         catalog: ModelCatalog = ModelCatalog(),
         http: OkHttpClient = ModelCatalog.defaultClient(),
         qualityProfileOverride: (() -> AiQualityProfile)? = null,
+        healthRegistry: ModelHealthRegistry = ModelHealthRegistry.global,
         onStatus: (String) -> Unit = {},
         onRetryWait: (String?) -> Unit = {},
         onUsageEvent: (AiUsageEvent) -> Unit = {}
@@ -204,6 +206,7 @@ class AIOrchestrator(
         qualityProfileProvider = qualityProfileOverride ?: { keys.getAiQualityProfile() },
         catalog = catalog,
         http = http,
+        healthRegistry = healthRegistry,
         onStatus = onStatus,
         onRetryWait = onRetryWait,
         onUsageEvent = onUsageEvent
@@ -350,6 +353,16 @@ class AIOrchestrator(
 
             modelLoop@ for (model in models.take(4)) {
                 checkNotCancelled()
+                val skip = healthRegistry.checkSkip(p, model, task)
+                if (skip.shouldSkip) {
+                    if (firstAttemptedModel == null) firstAttemptedModel = "${p.displayName} · $model"
+                    if (firstFailureReason == null) firstFailureReason = skip.reason
+                    errors += skip.reason
+                    if (skip.state == ModelHealthState.AUTH_INVALID || skip.state == ModelHealthState.NO_BALANCE) {
+                        break@modelLoop
+                    }
+                    continue@modelLoop
+                }
                 if (firstAttemptedModel == null) firstAttemptedModel = "${p.displayName} · $model"
                 onStatus("${p.displayName} · $model (${effectiveProfile.labelTr}) çalışıyor…")
                 try {
@@ -361,6 +374,7 @@ class AIOrchestrator(
                         }
                     }
                     if (text.isBlank()) throw ApiException(p, 502, "Boş model yanıtı")
+                    healthRegistry.recordSuccess(p, model, task)
                     onRetryWait(null)
                     val curLabel = "${p.displayName} · $model"
                     val wasFallback = firstAttemptedModel != null && firstAttemptedModel != curLabel
@@ -383,6 +397,7 @@ class AIOrchestrator(
                     val safeMsg = ModelCatalogParser.redactSecrets(e.message.orEmpty())
                     Log.w(TAG, "task=$task provider=${p.id} model=$model code=${e.code} detail=$safeMsg")
                     recordUsage(task, p, model, false, safeMsg.take(120))
+                    val healthRec = healthRegistry.recordHttpError(p, model, task, e.code, safeMsg, e.retryAfterSec)
                     if (firstFailureReason == null) firstFailureReason = "$model HTTP ${e.code}"
                     when (e.code) {
                         400, 404 -> {
@@ -399,7 +414,8 @@ class AIOrchestrator(
                         }
                         429 -> {
                             errors += safeMsg
-                            if (p == Provider.GEMINI || p == Provider.OPENROUTER) continue@modelLoop else break@modelLoop
+                            val hitDailyShared = healthRec.state == ModelHealthState.QUOTA_EXHAUSTED_429 && p == Provider.OPENROUTER
+                            if (!hitDailyShared && (p == Provider.GEMINI || p == Provider.OPENROUTER)) continue@modelLoop else break@modelLoop
                         }
                         else -> {
                             errors += safeMsg
@@ -522,6 +538,7 @@ class AIOrchestrator(
         }
 
         // Stage 1: Live /models catalog check (read-only, zero inference cost!)
+        healthRegistry.clearProvider(provider)
         val entry = try {
             catalog.invalidate(provider)
             catalog.getEntry(provider, key, base, forceRefresh = true)
@@ -675,11 +692,18 @@ class AIOrchestrator(
                     .ifEmpty { p.whisperFallbacks }
 
                 for (model in whisperModels) {
+                    val skip = healthRegistry.checkSkip(p, model, Task.TRANSCRIPTION)
+                    if (skip.shouldSkip) {
+                        errors += skip.reason
+                        if (skip.state == ModelHealthState.AUTH_INVALID || skip.state == ModelHealthState.NO_BALANCE) break
+                        continue
+                    }
                     try {
                         onStatus("ASR: ${p.displayName} · $model")
                         val raw = executeWithTransientRetry(p, model) {
                             callWhisper(p, base, key, model, chunk.file, language, mime)
                         }
+                        healthRegistry.recordSuccess(p, model, Task.TRANSCRIPTION)
                         val obj = runCatching { JSONObject(raw) }.getOrNull()
                         val detectedLang = obj?.optString("language")?.takeIf { it.isNotBlank() }
                             ?: if (language == "auto") "tr" else language
@@ -689,6 +713,7 @@ class AIOrchestrator(
                     } catch (e: ApiException) {
                         val safe = ModelCatalogParser.redactSecrets(e.message.orEmpty())
                         recordUsage(Task.TRANSCRIPTION, p, model, false, safe.take(120))
+                        healthRegistry.recordHttpError(p, model, Task.TRANSCRIPTION, e.code, safe, e.retryAfterSec)
                         errors += safe
                         if (e.code != 404 && e.code != 400) break
                     } catch (e: Exception) {
@@ -702,6 +727,12 @@ class AIOrchestrator(
                 val models = runCatching { catalog.chatModels(p, key, base, freeOnly = freeOnlyModeProvider()) }
                     .getOrDefault(p.chatFallbacks)
                 for (model in models.take(3)) {
+                    val skip = healthRegistry.checkSkip(p, model, Task.TRANSCRIPTION)
+                    if (skip.shouldSkip) {
+                        errors += skip.reason
+                        if (skip.state == ModelHealthState.AUTH_INVALID || skip.state == ModelHealthState.NO_BALANCE) break
+                        continue
+                    }
                     try {
                         if (chunk.file.length() > 16_000_000L) {
                             throw IllegalStateException("Ses parçası Gemini satır içi sınırından büyük (>16MB)")
@@ -723,12 +754,14 @@ class AIOrchestrator(
                         val raw = executeWithTransientRetry(p, model) {
                             callGemini(base, key, model, prompt, emptyList(), mime to b64)
                         }
+                        healthRegistry.recordSuccess(p, model, Task.TRANSCRIPTION)
                         val cues = SubtitleParser.parseLlmTranscriptJson(raw, chunk.actualAudioOriginMs)
                         recordUsage(Task.TRANSCRIPTION, p, model, true, "${cues.size} satır")
                         return TranscriptionResult(cues, p, model, if (language == "auto") "tr" else language)
                     } catch (e: ApiException) {
                         val safe = ModelCatalogParser.redactSecrets(e.message.orEmpty())
                         recordUsage(Task.TRANSCRIPTION, p, model, false, safe.take(120))
+                        healthRegistry.recordHttpError(p, model, Task.TRANSCRIPTION, e.code, safe, e.retryAfterSec)
                         errors += safe
                         if (e.code != 404 && e.code != 400) break
                     } catch (e: Exception) {
@@ -1286,12 +1319,19 @@ class AIOrchestrator(
             }
             for (model in models.take(3)) {
                 checkNotCancelled()
+                val skip = healthRegistry.checkSkip(Provider.GEMINI, model, Task.VISION)
+                if (skip.shouldSkip) {
+                    errors += skip.reason
+                    if (skip.state == ModelHealthState.AUTH_INVALID || skip.state == ModelHealthState.NO_BALANCE) break
+                    continue
+                }
                 onStatus("Gemini Video Input · $model (${if (useInline) "inline" else "Files API"})…")
                 try {
                     val text = executeWithTransientRetry(Provider.GEMINI, model) {
                         callGeminiWithVideo(base, key, model, prompt, segments, if (useInline) null else uploaded.map { it.second })
                     }
                     if (text.isBlank()) throw ApiException(Provider.GEMINI, 502, "Boş model yanıtı")
+                    healthRegistry.recordSuccess(Provider.GEMINI, model, Task.VISION)
                     recordUsage(Task.VISION, Provider.GEMINI, model, true, "OK video ${if (useInline) "inline" else "files_api"}")
                     return VideoCompletionResult(
                         ai = AIResult(text = text, provider = Provider.GEMINI, model = model, qualityProfile = profile),
@@ -1305,6 +1345,7 @@ class AIOrchestrator(
                 } catch (e: ApiException) {
                     val safe = ModelCatalogParser.redactSecrets(e.message.orEmpty())
                     recordUsage(Task.VISION, Provider.GEMINI, model, false, safe.take(120))
+                    healthRegistry.recordHttpError(Provider.GEMINI, model, Task.VISION, e.code, safe, e.retryAfterSec)
                     errors += safe
                     if (e.code in listOf(401, 402, 403)) break
                 }

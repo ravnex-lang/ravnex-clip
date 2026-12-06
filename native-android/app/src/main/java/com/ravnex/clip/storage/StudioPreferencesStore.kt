@@ -147,6 +147,11 @@ object StudioPreferencesStore {
         put("seriesPartNumberingEnabled", c.seriesPartNumberingEnabled)
         put("burnPartBadgeOnVideo", c.burnPartBadgeOnVideo)
         put("reviewCandidatesBeforeRender", c.reviewCandidatesBeforeRender)
+        put("v49PlusSchema", 1)
+        put("mergeAdjacentRelatedClips", c.mergeAdjacentRelatedClips)
+        put("aiExecutionPolicyId", c.aiExecutionPolicyId)
+        put("activeBrandProfileId", c.activeBrandProfileId)
+        put("autoPublishEnabled", c.autoPublishEnabled)
     }
 
     fun fromJson(o: JSONObject): ExportConfig {
@@ -246,7 +251,11 @@ object StudioPreferencesStore {
             clipSelectionStrategy = ClipSelectionStrategy.fromIdOrName(o.optString("clipSelectionStrategy", ClipSelectionStrategy.CLASSIC_BALANCED.id)),
             seriesPartNumberingEnabled = o.optBoolean("seriesPartNumberingEnabled", false),
             burnPartBadgeOnVideo = o.optBoolean("burnPartBadgeOnVideo", false),
-            reviewCandidatesBeforeRender = o.optBoolean("reviewCandidatesBeforeRender", false)
+            reviewCandidatesBeforeRender = o.optBoolean("reviewCandidatesBeforeRender", false),
+            mergeAdjacentRelatedClips = o.optBoolean("mergeAdjacentRelatedClips", true),
+            aiExecutionPolicyId = o.optString("aiExecutionPolicyId", "hybrid").ifBlank { "hybrid" },
+            activeBrandProfileId = o.optString("activeBrandProfileId", "default").ifBlank { "default" },
+            autoPublishEnabled = o.optBoolean("autoPublishEnabled", false)
         )
     }
 }

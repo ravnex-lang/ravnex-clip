@@ -2,6 +2,7 @@ package com.ravnex.clip.ui
 
 import android.net.Uri
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -24,10 +25,12 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -52,8 +55,13 @@ import com.ravnex.clip.model.ClipCandidate
 import com.ravnex.clip.model.ClipStatus
 import com.ravnex.clip.pipeline.ClipPipelineController
 import com.ravnex.clip.pipeline.PipelineState
+import com.ravnex.clip.storage.ClipBatchOperations
+import com.ravnex.clip.storage.ClipListFilter
+import com.ravnex.clip.storage.ClipListSort
 import com.ravnex.clip.storage.GallerySaver
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -65,7 +73,8 @@ import java.util.Locale
 @Composable
 fun ClipsScreen(
     state: PipelineState,
-    onGoToStudio: () -> Unit
+    onGoToStudio: () -> Unit,
+    onAddToPublishQueue: ((List<ClipCandidate>) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -73,17 +82,156 @@ fun ClipsScreen(
     var seoClip by remember { mutableStateOf<ClipCandidate?>(null) }
     var shareClip by remember { mutableStateOf<ClipCandidate?>(null) }
     var activePreviewId by remember { mutableStateOf<String?>(null) }
-    var batchBusy by remember { mutableStateOf(false) }
     var transferDialog by remember { mutableStateOf<Triple<EditorAppIntegration, File, TransferResult>?>(null) }
 
-    val readyClips = remember(state.clips) {
-        state.clips.filter { it.status == ClipStatus.READY && it.outputFile?.exists() == true }
+    // V4.9+ Bug B: Unified search, filter, sort, job-group collapse, and multi-selection state (Active + Past Jobs!)
+    var searchQuery by remember { mutableStateOf("") }
+    var filterMode by remember { mutableStateOf(ClipListFilter.ALL) }
+    var sortMode by remember { mutableStateOf(ClipListSort.NEWEST) }
+    var selectedClipIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var collapsedGroupIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+
+    var batchBusy by remember { mutableStateOf(false) }
+    var batchLabel by remember { mutableStateOf("") }
+    var batchDoneCount by remember { mutableIntStateOf(0) }
+    var batchTotalCount by remember { mutableIntStateOf(0) }
+    var batchJob by remember { mutableStateOf<Job?>(null) }
+    var pendingBatchDeleteIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+
+    val jobGroups = remember(state.activeJobId, state.clips, state.jobHistory, searchQuery, filterMode, sortMode) {
+        ClipBatchOperations.buildJobGroups(
+            activeJobId = state.activeJobId.orEmpty(),
+            activeClips = state.clips,
+            jobHistory = state.jobHistory,
+            searchQuery = searchQuery,
+            filter = filterMode,
+            sort = sortMode
+        )
     }
-    val olderJobs = remember(state.jobHistory, state.activeJobId) {
-        val currentIds = state.clips.map { it.id }.toSet()
-        state.jobHistory.filter { job ->
-            job.jobId != state.activeJobId && job.clips.any { it.id !in currentIds }
+    val allVisibleClips = remember(jobGroups) { jobGroups.flatMap { it.clips } }
+    val allVisibleIds = remember(allVisibleClips) { allVisibleClips.map { it.id }.toSet() }
+    val effectiveSelectedIds = remember(selectedClipIds, allVisibleIds) { selectedClipIds.intersect(allVisibleIds) }
+    val selectedClips = remember(allVisibleClips, effectiveSelectedIds) {
+        allVisibleClips.filter { it.id in effectiveSelectedIds }
+    }
+    val totalAllClips = remember(state.clips, state.jobHistory) {
+        ClipBatchOperations.totalDistinctClipCount(state.clips, state.jobHistory)
+    }
+
+    fun runBatchSaveToGallery(targetClips: List<ClipCandidate>, skipAlreadySaved: Boolean = true) {
+        if (batchBusy || targetClips.isEmpty()) return
+        val plan = ClipBatchOperations.planGalleryBatchSave(targetClips, skipAlreadySaved = skipAlreadySaved)
+        if (plan.toSave.isEmpty()) {
+            val msg = when {
+                plan.alreadySavedCount > 0 -> "${plan.alreadySavedCount} klip zaten Galeriye kaydedilmiş (tekrar kopya oluşturulmadı)."
+                else -> "Galeriye kaydedilebilir hazır MP4 klibi bulunamadı."
+            }
+            ClipPipelineController.postToast(msg)
+            return
         }
+        batchBusy = true
+        batchLabel = "Galeriye kaydediliyor…"
+        batchDoneCount = 0
+        batchTotalCount = plan.toSave.size
+        batchJob = scope.launch {
+            var savedOk = 0
+            var failed = 0
+            for (clip in plan.toSave) {
+                if (!isActive) break
+                val f = clip.outputFile
+                if (f != null && f.exists()) {
+                    val savedUri = withContext(Dispatchers.IO) {
+                        runCatching {
+                            GallerySaver.saveVideoToGallery(
+                                context,
+                                f,
+                                "${GallerySaver.clipBaseFileName(clip)}_${System.currentTimeMillis()}.mp4"
+                            )
+                        }.getOrNull()
+                    }
+                    if (savedUri != null) {
+                        ClipPipelineController.markClipSavedGalleryUri(context, clip.id, savedUri.toString())
+                        savedOk++
+                    } else {
+                        failed++
+                    }
+                } else {
+                    failed++
+                }
+                batchDoneCount++
+            }
+            val wasCancelled = !isActive
+            batchBusy = false
+            batchJob = null
+            val parts = mutableListOf("$savedOk yeni klip Galeri > Movies/RAVNEX Clip klasörüne kaydedildi ✓")
+            if (plan.alreadySavedCount > 0) parts += "${plan.alreadySavedCount} zaten galerideydi"
+            if (failed > 0) parts += "$failed başarısız"
+            if (wasCancelled) parts += "işlem iptal edildi"
+            ClipPipelineController.postToast(parts.joinToString(" · "))
+        }
+    }
+
+    fun runBatchZip(targetClips: List<ClipCandidate>) {
+        if (batchBusy) return
+        val ready = targetClips.filter { it.status == ClipStatus.READY && it.outputFile?.exists() == true }
+        if (ready.isEmpty()) {
+            ClipPipelineController.postToast("ZIP paketi için hazır MP4 klip seçilmedi.")
+            return
+        }
+        batchBusy = true
+        batchLabel = "ZIP paketi hazırlanıyor (${ready.size} klip)…"
+        batchDoneCount = 0
+        batchTotalCount = ready.size
+        batchJob = scope.launch {
+            val zip = withContext(Dispatchers.IO) {
+                runCatching { GallerySaver.createBundleZip(context, ready) }.getOrNull()
+            }
+            batchBusy = false
+            batchJob = null
+            if (zip != null) {
+                GallerySaver.shareFile(context, zip, "application/zip", "${ready.size} Klip ZIP Paketi (MP4+SRT+VTT+Kapak+SEO)")
+            } else {
+                ClipPipelineController.postToast("ZIP paketi oluşturulamadı.")
+            }
+        }
+    }
+
+    // Confirmation Dialog for Batch Delete (NEVER deletes gallery copies or source videos!)
+    if (pendingBatchDeleteIds.isNotEmpty()) {
+        val count = pendingBatchDeleteIds.size
+        AlertDialog(
+            onDismissRequest = { pendingBatchDeleteIds = emptySet() },
+            containerColor = RavnexColors.Surface,
+            title = { Text("Seçili $count Klibi Sil?", color = RavnexColors.Error, fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    "Uygulama içindeki seçili $count klip ve bunların uygulama içi MP4/kapak dosyaları silinecek.\n\n" +
+                        "• Galeri > Movies/RAVNEX Clip içine daha önce kaydettiğiniz kopyalar SİLİNMEZ.\n" +
+                        "• Kaynak videonuz, diğer işler, ayarlar ve API anahtarlarınız KORUNUR.",
+                    color = RavnexColors.TextSecondary,
+                    fontSize = 13.sp
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val toDelete = pendingBatchDeleteIds
+                        pendingBatchDeleteIds = emptySet()
+                        if (activePreviewId in toDelete) activePreviewId = null
+                        selectedClipIds = selectedClipIds - toDelete
+                        ClipPipelineController.deleteClipsBatch(context, toDelete) { removed ->
+                            ClipPipelineController.postToast("$removed klip uygulama arşivinden silindi (galeri kopyaları korundu).")
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = RavnexColors.Error)
+                ) { Text("$count Klibi Sil", fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = {
+                OutlinedButton(onClick = { pendingBatchDeleteIds = emptySet() }) {
+                    Text("Vazgeç", color = RavnexColors.TextPrimary)
+                }
+            }
+        )
     }
 
     editingClip?.let { clip ->
@@ -124,7 +272,6 @@ fun ClipsScreen(
         SocialShareSheet(clip = clip, onDismiss = { shareClip = null })
     }
 
-    // Honest External Editor Transfer Result Dialog (e.g. when Alight Motion build lacks direct video Intent receiver!)
     transferDialog?.let { (editor, file, result) ->
         AlertDialog(
             onDismissRequest = { transferDialog = null },
@@ -188,9 +335,23 @@ fun ClipsScreen(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        Text(com.ravnex.clip.i18n.appStr(com.ravnex.clip.R.string.clips_title), color = RavnexColors.TextPrimary, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                "${com.ravnex.clip.i18n.appStr(com.ravnex.clip.R.string.clips_title)} ($totalAllClips)",
+                color = RavnexColors.TextPrimary,
+                fontSize = 22.sp,
+                fontWeight = FontWeight.Bold
+            )
+            if (effectiveSelectedIds.isNotEmpty()) {
+                StatusPill("${effectiveSelectedIds.size} seçili", RavnexColors.Accent)
+            }
+        }
 
-        if (state.clips.isEmpty() && state.jobHistory.isEmpty()) {
+        if (totalAllClips == 0) {
             SectionCard(title = com.ravnex.clip.i18n.appStr(com.ravnex.clip.R.string.clips_empty_title)) {
                 Text(
                     "Stüdyo sekmesinden galeriden bir video seçip 'Otomatik Pro Üretimi Başlat' butonuna dokunun.",
@@ -206,64 +367,135 @@ fun ClipsScreen(
             return
         }
 
-        // Batch Save & Complete ZIP Package Bar
-        if (readyClips.isNotEmpty()) {
-            SectionCard(
-                title = "Toplu İşlemler (${readyClips.size} Hazır Klip)",
-                subtitle = "Tüm MP4 klipleri tek dokunuşla galeriye kaydedin veya MP4 + SRT + VTT + Kapak + SEO ZIP paketi oluşturun."
+        // V4.9+ Bug B: Unified Search, Filter, Sort & Selection Batch Toolbar (Active + ALL Past Jobs!)
+        SectionCard(
+            title = if (effectiveSelectedIds.isNotEmpty()) {
+                "Toplu İşlemler (${effectiveSelectedIds.size} Seçili Klip)"
+            } else {
+                "Toplu İşlemler & Arşiv Yönetimi (${allVisibleClips.size} Görünür / $totalAllClips Toplam)"
+            },
+            subtitle = "Hem aktif hem geçmiş işlerde çoklu seçimle Galeriye Kaydet, ZIP Oluştur, Yayın Kuyruğuna Ekle veya Toplu Sil."
+        ) {
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = { searchQuery = it },
+                label = { Text("Klip veya kaynak video ara…") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+            Spacer(Modifier.height(8.dp))
+            ChoiceChipRow(
+                items = ClipListFilter.entries,
+                selected = filterMode,
+                label = { it.labelTr },
+                onSelect = { filterMode = it }
+            )
+            Spacer(Modifier.height(6.dp))
+            ChoiceChipRow(
+                items = ClipListSort.entries,
+                selected = sortMode,
+                label = { "Sıra: ${it.labelTr}" },
+                onSelect = { sortMode = it }
+            )
+            Spacer(Modifier.height(8.dp))
+
+            // Select All / Clear Selection Row
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                OutlinedButton(
+                    onClick = { selectedClipIds = allVisibleIds },
+                    modifier = Modifier.weight(1f),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
+                ) {
+                    Text("Tümünü Seç (${allVisibleIds.size})", fontSize = 11.sp, color = RavnexColors.Accent)
+                }
+                OutlinedButton(
+                    enabled = effectiveSelectedIds.isNotEmpty(),
+                    onClick = { selectedClipIds = emptySet() },
+                    modifier = Modifier.weight(1f),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
+                ) {
+                    Text("Seçimi Temizle", fontSize = 11.sp, color = RavnexColors.TextSecondary)
+                }
+            }
+
+            if (batchBusy) {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "$batchLabel ($batchDoneCount/$batchTotalCount)",
+                    color = RavnexColors.Purple,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium
+                )
+                Spacer(Modifier.height(4.dp))
+                LinearProgressIndicator(
+                    progress = { if (batchTotalCount > 0) batchDoneCount.toFloat() / batchTotalCount.toFloat() else 0f },
+                    modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)),
+                    color = RavnexColors.Accent
+                )
+                Spacer(Modifier.height(6.dp))
+                OutlinedButton(
+                    onClick = {
+                        batchJob?.cancel()
+                        batchJob = null
+                        batchBusy = false
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) { Text("Toplu İşlemi İptal Et", color = RavnexColors.Error, fontSize = 11.sp) }
+            }
+
+            Spacer(Modifier.height(8.dp))
+            val actionTargets = if (selectedClips.isNotEmpty()) selectedClips else allVisibleClips
+            val targetTag = if (selectedClips.isNotEmpty()) "${selectedClips.size} Seçili" else "Tümü (${actionTargets.size})"
+
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth()
             ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                    Button(
-                        enabled = !batchBusy,
-                        shape = RoundedCornerShape(12.dp),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
-                        onClick = {
-                            batchBusy = true
-                            scope.launch {
-                                val saved = withContext(Dispatchers.IO) {
-                                    runCatching { GallerySaver.saveAllToGallery(context, readyClips) }.getOrDefault(0)
-                                }
-                                batchBusy = false
-                                ClipPipelineController.postToast("$saved klip Galeri > Movies/RAVNEX Clip klasörüne kaydedildi ✓")
-                            }
-                        },
-                        modifier = Modifier.weight(1f).heightIn(min = 46.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = RavnexColors.Accent)
-                    ) {
-                        Text(
-                            if (batchBusy) "Kaydediliyor…" else com.ravnex.clip.i18n.appStr(com.ravnex.clip.R.string.clips_save_all),
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1
-                        )
-                    }
+                Button(
+                    enabled = !batchBusy && actionTargets.any { it.status == ClipStatus.READY && it.outputFile?.exists() == true },
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                    onClick = { runBatchSaveToGallery(actionTargets, skipAlreadySaved = true) },
+                    colors = ButtonDefaults.buttonColors(containerColor = RavnexColors.Accent)
+                ) {
+                    Text("Galeriye Kaydet ($targetTag)", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                }
+
+                OutlinedButton(
+                    enabled = !batchBusy && actionTargets.any { it.status == ClipStatus.READY && it.outputFile?.exists() == true },
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                    onClick = { runBatchZip(actionTargets) }
+                ) {
+                    Text("ZIP Paketi ($targetTag)", fontSize = 11.sp, color = RavnexColors.TextPrimary)
+                }
+
+                if (onAddToPublishQueue != null) {
                     OutlinedButton(
-                        enabled = !batchBusy,
-                        shape = RoundedCornerShape(12.dp),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                        enabled = !batchBusy && actionTargets.any { it.status == ClipStatus.READY && it.outputFile?.exists() == true },
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                         onClick = {
-                            batchBusy = true
-                            scope.launch {
-                                val zip = withContext(Dispatchers.IO) {
-                                    runCatching { GallerySaver.createBundleZip(context, readyClips) }.getOrNull()
-                                }
-                                batchBusy = false
-                                if (zip != null) {
-                                    GallerySaver.shareFile(context, zip, "application/zip", "Tüm Klipler (MP4+SRT+VTT+Kapak+SEO)")
-                                } else {
-                                    ClipPipelineController.postToast("ZIP paketi oluşturulamadı.")
-                                }
-                            }
-                        },
-                        modifier = Modifier.weight(1f).heightIn(min = 46.dp)
+                            val readyTargets = actionTargets.filter { it.status == ClipStatus.READY && it.outputFile?.exists() == true }
+                            onAddToPublishQueue(readyTargets)
+                        }
                     ) {
-                        Text(
-                            com.ravnex.clip.i18n.appStr(com.ravnex.clip.R.string.clips_zip_bundle),
-                            fontSize = 12.sp,
-                            color = RavnexColors.TextPrimary,
-                            maxLines = 1
-                        )
+                        Text("Yayın Kuyruğu ($targetTag)", fontSize = 11.sp, color = RavnexColors.Purple)
                     }
+                }
+
+                OutlinedButton(
+                    enabled = !batchBusy && effectiveSelectedIds.isNotEmpty(),
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                    onClick = { pendingBatchDeleteIds = effectiveSelectedIds }
+                ) {
+                    Text(
+                        "Seçilenleri Sil (${effectiveSelectedIds.size})",
+                        fontSize = 11.sp,
+                        color = if (effectiveSelectedIds.isNotEmpty()) RavnexColors.Error else RavnexColors.TextSecondary
+                    )
                 }
             }
         }
@@ -280,53 +512,112 @@ fun ClipsScreen(
             ) {}
         }
 
-        // Current Job Clips
-        state.clips.forEach { clip ->
-            ClipCardItem(
-                clip = clip,
-                activePreviewId = activePreviewId,
-                onTogglePreview = { id -> activePreviewId = if (activePreviewId == id) null else id },
-                onEdit = { editingClip = it },
-                onSeoCover = { seoClip = it },
-                onSocialShare = { shareClip = it },
-                onTransferEditor = { editor, c, f -> handleEditorTransfer(editor, c, f) },
-                onDelete = { id ->
-                    if (activePreviewId == id) activePreviewId = null
-                    ClipPipelineController.deleteClip(context, id)
-                }
-            )
+        // Unified Job Groups (Active Job + Every Preserved Past Job — identical batch controls!)
+        val fmt = remember { SimpleDateFormat("dd.MM HH:mm", Locale.getDefault()) }
+        if (jobGroups.isEmpty()) {
+            SectionCard(title = "Filtreyle Eşleşen Klip Yok") {
+                Text("Arama veya filtre ölçütünü temizleyerek tüm $totalAllClips klibi görebilirsiniz.", color = RavnexColors.TextSecondary, fontSize = 12.sp)
+            }
         }
 
-        // Preserved Previous Generation Jobs (NEVER silently deleted on re-generation!)
-        if (olderJobs.isNotEmpty()) {
-            Spacer(Modifier.height(6.dp))
-            Text(
-                "ÖNCEKİ ÜRETİMLER (KORUNAN GEÇMİŞ · ${olderJobs.size} İŞ)",
-                color = RavnexColors.Accent,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Bold
-            )
-            val fmt = remember { SimpleDateFormat("dd.MM HH:mm", Locale.getDefault()) }
-            olderJobs.forEach { job ->
-                Text(
-                    "İş: ${job.sourceDisplayName} · ${fmt.format(Date(job.createdAtMs))} · ${job.platform.shortLabel} (${job.clips.size} klip)",
-                    color = RavnexColors.TextSecondary,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium
-                )
-                job.clips.forEach { oldClip ->
+        jobGroups.forEach { group ->
+            val groupIds = group.clips.map { it.id }.toSet()
+            val allGroupSelected = groupIds.isNotEmpty() && groupIds.all { it in effectiveSelectedIds }
+            val isCollapsed = group.groupId in collapsedGroupIds
+            val dateNote = if (group.isActiveJob) "Aktif İş" else fmt.format(Date(group.createdAtMs))
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(RavnexColors.SurfaceElevated)
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clickable {
+                                collapsedGroupIds = if (isCollapsed) collapsedGroupIds - group.groupId else collapsedGroupIds + group.groupId
+                            },
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(if (isCollapsed) "▶" else "▼", color = RavnexColors.Accent, fontSize = 12.sp)
+                        Column {
+                            Text(
+                                group.title,
+                                color = if (group.isActiveJob) RavnexColors.Accent else RavnexColors.TextPrimary,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                "$dateNote · ${group.subtitle} (${group.readyClips.size} hazır)",
+                                color = RavnexColors.TextSecondary,
+                                fontSize = 11.sp
+                            )
+                        }
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            selectedClipIds = if (allGroupSelected) selectedClipIds - groupIds else selectedClipIds + groupIds
+                        },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                        modifier = Modifier.height(32.dp)
+                    ) {
+                        Text(
+                            if (allGroupSelected) "Grubu Bırak" else "Grubu Seç",
+                            fontSize = 10.sp,
+                            color = RavnexColors.Accent
+                        )
+                    }
+                }
+
+                // Per-Job Quick Batch Actions (works identically on past jobs!)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OutlinedButton(
+                        enabled = !batchBusy && group.readyClips.isNotEmpty(),
+                        onClick = { runBatchSaveToGallery(group.clips, skipAlreadySaved = true) },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                        modifier = Modifier.height(30.dp)
+                    ) { Text("Bu İşi Kaydet (${group.readyClips.size})", fontSize = 10.sp, color = RavnexColors.Success) }
+
+                    OutlinedButton(
+                        enabled = !batchBusy && group.readyClips.isNotEmpty(),
+                        onClick = { runBatchZip(group.clips) },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                        modifier = Modifier.height(30.dp)
+                    ) { Text("İş ZIP", fontSize = 10.sp, color = RavnexColors.TextPrimary) }
+
+                    OutlinedButton(
+                        enabled = !batchBusy,
+                        onClick = { pendingBatchDeleteIds = groupIds },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                        modifier = Modifier.height(30.dp)
+                    ) { Text("İşi Sil (${groupIds.size})", fontSize = 10.sp, color = RavnexColors.Error) }
+                }
+            }
+
+            if (!isCollapsed) {
+                group.clips.forEach { clip ->
                     ClipCardItem(
-                        clip = oldClip,
+                        clip = clip,
+                        isSelected = clip.id in effectiveSelectedIds,
+                        onToggleSelect = { id ->
+                            selectedClipIds = if (id in selectedClipIds) selectedClipIds - id else selectedClipIds + id
+                        },
                         activePreviewId = activePreviewId,
                         onTogglePreview = { id -> activePreviewId = if (activePreviewId == id) null else id },
                         onEdit = { editingClip = it },
                         onSeoCover = { seoClip = it },
                         onSocialShare = { shareClip = it },
                         onTransferEditor = { editor, c, f -> handleEditorTransfer(editor, c, f) },
-                        onDelete = { id ->
-                            if (activePreviewId == id) activePreviewId = null
-                            ClipPipelineController.deleteClip(context, id)
-                        }
+                        onDelete = { id -> pendingBatchDeleteIds = setOf(id) }
                     )
                 }
             }
@@ -340,6 +631,8 @@ fun ClipsScreen(
 @Composable
 private fun ClipCardItem(
     clip: ClipCandidate,
+    isSelected: Boolean,
+    onToggleSelect: (String) -> Unit,
     activePreviewId: String?,
     onTogglePreview: (String) -> Unit,
     onEdit: (ClipCandidate) -> Unit,
@@ -353,15 +646,33 @@ private fun ClipCardItem(
     val ratioLabel = clip.exportInfo?.aspectRatioLabel?.takeIf { it.isNotBlank() } ?: clip.aspectRatio.shortLabel
 
     SectionCard(
-        title = "Klip ${clip.index} [$ratioLabel]  ·  ${clip.seo?.primaryTitle ?: clip.title}",
+        title = "${if (isSelected) "☑" else "☐"} Klip ${clip.index} [$ratioLabel]  ·  ${clip.seo?.primaryTitle ?: clip.title}",
         subtitle = "${clip.selectionSource}  ·  Tahmini Potansiyel: %${clip.score.toInt()} (garanti değildir)" +
             (if (clip.sourceDisplayName.isNotBlank()) "\nKaynak: ${clip.sourceDisplayName}" else "")
     ) {
-        Text(
-            "${formatMs(clip.startMs)} → ${formatMs(clip.endMs)} (${"%.1f".format(clip.durationMs / 1000.0)} sn) · Format: $ratioLabel · Kadraj: ${clip.resolvedCropMode.labelTr}",
-            color = RavnexColors.TextPrimary,
-            fontSize = 13.sp
-        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                "${formatMs(clip.startMs)} → ${formatMs(clip.endMs)} (${"%.1f".format(clip.durationMs / 1000.0)} sn) · Format: $ratioLabel · Kadraj: ${clip.resolvedCropMode.labelTr}",
+                color = RavnexColors.TextPrimary,
+                fontSize = 12.sp,
+                modifier = Modifier.weight(1f)
+            )
+            OutlinedButton(
+                onClick = { onToggleSelect(clip.id) },
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                modifier = Modifier.height(28.dp)
+            ) {
+                Text(
+                    if (isSelected) "Seçili ✓" else "Seç",
+                    fontSize = 10.sp,
+                    color = if (isSelected) RavnexColors.Accent else RavnexColors.TextSecondary
+                )
+            }
+        }
         if (clip.reason.isNotBlank()) {
             Spacer(Modifier.height(2.dp))
             Text(clip.reason, color = RavnexColors.TextSecondary, fontSize = 12.sp)
@@ -423,6 +734,9 @@ private fun ClipCardItem(
                         clip.resolvedPartLabel?.let { pLbl ->
                             StatusPill(pLbl, RavnexColors.Purple)
                         }
+                        if (!info.savedGalleryUri.isNullOrBlank()) {
+                            StatusPill("Galeride ✓", RavnexColors.Success)
+                        }
                         StatusPill(ratioLabel, RavnexColors.Accent)
                         StatusPill("${info.width}×${info.height}", RavnexColors.Success)
                         StatusPill("${"%.1f".format(info.fps)} FPS", RavnexColors.Success)
@@ -435,25 +749,34 @@ private fun ClipCardItem(
                                 if (info.avSyncDriftMs <= 180L) RavnexColors.Success else RavnexColors.Warning
                             )
                         }
-                        clip.cropMetrics?.takeIf { it.totalFaceFrames > 0 || it.detectedShotCount > 1 || it.sceneCount > 1 || it.framingQualityScore > 0f || it.sourceBlackBarDetected }?.let { cm ->
-                            val shots = maxOf(cm.detectedShotCount, cm.sceneCount)
-                            if (cm.totalFaceFrames > 0) {
+                        // V4.9+ Bug E: Honest separate metrics — NEVER show 100% face coverage when 0 faces detected!
+                        clip.cropMetrics?.let { cm ->
+                            val sourceShots = maxOf(cm.sourceShotCount, cm.detectedShotCount, cm.sceneCount)
+                            if (cm.totalFaceFrames > 0 && cm.faceCoverageAvailable) {
                                 val pct = (cm.faceInFrameRatio * 100f).toInt().coerceIn(0, 100)
                                 val inCount = ((cm.faceInFrameRatio * cm.totalFaceFrames) + 0.5f).toInt().coerceIn(0, cm.totalFaceFrames)
                                 StatusPill(
                                     "Yüz Kapsama: %$pct ($inCount/${cm.totalFaceFrames} kare)",
                                     if (pct >= 85) RavnexColors.Success else RavnexColors.Warning
                                 )
+                            } else {
+                                StatusPill("Yüz Kapsama: N/A (0 yüz)", RavnexColors.TextSecondary)
                             }
                             if (cm.framingQualityScore > 0f) {
                                 val qPct = (cm.framingQualityScore * 100f).toInt().coerceIn(0, 100)
                                 StatusPill(
-                                    "Kadraj Kalite: %$qPct",
+                                    "Kadraj Skoru: %$qPct",
                                     if (qPct >= 80) RavnexColors.Success else RavnexColors.Warning
                                 )
                             }
-                            if (shots > 1) {
-                                StatusPill("Çekim: $shots", RavnexColors.Accent)
+                            if (sourceShots > 1) {
+                                StatusPill("Kaynak Çekim: $sourceShots", RavnexColors.Accent)
+                            }
+                            if (cm.modeSwitchCount > 0) {
+                                StatusPill(
+                                    "Düzen Geçişi: ${cm.modeSwitchCount}",
+                                    if (cm.modeSwitchCount <= 4) RavnexColors.Purple else RavnexColors.Warning
+                                )
                             }
                             if (cm.avgSharpAreaRatio < 0.96f) {
                                 StatusPill("Net Alan: %${(cm.avgSharpAreaRatio * 100f).toInt()}", RavnexColors.TextSecondary)
@@ -482,7 +805,8 @@ private fun ClipCardItem(
                             }
                         }
                         if (clip.subtitleStyle.personalWatermark.isEffectivelyActive) {
-                            StatusPill("Filigran: ${clip.subtitleStyle.personalWatermark.sanitizedText}", RavnexColors.Accent)
+                            val wmTag = clip.subtitleStyle.personalWatermark.sanitizedText.ifBlank { "Logo" }
+                            StatusPill("Filigran: $wmTag", RavnexColors.Accent)
                         }
                         if (clip.coverImageFile?.exists() == true) {
                             StatusPill("Kapak JPG ✓", RavnexColors.Success)
@@ -509,7 +833,7 @@ private fun ClipCardItem(
                         color = RavnexColors.TextSecondary,
                         fontSize = 11.sp
                     )
-                    clip.cropMetrics?.takeIf { it.directorSummaryTr.isNotBlank() }?.let { cm ->
+                    clip.cropMetrics?.takeIf { it.directorSummaryTr.isNotBlank() || it.framingQualityBreakdownTr.isNotBlank() }?.let { cm ->
                         Spacer(Modifier.height(2.dp))
                         val jitterPct = cm.jitterRmsNorm * 100f
                         val asdDetail = when {
@@ -519,8 +843,9 @@ private fun ClipCardItem(
                                 " · ASD: AV Yedek (${cm.asdWindowsFailed} pencere hatası)"
                             else -> ""
                         }
+                        val breakdown = cm.framingQualityBreakdownTr.takeIf { it.isNotBlank() }?.let { " · [$it]" } ?: ""
                         Text(
-                            "Yönetmen: ${cm.directorSummaryTr}$asdDetail" +
+                            "Yönetmen: ${cm.directorSummaryTr}$asdDetail$breakdown" +
                                 (if (jitterPct > 0.01f) " · Titreme RMS: %${"%.2f".format(jitterPct)}" else ""),
                             color = RavnexColors.TextSecondary,
                             fontSize = 11.sp

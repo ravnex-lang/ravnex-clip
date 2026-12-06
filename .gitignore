@@ -55,6 +55,7 @@ osrender/target/
 
 # Android local build & Gradle caches
 native-android/.gradle/
+native-android/.kotlin/
 native-android/local.properties
 native-android/**/build/
 

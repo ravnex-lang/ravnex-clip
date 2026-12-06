@@ -230,11 +230,15 @@ object OnDeviceOcrEngine {
                 }
 
                 // Collect on-screen technical terms / proper nouns for Tor/Thor-style subtitle disambiguation
+                // V4.9+ Bug C fix: NEVER add common Turkish/English words or shouting ALL-CAPS banners ("SADECE", "HEMEN", "ONLY")!
                 for (m in PROPER_NOUN_TOKEN_REGEX.findAll(box.text)) {
                     val tok = m.value.trim()
-                    if (tok.length >= 2 && tok.lowercase() !in setOf("the", "and", "for", "with", "this", "that", "bir", "ve", "ile")) {
-                        termFreq[tok] = (termFreq[tok] ?: 0) + 1
-                    }
+                    if (tok.length < 2) continue
+                    if (com.ravnex.clip.seo.TurkishCasing.isCommonDictionaryWord(tok)) continue
+                    val letters = tok.filter { it.isLetter() }
+                    val isAllUpper = letters.length >= 2 && letters.all { it.isUpperCase() }
+                    if (isAllUpper && !com.ravnex.clip.seo.TurkishCasing.isLegitimateAllCapsToken(tok)) continue
+                    termFreq[tok] = (termFreq[tok] ?: 0) + 1
                 }
             }
 
@@ -298,7 +302,13 @@ object OnDeviceOcrEngine {
         }
 
         val glossaryTerms = termFreq.entries
-            .filter { it.value >= 2 || (it.key.length in 2..6 && it.key == it.key.uppercase() && it.key.any { ch -> ch.isLetter() }) }
+            .filter { entry ->
+                val k = entry.key
+                !com.ravnex.clip.seo.TurkishCasing.isCommonDictionaryWord(k) && (
+                    entry.value >= 2 ||
+                        com.ravnex.clip.seo.TurkishCasing.isLegitimateAllCapsToken(k)
+                    )
+            }
             .sortedByDescending { it.value }
             .take(18)
             .map { it.key }

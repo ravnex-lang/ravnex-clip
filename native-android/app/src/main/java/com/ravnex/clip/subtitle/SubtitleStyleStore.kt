@@ -92,6 +92,22 @@ class SubtitleStyleStore(context: Context) {
                     .put("opacity", s.personalWatermark.opacity.toDouble())
                     .put("colorArgb", s.personalWatermark.colorArgb)
                     .put("shadowEnabled", s.personalWatermark.shadowEnabled)
+                    .put("contentType", s.personalWatermark.contentType.id)
+                    .put("logoFilePath", s.personalWatermark.logoFilePath)
+                    .apply {
+                        s.personalWatermark.anchor9?.let { put("anchor9", it.id) }
+                        put("useCustomPosition", s.personalWatermark.useCustomPosition)
+                        put("customNormX", s.personalWatermark.customNormX.toDouble())
+                        put("customNormY", s.personalWatermark.customNormY.toDouble())
+                        put("rotationDeg", s.personalWatermark.rotationDeg.toDouble())
+                        put("fontFamily", s.personalWatermark.fontFamily.name)
+                        put("outlineEnabled", s.personalWatermark.outlineEnabled)
+                        put("outlineColorArgb", s.personalWatermark.outlineColorArgb)
+                        put("logoScale", s.personalWatermark.logoScale.toDouble())
+                        s.personalWatermark.timeStartMs?.let { put("timeStartMs", it) }
+                        s.personalWatermark.timeEndMs?.let { put("timeEndMs", it) }
+                        put("fadeDurationMs", s.personalWatermark.fadeDurationMs)
+                    }
             )
 
         fun fromJson(o: JSONObject, customName: String? = null): SubtitleStyle {
@@ -101,15 +117,32 @@ class SubtitleStyleStore(context: Context) {
                     enabled = wmObj.optBoolean("enabled", false),
                     text = wmObj.optString("text", "").take(com.ravnex.clip.model.PersonalWatermarkConfig.MAX_TEXT_LENGTH),
                     corner = com.ravnex.clip.model.WatermarkCorner.fromIdOrName(wmObj.optString("corner", "top_right")),
-                    sizeScale = wmObj.optDouble("sizeScale", 1.0).toFloat().coerceIn(0.75f, 1.40f),
+                    sizeScale = wmObj.optDouble("sizeScale", 1.0).toFloat().coerceIn(0.75f, 1.80f),
                     opacity = wmObj.optDouble("opacity", com.ravnex.clip.model.PersonalWatermarkConfig.DEFAULT_OPACITY.toDouble())
                         .toFloat()
                         .coerceIn(
-                            com.ravnex.clip.model.PersonalWatermarkConfig.MIN_OPACITY,
-                            com.ravnex.clip.model.PersonalWatermarkConfig.MAX_OPACITY
+                            com.ravnex.clip.model.PersonalWatermarkConfig.STUDIO_MIN_OPACITY,
+                            com.ravnex.clip.model.PersonalWatermarkConfig.STUDIO_MAX_OPACITY
                         ),
                     colorArgb = wmObj.optInt("colorArgb", android.graphics.Color.WHITE),
-                    shadowEnabled = wmObj.optBoolean("shadowEnabled", true)
+                    shadowEnabled = wmObj.optBoolean("shadowEnabled", true),
+                    contentType = com.ravnex.clip.model.WatermarkContentType.fromIdOrName(wmObj.optString("contentType", "text")),
+                    logoFilePath = wmObj.optString("logoFilePath", ""),
+                    anchor9 = wmObj.optString("anchor9", "").takeIf { it.isNotBlank() }?.let {
+                        com.ravnex.clip.model.WatermarkAnchor9.fromIdOrName(it)
+                    },
+                    useCustomPosition = wmObj.optBoolean("useCustomPosition", false),
+                    customNormX = wmObj.optDouble("customNormX", 0.86).toFloat().coerceIn(0.04f, 0.96f),
+                    customNormY = wmObj.optDouble("customNormY", 0.08).toFloat().coerceIn(0.04f, 0.96f),
+                    rotationDeg = wmObj.optDouble("rotationDeg", 0.0).toFloat().coerceIn(-45f, 45f),
+                    fontFamily = runCatching { SubtitleFontFamily.valueOf(wmObj.optString("fontFamily", "SANS_MEDIUM")) }
+                        .getOrDefault(SubtitleFontFamily.SANS_MEDIUM),
+                    outlineEnabled = wmObj.optBoolean("outlineEnabled", false),
+                    outlineColorArgb = wmObj.optInt("outlineColorArgb", android.graphics.Color.BLACK),
+                    logoScale = wmObj.optDouble("logoScale", 1.0).toFloat().coerceIn(0.50f, 2.0f),
+                    timeStartMs = if (wmObj.has("timeStartMs") && !wmObj.isNull("timeStartMs")) wmObj.optLong("timeStartMs") else null,
+                    timeEndMs = if (wmObj.has("timeEndMs") && !wmObj.isNull("timeEndMs")) wmObj.optLong("timeEndMs") else null,
+                    fadeDurationMs = wmObj.optLong("fadeDurationMs", 0L).coerceIn(0L, 1_500L)
                 )
             } else {
                 com.ravnex.clip.model.PersonalWatermarkConfig()

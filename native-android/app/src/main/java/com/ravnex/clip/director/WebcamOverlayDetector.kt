@@ -123,22 +123,22 @@ object WebcamOverlayDetector {
             return emptyList()
         }
         val maps = buildTemporalMaps(frames)
-        // Standard streamer overlay search zones (all 4 corners + left/right mid)
+        // Standard streamer overlay search zones (all 4 corners + left/right mid, slightly wider for inset cams)
         val probeZones = listOf(
-            NormalizedCropRect(0.00f, 0.00f, 0.34f, 0.42f), // top-left
-            NormalizedCropRect(0.66f, 0.00f, 0.34f, 0.42f), // top-right
-            NormalizedCropRect(0.00f, 0.58f, 0.34f, 0.42f), // bottom-left
-            NormalizedCropRect(0.66f, 0.58f, 0.34f, 0.42f), // bottom-right
-            NormalizedCropRect(0.00f, 0.28f, 0.30f, 0.44f), // left-mid
-            NormalizedCropRect(0.70f, 0.28f, 0.30f, 0.44f)  // right-mid
+            NormalizedCropRect(0.00f, 0.00f, 0.36f, 0.44f), // top-left
+            NormalizedCropRect(0.64f, 0.00f, 0.36f, 0.44f), // top-right
+            NormalizedCropRect(0.00f, 0.56f, 0.36f, 0.44f), // bottom-left
+            NormalizedCropRect(0.64f, 0.56f, 0.36f, 0.44f), // bottom-right
+            NormalizedCropRect(0.00f, 0.26f, 0.32f, 0.48f), // left-mid
+            NormalizedCropRect(0.68f, 0.26f, 0.32f, 0.48f)  // right-mid
         )
         val scored = mutableListOf<Pair<NormalizedCropRect, Float>>()
         for (zone in probeZones) {
             val borderScore = scoreZoneBorderEvidence(maps, zone)
             val extMotion = maps.exteriorMotion(zone)
             val intSkin = maps.meanSkin(zone)
-            val combined = borderScore * 0.60f + (extMotion / 24f).coerceIn(0f, 1f) * 0.25f + (intSkin / 0.18f).coerceIn(0f, 1f) * 0.15f
-            if (borderScore >= 0.28f || (intSkin >= 0.06f && extMotion >= 8f)) {
+            val combined = borderScore * 0.58f + (extMotion / 24f).coerceIn(0f, 1f) * 0.24f + (intSkin / 0.16f).coerceIn(0f, 1f) * 0.18f
+            if (borderScore >= 0.22f || (intSkin >= 0.045f && extMotion >= 5.5f)) {
                 scored += zone to combined
             }
         }
@@ -288,13 +288,25 @@ object WebcamOverlayDetector {
             }
 
             val hasBorderOrCircle = refined.hasHardBorder || refined.shape == OverlayMaskShape.CIRCLE_OVAL
-            // Borderless/chroma overlays require strong multi-signal proof (exterior gameplay motion + contrast + HUD/gaming hint)
+            val isCornerOrSideAnchor = anchor in setOf(
+                WebcamAnchor.TOP_LEFT, WebcamAnchor.TOP_RIGHT,
+                WebcamAnchor.BOTTOM_LEFT, WebcamAnchor.BOTTOM_RIGHT,
+                WebcamAnchor.LEFT_MID, WebcamAnchor.RIGHT_MID
+            )
+            // Borderless/chroma/dark-corner overlays: require strong multi-signal proof in AUTO,
+            // and allow verified living stationary corner faces during calmer gameplay when explicitGamingHint is set!
             if (!hasBorderOrCircle) {
-                val borderlessOk = extMotion >= 9.0f &&
+                val strongBorderlessOk = extMotion >= 9.0f &&
                     intOuterContrast >= 0.30f &&
                     (hudEvidenceScore >= 0.25f || explicitGamingHint) &&
                     coEqualMultiFaceRatio < 0.25f
-                if (!borderlessOk) continue
+                val explicitDarkCornerOk = explicitGamingHint &&
+                    isCornerOrSideAnchor &&
+                    hasRealPersonDynamics &&
+                    presence >= 0.35f &&
+                    coEqualMultiFaceRatio < 0.20f &&
+                    (extMotion >= 3.2f || intOuterContrast >= 0.16f || hudEvidenceScore >= 0.18f || refined.borderPersistence >= 0.26f)
+                if (!strongBorderlessOk && !explicitDarkCornerOk) continue
             } else {
                 // Even with a border, reject calm non-gaming rooms (e.g., portrait painting or window behind speaker)
                 val hasGameplayExterior = extMotion >= 6.5f || intOuterContrast >= 0.25f || hudEvidenceScore >= 0.28f
@@ -309,13 +321,17 @@ object WebcamOverlayDetector {
             conf += ((extMotion / 18f).coerceIn(0f, 1f) * 0.14f)
             conf += (hudEvidenceScore.coerceIn(0f, 1f) * 0.14f)
             conf += (intOuterContrast.coerceIn(0f, 1f) * 0.08f)
-            if (anchor != WebcamAnchor.CUSTOM && anchor != WebcamAnchor.TOP_CENTER && anchor != WebcamAnchor.BOTTOM_CENTER) {
+            if (isCornerOrSideAnchor) {
                 conf += 0.05f
             }
-            if (explicitGamingHint) conf += 0.08f
+            if (explicitGamingHint) conf += 0.10f
+            if (explicitGamingHint && !hasBorderOrCircle && isCornerOrSideAnchor && hasRealPersonDynamics) {
+                // Compensate for missing bright PiP border on dark-corner/frameless gaming webcams
+                conf += 0.09f
+            }
             conf = conf.coerceIn(0f, 0.98f)
 
-            val minConf = if (explicitGamingHint) 0.50f else 0.56f
+            val minConf = if (explicitGamingHint) 0.48f else 0.56f
             if (conf < minConf) continue
 
             val candidate = WebcamOverlayRoi(
@@ -806,8 +822,11 @@ object WebcamOverlayDetector {
                     val cgy = abs((rgb[bD].toInt() and 0xFF) - (rgb[bU].toInt() and 0xFF)) +
                         abs((rgb[bD + 1].toInt() and 0xFF) - (rgb[bU + 1].toInt() and 0xFF)) +
                         abs((rgb[bD + 2].toInt() and 0xFF) - (rgb[bU + 2].toInt() and 0xFF))
-                    if (gy >= 20 || cgy >= 54) hEdgeHit[idx] += 1f
-                    if (gx >= 20 || cgx >= 54) vEdgeHit[idx] += 1f
+                    val localLuma = luma[idx]
+                    val lumaThresh = if (localLuma < 70) 13 else 20
+                    val chromaThresh = if (localLuma < 70) 36 else 54
+                    if (gy >= lumaThresh || cgy >= chromaThresh) hEdgeHit[idx] += 1f
+                    if (gx >= lumaThresh || cgx >= chromaThresh) vEdgeHit[idx] += 1f
                 }
             }
             prevLuma?.let { prev ->

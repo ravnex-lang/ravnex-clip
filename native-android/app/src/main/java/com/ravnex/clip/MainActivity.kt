@@ -206,7 +206,12 @@ class MainActivity : ComponentActivity() {
                         containerColor = RavnexColors.Background,
                         bottomBar = {
                             NavigationBar(containerColor = RavnexColors.Surface) {
-                                val totalClips = state.clips.size
+                                val totalClips = remember(state.clips, state.jobHistory) {
+                                    val ids = HashSet<String>()
+                                    state.clips.forEach { ids += it.id }
+                                    state.jobHistory.forEach { job -> job.clips.forEach { ids += it.id } }
+                                    ids.size
+                                }
                                 val tabs = listOf(
                                     Triple(com.ravnex.clip.i18n.appStr(R.string.nav_studio), Icons.Rounded.PlayArrow, 0),
                                     Triple(com.ravnex.clip.i18n.appStr(R.string.nav_clips_count, totalClips), Icons.AutoMirrored.Rounded.List, 1),

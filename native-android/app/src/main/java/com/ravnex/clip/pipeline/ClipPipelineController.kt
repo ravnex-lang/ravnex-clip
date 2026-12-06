@@ -1019,8 +1019,15 @@ object ClipPipelineController {
                 var effectiveSubStyle = safeBurnedStyle
                 if (burnedShiftNote != null) runWarnings += burnedShiftNote
 
-                // V4.5+ visual/OCR pre-analysis must actually run in the production AUTO path.
-                val visualPreAnalysis = if (cfg.contentType == VideoContentType.AUTO) {
+                // V4.9+ Bug A fix: Run visual/OCR/webcam pre-analysis on AUTO AND explicit GAMING / GAMING_FACECAM / Webcam ON!
+                val hasMatchingManualRoi = cfg.cropSettings.manualWebcamRoi != null &&
+                    cfg.cropSettings.manualRoiSourceFingerprint.isNotBlank() &&
+                    cfg.cropSettings.manualRoiSourceFingerprint == src.fingerprint
+                val shouldRunVisualPreAnalysis = cfg.contentType == VideoContentType.AUTO ||
+                    cfg.contentType == VideoContentType.GAMING ||
+                    cfg.cropMode == com.ravnex.clip.model.CropMode.GAMING_FACECAM ||
+                    cfg.cropSettings.gamingWebcamPreference == com.ravnex.clip.model.GamingWebcamPreference.ON
+                val visualPreAnalysis = if (shouldRunVisualPreAnalysis) {
                     updatePhase(appCtx, jobSeq, "Video türü, oyun alanı ve kamera görsel olarak analiz ediliyor…", 0.198f)
                     cropEngine.preAnalyzeSource(
                         sourcePath = src.localFilePath,
@@ -1040,23 +1047,26 @@ object ClipPipelineController {
                 }
                 if (visualClassification != null) {
                     runWarnings += visualClassification.evidenceSummaryTr
-                    // V4.5+ Gerçek analiz bilgisi paneli için veriyi PipelineState'e kaydet (sahte confidence yok!).
-                    val camConf = visualClassification.webcamRoi?.confidence ?: 0f
-                    val hasCam = visualClassification.webcamRoi != null && camConf >= 0.5f
+                    val camConf = if (hasMatchingManualRoi) 0.99f else (visualClassification.webcamRoi?.confidence ?: 0f)
+                    val hasCam = hasMatchingManualRoi || (visualClassification.webcamRoi != null && camConf >= 0.48f)
+                    val summaryWithManual = if (hasMatchingManualRoi) {
+                        "${visualClassification.evidenceSummaryTr} · Manuel Webcam ROI aktif ✓"
+                    } else visualClassification.evidenceSummaryTr
                     updateIfCurrent(jobSeq) { st ->
                         st.copy(
-                            detectedContentTypeLabel = visualClassification.category.labelTr,
+                            detectedContentTypeLabel = if (cfg.contentType != VideoContentType.AUTO) {
+                                "${cfg.contentType.labelTr} (manuel · görsel doğrulandı)"
+                            } else visualClassification.category.labelTr,
                             webcamDetected = hasCam,
                             webcamConfidence = camConf,
                             contentConfidence = visualClassification.confidence,
                             analysisEngine = "Visual+OCR+Audio Pre-Analysis (yerel)",
                             asdBackendUsed = com.ravnex.clip.ml.LrAsdOnnxEngine.statusSummary(),
-                            analysisEvidenceSummary = visualClassification.evidenceSummaryTr,
+                            analysisEvidenceSummary = summaryWithManual,
                             detectedSpeakerCount = visualClassification.detectedSpeakerCount
                         )
                     }
                 } else if (cfg.contentType != VideoContentType.AUTO) {
-                    // Manuel içerik türü seçimi: görsel pre-analiz çalıştırılmadığı için mevcut seçimi özetle olarak raporla.
                     val label = when (cfg.contentType) {
                         VideoContentType.GAMING -> "Oyun / Oynanış (manuel)"
                         VideoContentType.PODCAST_INTERVIEW -> "Podcast / Röportaj (manuel)"
@@ -1068,12 +1078,16 @@ object ClipPipelineController {
                     updateIfCurrent(jobSeq) { st ->
                         st.copy(
                             detectedContentTypeLabel = label,
-                            webcamDetected = false,
-                            webcamConfidence = 0f,
+                            webcamDetected = hasMatchingManualRoi,
+                            webcamConfidence = if (hasMatchingManualRoi) 0.99f else 0f,
                             contentConfidence = 0f,
-                            analysisEngine = "Manuel içerik türü seçimi (görsel analiz atlandı)",
+                            analysisEngine = "Manuel içerik türü seçimi",
                             asdBackendUsed = com.ravnex.clip.ml.LrAsdOnnxEngine.statusSummary(),
-                            analysisEvidenceSummary = "Kullanıcı tarafından manuel içerik türü seçildi; webcam ve içerik analizi görselle doğrulanmadı.",
+                            analysisEvidenceSummary = if (hasMatchingManualRoi) {
+                                "Manuel içerik türü + Manuel Webcam ROI aktif ✓"
+                            } else {
+                                "Kullanıcı tarafından manuel içerik türü seçildi; görsel ön analiz gerekmedi."
+                            },
                             detectedSpeakerCount = 0
                         )
                     }
@@ -1164,6 +1178,7 @@ object ClipPipelineController {
                         workDir = appCtx.cacheDir,
                         selectionStrategy = cfg.clipSelectionStrategy,
                         precomputedAudio = reusableAudio,
+                        mergeAdjacentRelatedClips = cfg.mergeAdjacentRelatedClips,
                         isCancelled = { !isCurrentJob(jobSeq) },
                         onProgress = { frac, detail, indet ->
                             val mapped = (0.22f + frac.coerceIn(0f, 1f) * 0.15f).coerceIn(0.22f, 0.37f)
@@ -2698,19 +2713,154 @@ object ClipPipelineController {
     }
 
     fun deleteClip(context: Context, clipId: String) {
+        deleteClipsBatch(context, setOf(clipId))
+    }
+
+    /**
+     * V4.9+ Bug B: Atomic multi-clip & job-group batch delete (works identically on active job AND past jobHistory!).
+     * Strictly deletes ONLY the selected clip IDs and their private rendered MP4/cover files.
+     * NEVER deletes gallery copies, source videos, unrelated jobs, presets, settings, or API keys.
+     */
+    fun deleteClipsBatch(context: Context, clipIds: Set<String>, onDone: (Int) -> Unit = {}) {
+        if (clipIds.isEmpty()) {
+            onDone(0)
+            return
+        }
         val appCtx = context.applicationContext
         scope.launch {
-            val newHistory = JobHistoryStore.deleteClipFromHistory(appCtx, clipId)
+            var removedCount = 0
+            val cur = _state.value
+            val filesToDelete = mutableListOf<File>()
+            cur.clips.filter { it.id in clipIds }.forEach { c ->
+                c.outputFile?.let { filesToDelete += it }
+                c.coverImageFile?.let { filesToDelete += it }
+                removedCount++
+            }
+            cur.jobHistory.forEach { job ->
+                job.clips.filter { it.id in clipIds }.forEach { c ->
+                    c.outputFile?.let { filesToDelete += it }
+                    c.coverImageFile?.let { filesToDelete += it }
+                    if (cur.clips.none { it.id == c.id }) removedCount++
+                }
+            }
+            var latestHistory = cur.jobHistory
+            for (id in clipIds) {
+                latestHistory = JobHistoryStore.deleteClipFromHistory(appCtx, id)
+            }
+            filesToDelete.distinctBy { it.absolutePath }.forEach { f ->
+                runCatching { if (f.exists()) f.delete() }
+            }
             _state.update { s ->
-                val target = s.clips.firstOrNull { it.id == clipId }
-                runCatching { target?.outputFile?.delete() }
-                runCatching { target?.coverImageFile?.delete() }
                 s.copy(
-                    clips = s.clips.filterNot { it.id == clipId },
-                    jobHistory = newHistory
+                    clips = s.clips.filterNot { it.id in clipIds },
+                    jobHistory = latestHistory
                 )
             }
+            onDone(removedCount)
         }
+    }
+
+    /**
+     * V4.9+ Bug A: Saves user-drawn Manual Webcam & optional Game ROI strictly scoped to the current source video's
+     * content fingerprint so manual ROI NEVER leaks onto a different source video!
+     */
+    fun setManualRoiForCurrentSource(
+        webcamRoi: com.ravnex.clip.model.NormalizedCropRect?,
+        gameRoi: com.ravnex.clip.model.NormalizedCropRect?
+    ) {
+        val fp = _state.value.source?.fingerprint.orEmpty()
+        updateConfig { cfg ->
+            cfg.copy(
+                cropSettings = cfg.cropSettings.copy(
+                    manualWebcamRoi = webcamRoi,
+                    manualGameRoi = gameRoi,
+                    manualRoiSourceFingerprint = if (webcamRoi != null || gameRoi != null) fp else ""
+                )
+            )
+        }
+        _state.update { st ->
+            if (webcamRoi != null) {
+                st.copy(webcamDetected = true, webcamConfidence = 0.99f)
+            } else {
+                st
+            }
+        }
+    }
+
+    /** V4.9+ Bug D: Manually merges two adjacent pending candidates during pre-render review (strictly bounded by maxDurationSec). */
+    fun mergePendingCandidateWithNext(index: Int): Boolean {
+        val st = _state.value
+        val list = st.pendingReviewCandidates
+        if (index < 0 || index >= list.lastIndex) return false
+        val a = list[index]
+        val b = list[index + 1]
+        val mergedStart = minOf(a.startMs, b.startMs)
+        val mergedEnd = maxOf(a.endMs, b.endMs)
+        val maxMs = (st.config.maxDurationSec * 1000L).coerceAtLeast(10_000L)
+        if (mergedEnd - mergedStart > maxMs) {
+            postToast("Birleştirilen klip (${(mergedEnd - mergedStart) / 1000} sn) maksimum süre sınırını (${st.config.maxDurationSec} sn) aşıyor.")
+            return false
+        }
+        val globalSubs = if (st.globalSubtitlesFingerprint == st.source?.fingerprint) {
+            st.rawGlobalSubtitles.ifEmpty { st.globalSubtitles }
+        } else emptyList()
+        val mergedSubs = if (globalSubs.isNotEmpty()) {
+            SubtitleParser.sliceForClip(globalSubs, mergedStart, mergedEnd)
+        } else {
+            (a.subtitles + b.subtitles).distinctBy { "${it.startMs}_${it.text}" }.sortedBy { it.startMs }
+        }
+        val merged = a.copy(
+            startMs = mergedStart,
+            endMs = mergedEnd,
+            title = a.title,
+            score = ((a.score + b.score) * 0.5f + 2f).coerceAtMost(98f),
+            reason = "Kullanıcı tarafından ardışık 2 aday tek klipte birleştirildi",
+            subtitles = mergedSubs
+        )
+        val updated = list.toMutableList().apply {
+            removeAt(index + 1)
+            set(index, merged)
+        }.mapIndexed { idx, c -> c.copy(index = idx + 1) }
+        _state.update { it.copy(pendingReviewCandidates = updated) }
+        return true
+    }
+
+    /** V4.9+ Bug D: Manually splits a pending candidate at its clean midpoint (respecting minDurationSec). */
+    fun splitPendingCandidate(index: Int): Boolean {
+        val st = _state.value
+        val list = st.pendingReviewCandidates
+        if (index !in list.indices) return false
+        val c = list[index]
+        val minMs = (st.config.minDurationSec * 1000L).coerceAtLeast(3_000L)
+        if (c.durationMs < minMs * 2L) {
+            postToast("Bu klip ikiye bölünecek kadar uzun değil (en az ${st.config.minDurationSec * 2} sn gerekli).")
+            return false
+        }
+        val mid = c.startMs + c.durationMs / 2L
+        val globalSubs = if (st.globalSubtitlesFingerprint == st.source?.fingerprint) {
+            st.rawGlobalSubtitles.ifEmpty { st.globalSubtitles }
+        } else emptyList()
+        val snapBoundary = globalSubs
+            .map { it.endMs }
+            .filter { it in (c.startMs + minMs)..(c.endMs - minMs) }
+            .minByOrNull { kotlin.math.abs(it - mid) } ?: mid
+        val first = c.copy(
+            id = java.util.UUID.randomUUID().toString(),
+            endMs = snapBoundary,
+            subtitles = if (globalSubs.isNotEmpty()) SubtitleParser.sliceForClip(globalSubs, c.startMs, snapBoundary) else c.subtitles
+        )
+        val second = c.copy(
+            id = java.util.UUID.randomUUID().toString(),
+            startMs = snapBoundary,
+            title = "${c.title} (2)",
+            subtitles = if (globalSubs.isNotEmpty()) SubtitleParser.sliceForClip(globalSubs, snapBoundary, c.endMs) else c.subtitles
+        )
+        val updated = list.toMutableList().apply {
+            set(index, first)
+            add(index + 1, second)
+        }.mapIndexed { idx, item -> item.copy(index = idx + 1) }
+        _state.update { it.copy(pendingReviewCandidates = updated) }
+        return true
     }
 
     /**

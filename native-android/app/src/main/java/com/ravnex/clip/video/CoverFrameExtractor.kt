@@ -156,7 +156,8 @@ object CoverFrameExtractor {
         mp4File: File,
         timestampMs: Long,
         headline: String?,
-        outFile: File
+        outFile: File,
+        uppercaseHeadline: Boolean = false
     ): File? {
         if (!mp4File.exists()) return null
         val retriever = MediaMetadataRetriever()
@@ -171,7 +172,7 @@ object CoverFrameExtractor {
             if (cleanHeadline.isNotEmpty()) {
                 val faceRanges = detectFaceVerticalRanges(rawBmp)
                 val safeY = chooseFaceSafeHeadlineY(faceRanges)
-                drawCoverHeadline(canvas, cleanHeadline, safeY)
+                drawCoverHeadline(canvas, cleanHeadline, safeY, uppercaseHeadline = uppercaseHeadline)
             }
 
             outFile.parentFile?.mkdirs()
@@ -276,7 +277,12 @@ object CoverFrameExtractor {
         return r * 0.299f + g * 0.587f + b * 0.114f
     }
 
-    private fun drawCoverHeadline(canvas: Canvas, headline: String, startYFraction: Float) {
+    private fun drawCoverHeadline(
+        canvas: Canvas,
+        headline: String,
+        startYFraction: Float,
+        uppercaseHeadline: Boolean = false
+    ) {
         val w = canvas.width.toFloat()
         val h = canvas.height.toFloat()
         val scale = (minOf(w, h) / 1080f).coerceIn(0.35f, 2.2f)
@@ -319,13 +325,18 @@ object CoverFrameExtractor {
         }
         val safeW = w * (if (w > h * 1.4f) 0.78f else 0.84f)
         var textSize = 68f * scale
-        val upper = headline.uppercase(trLocale)
-        var lines = SubtitleLayoutMath.wrapByPixelWidth(upper, safeW, 2) { fillPaint.measureText(it) }
+        // V4.9+ Bug C fix: preserve natural Turkish casing by default (NEVER force "Sadece" -> "SADECE" unless opted in!).
+        val displayHeadline = if (uppercaseHeadline) {
+            headline.uppercase(trLocale)
+        } else {
+            com.ravnex.clip.seo.TurkishCasing.fixStrayAllCapsCommonWords(headline, trLocale)
+        }
+        var lines = SubtitleLayoutMath.wrapByPixelWidth(displayHeadline, safeW, 2) { fillPaint.measureText(it) }
         while (textSize > 30f * scale && lines.any { fillPaint.measureText(it) > safeW }) {
             textSize *= 0.92f
             fillPaint.textSize = textSize
             strokePaint.textSize = textSize
-            lines = SubtitleLayoutMath.wrapByPixelWidth(upper, safeW, 2) { fillPaint.measureText(it) }
+            lines = SubtitleLayoutMath.wrapByPixelWidth(displayHeadline, safeW, 2) { fillPaint.measureText(it) }
         }
 
         val fm = fillPaint.fontMetrics
