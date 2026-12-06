@@ -478,4 +478,43 @@ object SubtitleTimingEngine {
             w.copy(startMs = ws, endMs = we)
         }
     }
+
+    const val MAX_MANUAL_OFFSET_MS = 2_000L
+    const val MANUAL_OFFSET_STEP_MS = 100L
+
+    /**
+     * V4.9 Manual Subtitle Timing Offset (§03):
+     * Shifts clip-relative cue & word timestamps by [offsetMs] (clamped to `[-2000ms..+2000ms]`, e.g. ±100 ms steps),
+     * keeping every timestamp strictly inside `[0, clipDurationMs]`, maintaining non-overlapping monotonic order,
+     * and preserving `cue.id`, `originCueId`, and `sourceFingerprint`!
+     */
+    fun applyManualTimingOffset(
+        cues: List<SubtitleCue>,
+        offsetMs: Long,
+        clipDurationMs: Long
+    ): List<SubtitleCue> {
+        if (cues.isEmpty() || clipDurationMs <= 0L) return cues
+        val clampedOffset = offsetMs.coerceIn(-MAX_MANUAL_OFFSET_MS, MAX_MANUAL_OFFSET_MS)
+        if (clampedOffset == 0L) return SubtitleParser.enforceNonOverlapping(cues, maxEndMs = clipDurationMs)
+
+        val shifted = cues.mapNotNull { cue ->
+            val rawStart = cue.startMs + clampedOffset
+            val rawEnd = cue.endMs + clampedOffset
+            if (rawEnd <= 0L || rawStart >= clipDurationMs) return@mapNotNull null
+            val newStart = rawStart.coerceIn(0L, clipDurationMs)
+            val newEnd = rawEnd.coerceIn(newStart, clipDurationMs)
+            if (newEnd - newStart < MIN_CUE_READABLE_MS) return@mapNotNull null
+            val newWords = cue.words.mapNotNull { w ->
+                val ws = (w.startMs + clampedOffset).coerceIn(newStart, newEnd)
+                val we = (w.endMs + clampedOffset).coerceIn(ws, newEnd)
+                if (we - ws < 20L) null else w.copy(startMs = ws, endMs = we)
+            }
+            cue.copy(
+                startMs = newStart,
+                endMs = newEnd,
+                words = newWords
+            )
+        }
+        return SubtitleParser.enforceNonOverlapping(shifted, maxEndMs = clipDurationMs)
+    }
 }

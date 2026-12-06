@@ -105,7 +105,7 @@ object BackupRestoreManager {
         val localProfile = com.ravnex.clip.account.LocalAccountStore.getOrCreateProfile(context)
         val langTag = com.ravnex.clip.i18n.AppLocaleManager.getPersistedTag(context)
         val outDir = File(context.cacheDir, "exports").apply { mkdirs() }
-        val file = File(outDir, "ravnex_clip_backup_v48_${System.currentTimeMillis()}.json")
+        val file = File(outDir, "ravnex_clip_backup_v49_${System.currentTimeMillis()}.json")
         file.writeText(buildBackupJson(jobs, presets, studioCfg, localProfile, langTag, prodPresets), Charsets.UTF_8)
         return BackupExportSummary(file, jobs.size, presets.size)
     }

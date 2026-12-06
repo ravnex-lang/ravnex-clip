@@ -646,13 +646,18 @@ data class SubtitleCue(
     val speakerLabel: String? = null,
     val words: List<SubtitleWord> = emptyList(),
     /** True ONLY when words came from real ASR word-level timestamps (e.g. Groq Whisper); false = estimated timing! */
-    val hasRealWordTimestamps: Boolean = false
+    val hasRealWordTimestamps: Boolean = false,
+    /** V4.9 Source video fingerprint provenance (prevents cross-source subtitle contamination). */
+    val sourceFingerprint: String = "",
+    /** V4.9 Stable immutable raw ASR cue ID preserved through timing alignment, polish, translation, and slicing. */
+    val originCueId: String = ""
 )
 
 enum class SubtitlePosition(val labelTr: String, val defaultYFraction: Float) {
     TOP("Üst", 0.14f),
     MIDDLE("Orta", 0.50f),
-    BOTTOM("Alt", 0.79f)
+    BOTTOM("Alt", 0.79f),
+    LOWER_BOTTOM("Alt 2 (Biraz daha aşağı)", 0.855f)
 }
 
 /** V4 Subtitle Sizing Behavior (Section 5): FIXED is default so text NEVER jumps large/small between cues! */
@@ -815,6 +820,50 @@ enum class PartBadgePosition(val id: String, val labelTr: String) {
     }
 }
 
+/** V4.9 Opt-in personal transparent watermark corner (default OFF; NEVER burns automatic app branding!). */
+enum class WatermarkCorner(val id: String, val labelTr: String) {
+    TOP_LEFT("top_left", "Sol Üst"),
+    TOP_RIGHT("top_right", "Sağ Üst"),
+    BOTTOM_LEFT("bottom_left", "Sol Alt"),
+    BOTTOM_RIGHT("bottom_right", "Sağ Alt");
+
+    companion object {
+        fun fromIdOrName(value: String?): WatermarkCorner =
+            entries.firstOrNull { it.id.equals(value, ignoreCase = true) || it.name.equals(value, ignoreCase = true) }
+                ?: TOP_RIGHT
+    }
+}
+
+/**
+ * V4.9 Optional user-customizable transparent personal watermark (e.g., "@kanal" or user handle).
+ * Strictly OFF by default (`enabled = false`, `text = ""`); when disabled or blank, ZERO pixels are drawn!
+ */
+data class PersonalWatermarkConfig(
+    val enabled: Boolean = false,
+    val text: String = "",
+    val corner: WatermarkCorner = WatermarkCorner.TOP_RIGHT,
+    /** Relative text scale [0.75..1.40] around clean subtle 28px@1080p base. */
+    val sizeScale: Float = 1.0f,
+    /** Transparent opacity [0.10..0.40] (default 0.22 = 22% subtle non-intrusive watermark). */
+    val opacity: Float = 0.22f,
+    /** Watermark RGB color (default clean white; alpha is strictly controlled by [opacity]). */
+    val colorArgb: Int = Color.WHITE,
+    val shadowEnabled: Boolean = true
+) {
+    companion object {
+        const val MAX_TEXT_LENGTH = 32
+        const val MIN_OPACITY = 0.10f
+        const val MAX_OPACITY = 0.40f
+        const val DEFAULT_OPACITY = 0.22f
+    }
+
+    val sanitizedText: String
+        get() = text.replace(Regex("[\\r\\n\\t]+"), " ").trim().take(MAX_TEXT_LENGTH)
+
+    val isEffectivelyActive: Boolean
+        get() = enabled && sanitizedText.isNotEmpty()
+}
+
 data class SubtitleStyle(
     val enabled: Boolean = true,
     val preset: SubtitlePreset = SubtitlePreset.MODERN_BOLD,
@@ -854,7 +903,9 @@ data class SubtitleStyle(
     val partBadgePosition: PartBadgePosition = PartBadgePosition.TOP_LEFT,
     val partBadgeSizeScale: Float = 1.0f,
     val partBadgeTextColor: Int = Color.WHITE,
-    val partBadgeBgColor: Int = Color.rgb(14, 16, 26)
+    val partBadgeBgColor: Int = Color.rgb(14, 16, 26),
+    /** V4.9 Opt-in personal transparent watermark (default OFF; empty text draws zero pixels). */
+    val personalWatermark: PersonalWatermarkConfig = PersonalWatermarkConfig()
 ) {
     /** Unified 4-mode projection backed directly by `(enabled, translationMode)` (zero parallel state). */
     val outputMode: SubtitleOutputMode
@@ -1136,14 +1187,24 @@ data class VideoMetadata(
     val audioSampleRate: Int,
     val audioChannels: Int,
     val bitrateBps: Long,
-    val fileSizeBytes: Long
+    val fileSizeBytes: Long,
+    /** V4.9 Fast 3-window SHA-256 content sample hash (prevents same-name/same-size collisions across videos). */
+    val contentHash: String = "",
+    /** V4.9 First source container video PTS in microseconds (0 when video starts at 0). */
+    val firstVideoPtsUs: Long = 0L,
+    /** V4.9 First source container audio PTS in microseconds (0 when audio starts at 0). */
+    val firstAudioPtsUs: Long = 0L
 ) {
     val displayWidth: Int get() = if (rotationDegrees == 90 || rotationDegrees == 270) codedHeight else codedWidth
     val displayHeight: Int get() = if (rotationDegrees == 90 || rotationDegrees == 270) codedWidth else codedHeight
 
-    /** Unique fingerprint preventing transcript/subtitle leakage across different source videos. */
+    /** Unique content-grounded fingerprint preventing transcript/subtitle leakage across different source videos. */
     val fingerprint: String
-        get() = "${displayName}_${fileSizeBytes}_${durationMs}_${codedWidth}x${codedHeight}"
+        get() = if (contentHash.isNotBlank()) {
+            "${displayName}_${fileSizeBytes}_${durationMs}_${codedWidth}x${codedHeight}_$contentHash"
+        } else {
+            "${displayName}_${fileSizeBytes}_${durationMs}_${codedWidth}x${codedHeight}"
+        }
 
     /** True when source video looks suspiciously short (e.g., accidentally re-picked a 17s exported clip). */
     fun isShortForMultiClip(minDurationSec: Int, requestedCount: Int): Boolean {
@@ -1245,7 +1306,13 @@ data class ClipCandidate(
     /** V4.6 Optional user-editable Part label (e.g. "Bölüm 1", "Part 1"); defaults to "Part $partNumber" when partNumber != null. */
     val customPartLabel: String? = null,
     /** V4.6 Opt-in video badge burning ("PART 1") — default OFF so no forced watermark/overlay ever appears! */
-    val burnPartBadgeOnVideo: Boolean = false
+    val burnPartBadgeOnVideo: Boolean = false,
+    /** V4.9 Verified subtitle package provenance hash (proven non-contaminated for [sourceFingerprint] & `[startMs, endMs]`). */
+    val subtitleProvenanceHash: String = "",
+    /** V4.9 User manual fine-tune subtitle timing offset in milliseconds (`[-2000..+2000]`, 0 = automatic). */
+    val subtitleTimingOffsetMs: Long = 0L,
+    /** V4.9 Concise redacted subtitle provenance audit badge/note. */
+    val subtitleProvenanceNote: String? = null
 ) {
     val durationMs: Long get() = (endMs - startMs).coerceAtLeast(0L)
 

@@ -63,6 +63,8 @@ data class PipelineState(
     val source: VideoMetadata? = null,
     val config: ExportConfig = ExportConfig(),
     val globalSubtitles: List<SubtitleCue> = emptyList(),
+    /** V4.9 Immutable raw ASR/imported transcript for [globalSubtitlesFingerprint]; never mutated by polish/translate/timing! */
+    val rawGlobalSubtitles: List<SubtitleCue> = emptyList(),
     val globalSubtitlesFingerprint: String = "",
     val hasRealWordTimestamps: Boolean = false,
     val transcriptionInfo: String? = null,
@@ -355,10 +357,14 @@ object ClipPipelineController {
                     try {
                         val uri = Uri.parse(next.uriString)
                         val meta = MediaInspector.stageAndInspect(appCtx, uri)
+                        cachedShotIndex = null
+                        cachedAudioAnalysis = null
+                        observationCache.invalidateIfDifferentSource(meta.fingerprint)
                         _state.update { s ->
                             s.copy(
                                 source = meta,
                                 globalSubtitles = emptyList(),
+                                rawGlobalSubtitles = emptyList(),
                                 globalSubtitlesFingerprint = "",
                                 transcriptionInfo = null,
                                 burnedSubtitleRiskWarning = null,
@@ -512,12 +518,18 @@ object ClipPipelineController {
             postToast("Geçerli SRT/VTT zaman damgası bulunamadı.")
             return 0
         }
+        val taggedParsed = com.ravnex.clip.subtitle.SubtitleProvenanceEngine.assignStableCueIds(
+            cues = SubtitleParser.enforceNonOverlapping(parsed),
+            sourceFingerprint = src.fingerprint,
+            chunkIndex = 0
+        )
         _state.update {
             it.copy(
-                globalSubtitles = parsed,
+                globalSubtitles = taggedParsed,
+                rawGlobalSubtitles = taggedParsed,
                 globalSubtitlesFingerprint = src.fingerprint,
                 hasRealWordTimestamps = false,
-                transcriptionInfo = "$sourceLabel (${parsed.size} satır · Satır zamanlı)",
+                transcriptionInfo = "$sourceLabel (${taggedParsed.size} satır · Satır zamanlı)",
                 asrErrorDetail = null,
                 pendingAsrFailureReason = null
             )
@@ -527,12 +539,12 @@ object ClipPipelineController {
                 context = context,
                 customProposals = lastPendingCustomProposals,
                 customSourceLabel = lastPendingCustomLabel,
-                overrideSubtitles = parsed,
+                overrideSubtitles = taggedParsed,
                 allowContinueWithoutAsr = true,
                 onFinished = onFinished
             )
         }
-        return parsed.size
+        return taggedParsed.size
     }
 
     fun retryAsrAndGenerate(context: Context, onFinished: (List<ClipCandidate>) -> Unit = {}) {
@@ -647,6 +659,7 @@ object ClipPipelineController {
                         source = meta,
                         // Strictly purge subtitles & analysis panel state when source changes so old video data NEVER leaks!
                         globalSubtitles = if (sameSource) s.globalSubtitles else emptyList(),
+                        rawGlobalSubtitles = if (sameSource) s.rawGlobalSubtitles else emptyList(),
                         globalSubtitlesFingerprint = if (sameSource) s.globalSubtitlesFingerprint else "",
                         hasRealWordTimestamps = if (sameSource) s.hasRealWordTimestamps else false,
                         transcriptionInfo = if (sameSource) s.transcriptionInfo else null,
@@ -861,13 +874,26 @@ object ClipPipelineController {
 
             try {
                 // Step 1: Source-fingerprinted Resilient Chunked ASR (shared across ALL output aspect ratios!)
-                // V4.6 §7.A: Subtitle OFF still allows optional non-blocking ASR solely for semantic clip selection & SEO!
-                var globalCues = when {
-                    overrideSubtitles != null -> SubtitleParser.enforceNonOverlapping(overrideSubtitles)
+                // V4.9 P0: Always start each run from IMMUTABLE rawGlobalSubtitles so prior runs' polish/translation
+                // NEVER mutates or contaminates subsequent runs on the same video!
+                val initialRaw = when {
+                    overrideSubtitles != null -> com.ravnex.clip.subtitle.SubtitleProvenanceEngine.assignStableCueIds(
+                        cues = SubtitleParser.enforceNonOverlapping(overrideSubtitles),
+                        sourceFingerprint = src.fingerprint,
+                        chunkIndex = 0
+                    )
+                    current.globalSubtitlesFingerprint == src.fingerprint && current.rawGlobalSubtitles.isNotEmpty() ->
+                        SubtitleParser.enforceNonOverlapping(current.rawGlobalSubtitles)
                     current.globalSubtitlesFingerprint == src.fingerprint && current.globalSubtitles.isNotEmpty() ->
-                        SubtitleParser.enforceNonOverlapping(current.globalSubtitles)
+                        com.ravnex.clip.subtitle.SubtitleProvenanceEngine.assignStableCueIds(
+                            cues = SubtitleParser.enforceNonOverlapping(current.globalSubtitles),
+                            sourceFingerprint = src.fingerprint,
+                            chunkIndex = 0
+                        )
                     else -> emptyList()
                 }
+                var immutableRawCues = initialRaw
+                var globalCues = initialRaw
                 var trInfo = if (current.globalSubtitlesFingerprint == src.fingerprint) current.transcriptionInfo else null
                 var hasRealWordTiming = if (current.globalSubtitlesFingerprint == src.fingerprint) current.hasRealWordTimestamps else globalCues.any { it.hasRealWordTimestamps }
                 var asrErr: String? = null
@@ -889,7 +915,12 @@ object ClipPipelineController {
                             }
 
                             if (asrRes.success && asrRes.cues.isNotEmpty()) {
-                                globalCues = SubtitleParser.enforceNonOverlapping(asrRes.cues)
+                                immutableRawCues = com.ravnex.clip.subtitle.SubtitleProvenanceEngine.assignStableCueIds(
+                                    cues = SubtitleParser.enforceNonOverlapping(asrRes.cues),
+                                    sourceFingerprint = src.fingerprint,
+                                    chunkIndex = 0
+                                )
+                                globalCues = immutableRawCues
                                 hasRealWordTiming = asrRes.hasRealWordTimestamps
                                 val wordTag = if (hasRealWordTiming) "Gerçek kelime zamanlı" else "Satır zamanlı (tahmini kelime vurgusu)"
                                 trInfo = "${asrRes.providerName ?: "ASR"} · ${asrRes.modelName ?: ""} (${globalCues.size} satır · ${asrRes.succeededChunks}/${asrRes.totalChunks} parça · $wordTag)"
@@ -902,6 +933,7 @@ object ClipPipelineController {
                                 updateIfCurrent(jobSeq) {
                                     it.copy(
                                         globalSubtitles = globalCues,
+                                        rawGlobalSubtitles = immutableRawCues,
                                         globalSubtitlesFingerprint = src.fingerprint,
                                         hasRealWordTimestamps = hasRealWordTiming,
                                         transcriptionInfo = trInfo,
@@ -942,12 +974,18 @@ object ClipPipelineController {
                                 updatePhase(appCtx, jobSeq, "Anlam analizi için konuşma okunuyor (altyazı kapalı)…", 0.05f + p * 0.10f, stageDetail = msg)
                             }
                             if (asrRes.success && asrRes.cues.isNotEmpty()) {
-                                globalCues = SubtitleParser.enforceNonOverlapping(asrRes.cues)
+                                immutableRawCues = com.ravnex.clip.subtitle.SubtitleProvenanceEngine.assignStableCueIds(
+                                    cues = SubtitleParser.enforceNonOverlapping(asrRes.cues),
+                                    sourceFingerprint = src.fingerprint,
+                                    chunkIndex = 0
+                                )
+                                globalCues = immutableRawCues
                                 hasRealWordTiming = asrRes.hasRealWordTimestamps
                                 trInfo = "Anlam analizi transkripti alındı (${globalCues.size} satır · Altyazı çıkışı KAPALI)"
                                 updateIfCurrent(jobSeq) {
                                     it.copy(
                                         globalSubtitles = globalCues,
+                                        rawGlobalSubtitles = immutableRawCues,
                                         globalSubtitlesFingerprint = src.fingerprint,
                                         hasRealWordTimestamps = hasRealWordTiming,
                                         transcriptionInfo = trInfo
@@ -964,6 +1002,7 @@ object ClipPipelineController {
                     updateIfCurrent(jobSeq) {
                         it.copy(
                             globalSubtitles = globalCues,
+                            rawGlobalSubtitles = immutableRawCues,
                             globalSubtitlesFingerprint = src.fingerprint,
                             hasRealWordTimestamps = hasRealWordTiming,
                             transcriptionInfo = trInfo
@@ -1256,11 +1295,12 @@ object ClipPipelineController {
                                 0.25f,
                                 stageDetail = "Klip kapsamlı imla kontrolü (${scopedCues.size} satır)"
                             )
-                            val polishKey = "${src.fingerprint}_${selectedIndices.first()}_${selectedIndices.last()}_${scopedCues.size}"
+                            // V4.9 P0: AIOrchestrator hashes full src.fingerprint + EVERY scoped cue (id, start, end, text)
+                            // + glossary + OCR terms with SHA-256 -> eliminates V4.8 48-char truncation & clip-set collision!
                             val polishOut = orchestrator.polishTurkishSubtitlesResilient(
                                 cues = scopedCues,
                                 checkpointDir = asrCheckpointDir,
-                                cacheKey = polishKey,
+                                cacheKey = src.fingerprint,
                                 maxTotalBudgetMs = 45_000L,
                                 customGlossaryText = cfg.customGlossaryText,
                                 ocrTerms = ocrTerms
@@ -1375,10 +1415,12 @@ object ClipPipelineController {
                         }
 
                         if (cuesModified) {
-                            val mergedGlobal = globalCues.toMutableList()
-                            selectedIndices.forEachIndexed { localIdx, globalIdx ->
-                                if (localIdx < scopedCues.size) mergedGlobal[globalIdx] = scopedCues[localIdx]
-                            }
+                            // V4.9 P0: Merge transformed cues STRICTLY by stable cue.id (NEVER positional list index!)
+                            // and NEVER mutate immutableRawCues!
+                            val mergedGlobal = com.ravnex.clip.subtitle.SubtitleProvenanceEngine.mergeScopedCuesById(
+                                baseGlobalCues = globalCues,
+                                updatedScopedCues = scopedCues
+                            )
                             globalCues = SubtitleParser.enforceNonOverlapping(mergedGlobal)
                             baseHighlights = baseHighlights.map { h ->
                                 h.copy(
@@ -1935,6 +1977,49 @@ object ClipPipelineController {
                     isIndeterminate = false
                 )
 
+                val rawGlobalForAudit = _state.value.let { st ->
+                    if (st.globalSubtitlesFingerprint == src.fingerprint) st.rawGlobalSubtitles else emptyList()
+                }
+                val clipSubtitlesForRender = if (clip.subtitleTimingOffsetMs != 0L) {
+                    com.ravnex.clip.subtitle.SubtitleTimingEngine.applyManualTimingOffset(
+                        cues = clip.subtitles,
+                        offsetMs = clip.subtitleTimingOffsetMs,
+                        clipDurationMs = clip.durationMs
+                    )
+                } else {
+                    SubtitleParser.enforceNonOverlapping(clip.subtitles, maxEndMs = clip.durationMs)
+                }
+                val clipForAudit = updatedClips[i].copy(
+                    subtitles = clipSubtitlesForRender,
+                    subtitleStyle = renderSubStyle
+                )
+                val provenance = com.ravnex.clip.subtitle.SubtitleProvenanceEngine.validateClipSubtitleProvenance(
+                    clip = clipForAudit,
+                    rawGlobalCues = rawGlobalForAudit,
+                    expectedSourceFingerprint = src.fingerprint,
+                    expectedJobId = jobId
+                )
+                DiagnosticLogStore.record(appCtx, "SUB_PROVENANCE", provenance.safeDiagnosticLog)
+                if (!provenance.passed) {
+                    updatedClips[i] = updatedClips[i].copy(
+                        status = ClipStatus.FAILED,
+                        progress = 0f,
+                        subtitleProvenanceHash = provenance.provenanceHash,
+                        subtitleProvenanceNote = "Engellendi ✕",
+                        errorMessage = provenance.failureReason ?: "Altyazı bütünlük doğrulaması başarısız."
+                    )
+                    updateIfCurrent(jobSeq) { it.copy(clips = updatedClips.toList()) }
+                    persistCp(false, "provenance_blocked_${i + 1}")
+                    continue
+                }
+                updatedClips[i] = updatedClips[i].copy(
+                    subtitles = clipSubtitlesForRender,
+                    subtitleProvenanceHash = provenance.provenanceHash,
+                    subtitleProvenanceNote = if (renderSubStyle.enabled && clipSubtitlesForRender.isNotEmpty()) {
+                        "Doğrulandı ✓ (${clipSubtitlesForRender.size} satır)"
+                    } else null
+                )
+
                 val outFile = File(clipsDir, "ravnex_${jobId}_clip${clip.index}_${clip.aspectRatio.fileTag}.mp4")
                 val engine = ClipRenderEngine()
                 activeRenderEngine = engine
@@ -1960,7 +2045,7 @@ object ClipPipelineController {
                         faceSafeMargin = cfg.cropSettings.faceSafeMargin,
                         cropTrack = plan.track,
                         cropTimeline = plan.timeline,
-                        subtitles = SubtitleParser.enforceNonOverlapping(clip.subtitles),
+                        subtitles = clipSubtitlesForRender,
                         subtitleStyle = renderSubStyle,
                         enhancement = cfg.enhancement,
                         allowMultiPanel = layoutPolicy.allowMultiPanel,
@@ -2083,42 +2168,73 @@ object ClipPipelineController {
         val src = current.source
         if (src == null) {
             postToast("Düzenlenen klibin kaynak videosu yüklü değil.")
+            onDone(false)
+            return
+        }
+        // V4.9 P0 Cross-source guard: NEVER render Video B frames with Video A's timestamps/subtitles!
+        if (edited.sourceFingerprint.isNotBlank() && edited.sourceFingerprint != src.fingerprint) {
+            postToast("Bu klip farklı bir kaynak videodan üretilmiş; yeniden oluşturmak için önce ilgili kaynak videoyu yükleyin.")
+            onDone(false)
             return
         }
         if (current.isBusy) {
             postToast("Başka bir işlem sürüyor.")
+            onDone(false)
             return
         }
         val (clampedStart, clampedEnd) = ClipBoundaryValidator.clampManualTrim(edited.startMs, edited.endMs, src.durationMs)
-        val safeEdited = edited.copy(startMs = clampedStart, endMs = clampedEnd)
+        val safeEdited = edited.copy(
+            startMs = clampedStart,
+            endMs = clampedEnd,
+            sourceFingerprint = edited.sourceFingerprint.ifBlank { src.fingerprint }
+        )
+        val rawGlobalForAudit = if (current.globalSubtitlesFingerprint == src.fingerprint) current.rawGlobalSubtitles else emptyList()
+        val provenance = com.ravnex.clip.subtitle.SubtitleProvenanceEngine.validateClipSubtitleProvenance(
+            clip = safeEdited,
+            rawGlobalCues = rawGlobalForAudit,
+            expectedSourceFingerprint = src.fingerprint,
+            expectedJobId = safeEdited.jobId
+        )
+        if (!provenance.passed) {
+            DiagnosticLogStore.record(context.applicationContext, "SUB_PROVENANCE", provenance.safeDiagnosticLog)
+            postToast(provenance.failureReason ?: "Altyazı bütünlük doğrulaması başarısız; yeniden render engellendi.")
+            onDone(false)
+            return
+        }
+        val verifiedEdited = safeEdited.copy(
+            subtitleProvenanceHash = provenance.provenanceHash,
+            subtitleProvenanceNote = if (safeEdited.subtitleStyle.enabled && safeEdited.subtitles.isNotEmpty()) {
+                "Doğrulandı ✓ (${safeEdited.subtitles.size} satır)"
+            } else null
+        )
         val appCtx = context.applicationContext
         val cfg = current.config
         val jobSeq = activeJobSequence.incrementAndGet()
 
         activeJob = scope.launch {
             val cropEngine = SmartCropEngine(appCtx)
-            ClipProcessingService.start(appCtx, "Klip ${safeEdited.index} (${safeEdited.aspectRatio.shortLabel}) yeniden oluşturuluyor…")
+            ClipProcessingService.start(appCtx, "Klip ${verifiedEdited.index} (${verifiedEdited.aspectRatio.shortLabel}) yeniden oluşturuluyor…")
             updateIfCurrent(jobSeq) { s ->
                 s.copy(
                     isBusy = true,
-                    phaseMessage = "Klip ${safeEdited.index} (${safeEdited.aspectRatio.shortLabel}) yeniden işleniyor…",
-                    clips = s.clips.map { if (it.id == safeEdited.id) safeEdited.copy(status = ClipStatus.TRACKING, progress = 0.05f, errorMessage = null) else it }
+                    phaseMessage = "Klip ${verifiedEdited.index} (${verifiedEdited.aspectRatio.shortLabel}) yeniden işleniyor…",
+                    clips = s.clips.map { if (it.id == verifiedEdited.id) verifiedEdited.copy(status = ClipStatus.TRACKING, progress = 0.05f, errorMessage = null) else it }
                 )
             }
             try {
                 val layoutPolicy = com.ravnex.clip.director.LayoutPolicy.resolve(cfg.cropSettings)
-                val editTargetAspect = safeEdited.outputWidth.toFloat() / safeEdited.outputHeight.toFloat().coerceAtLeast(1f)
+                val editTargetAspect = verifiedEdited.outputWidth.toFloat() / verifiedEdited.outputHeight.toFloat().coerceAtLeast(1f)
                 val reusableShots = cachedShotIndex?.takeIf { it.sourceFingerprint == src.fingerprint }
-                val enableFace = safeEdited.cropMode != com.ravnex.clip.model.CropMode.OBJECT_TRACK
-                val cachedObs = observationCache.get(src.fingerprint, safeEdited.startMs, safeEdited.endMs, enableFace, rotationDegrees = src.rotationDegrees)
+                val enableFace = verifiedEdited.cropMode != com.ravnex.clip.model.CropMode.OBJECT_TRACK
+                val cachedObs = observationCache.get(src.fingerprint, verifiedEdited.startMs, verifiedEdited.endMs, enableFace, rotationDegrees = src.rotationDegrees)
                 val plan = cropEngine.analyzeCropPlan(
                     sourcePath = src.localFilePath,
-                    startMs = safeEdited.startMs,
-                    endMs = safeEdited.endMs,
-                    mode = safeEdited.cropMode,
-                    manualFocusX = safeEdited.manualFocusX,
-                    manualFocusY = safeEdited.manualFocusY,
-                    manualZoom = safeEdited.manualZoom,
+                    startMs = verifiedEdited.startMs,
+                    endMs = verifiedEdited.endMs,
+                    mode = verifiedEdited.cropMode,
+                    manualFocusX = verifiedEdited.manualFocusX,
+                    manualFocusY = verifiedEdited.manualFocusY,
+                    manualZoom = verifiedEdited.manualZoom,
                     contentType = cfg.contentType,
                     targetAspect = editTargetAspect,
                     cropSettings = cfg.cropSettings,
@@ -2127,12 +2243,12 @@ object ClipPipelineController {
                 )
                 plan.metrics.fallbackWarningTr?.let { warn ->
                     updateIfCurrent(jobSeq) { s ->
-                        s.copy(warnings = (s.warnings + "Klip ${safeEdited.index}: $warn").distinct())
+                        s.copy(warnings = (s.warnings + "Klip ${verifiedEdited.index}: $warn").distinct())
                     }
                 }
-                val jobId = safeEdited.jobId.ifBlank { "edit_${System.currentTimeMillis()}" }
+                val jobId = verifiedEdited.jobId.ifBlank { "edit_${System.currentTimeMillis()}" }
                 val outDir = File(JobHistoryStore.jobDir(appCtx, jobId), "clips").apply { mkdirs() }
-                val outFile = File(outDir, "ravnex_edit_${System.currentTimeMillis()}_clip${safeEdited.index}_${safeEdited.aspectRatio.fileTag}.mp4")
+                val outFile = File(outDir, "ravnex_edit_${System.currentTimeMillis()}_clip${verifiedEdited.index}_${verifiedEdited.aspectRatio.fileTag}.mp4")
                 val engine = ClipRenderEngine()
                 activeRenderEngine = engine
 
@@ -2140,12 +2256,12 @@ object ClipPipelineController {
                     ClipRenderRequest(
                         sourcePath = src.localFilePath,
                         outputFile = outFile,
-                        startMs = safeEdited.startMs,
-                        endMs = safeEdited.endMs,
+                        startMs = verifiedEdited.startMs,
+                        endMs = verifiedEdited.endMs,
                         resolution = cfg.resolution,
-                        aspectRatio = safeEdited.aspectRatio,
-                        outputWidth = safeEdited.outputWidth,
-                        outputHeight = safeEdited.outputHeight,
+                        aspectRatio = verifiedEdited.aspectRatio,
+                        outputWidth = verifiedEdited.outputWidth,
+                        outputHeight = verifiedEdited.outputHeight,
                         targetFps = cfg.fps.fps,
                         qualityProfile = cfg.qualityProfile,
                         manualBitrateKbps = cfg.manualBitrateKbps,
@@ -2157,13 +2273,13 @@ object ClipPipelineController {
                         faceSafeMargin = cfg.cropSettings.faceSafeMargin,
                         cropTrack = plan.track,
                         cropTimeline = plan.timeline,
-                        subtitles = SubtitleParser.enforceNonOverlapping(safeEdited.subtitles),
-                        subtitleStyle = safeEdited.subtitleStyle,
+                        subtitles = SubtitleParser.enforceNonOverlapping(verifiedEdited.subtitles, maxEndMs = verifiedEdited.durationMs),
+                        subtitleStyle = verifiedEdited.subtitleStyle,
                         enhancement = cfg.enhancement,
                         allowMultiPanel = layoutPolicy.allowMultiPanel,
                         allowGamingWebcamPanel = layoutPolicy.allowGamingWebcamPanel,
                         allowBlurBackground = layoutPolicy.allowBlurBackground,
-                        partBadgeLabel = if (safeEdited.burnPartBadgeOnVideo) safeEdited.resolvedPartLabel else null,
+                        partBadgeLabel = if (verifiedEdited.burnPartBadgeOnVideo) verifiedEdited.resolvedPartLabel else null,
                         onFrameTelemetry = { renderedF, totalF, curSec ->
                             val tel = "Kare $renderedF/$totalF · ${"%.1f".format(curSec)} sn"
                             updateIfCurrent(jobSeq) { s ->
@@ -2180,30 +2296,30 @@ object ClipPipelineController {
                     updateIfCurrent(jobSeq) { s ->
                         s.copy(
                             overallProgress = p,
-                            clips = s.clips.map { if (it.id == safeEdited.id) it.copy(status = ClipStatus.ENCODING, progress = p) else it }
+                            clips = s.clips.map { if (it.id == verifiedEdited.id) it.copy(status = ClipStatus.ENCODING, progress = p) else it }
                         )
                     }
                 }
                 if (isCurrentJob(jobSeq)) activeRenderEngine = null
 
-                val hasPriorWorkingMp4 = safeEdited.outputFile?.exists() == true && (safeEdited.outputFile?.length() ?: 0L) > 1024L
+                val hasPriorWorkingMp4 = verifiedEdited.outputFile?.exists() == true && (verifiedEdited.outputFile?.length() ?: 0L) > 1024L
                 val updatedClip = if (res.success && res.outputFile != null) {
-                    val coverFile = safeEdited.coverImageFile ?: File(
+                    val coverFile = verifiedEdited.coverImageFile ?: File(
                         File(JobHistoryStore.jobDir(appCtx, jobId), "covers").apply { mkdirs() },
-                        "cover_edit_${System.currentTimeMillis()}_clip${safeEdited.index}.jpg"
+                        "cover_edit_${System.currentTimeMillis()}_clip${verifiedEdited.index}.jpg"
                     )
                     val refreshedCover = CoverFrameExtractor.generateBestCover(
                         mp4File = res.outputFile,
-                        durationMs = res.info?.durationMs ?: safeEdited.durationMs,
-                        headline = safeEdited.seo?.coverHeadline ?: safeEdited.title.take(24),
+                        durationMs = res.info?.durationMs ?: verifiedEdited.durationMs,
+                        headline = verifiedEdited.seo?.coverHeadline ?: verifiedEdited.title.take(24),
                         outFile = coverFile
                     )
-                    safeEdited.copy(
+                    verifiedEdited.copy(
                         resolvedCropMode = plan.resolvedMode,
                         cropTrack = plan.track,
                         cropMetrics = plan.metrics,
                         outputFile = res.outputFile,
-                        coverImageFile = refreshedCover ?: safeEdited.coverImageFile,
+                        coverImageFile = refreshedCover ?: verifiedEdited.coverImageFile,
                         exportInfo = res.info,
                         status = ClipStatus.READY,
                         progress = 1f,
@@ -2212,13 +2328,13 @@ object ClipPipelineController {
                 } else if (hasPriorWorkingMp4) {
                     // V4.6 Safe Re-Render: never overwrite/destroy a working MP4 if re-export fails!
                     runCatching { outFile.delete() }
-                    safeEdited.copy(
+                    verifiedEdited.copy(
                         status = ClipStatus.READY,
                         progress = 1f,
                         errorMessage = "Yeniden işleme başarısız (önceki MP4 korundu): ${res.errorMessage}"
                     )
                 } else {
-                    safeEdited.copy(status = ClipStatus.FAILED, progress = 0f, errorMessage = res.errorMessage)
+                    verifiedEdited.copy(status = ClipStatus.FAILED, progress = 0f, errorMessage = res.errorMessage)
                 }
 
                 val newHistory = JobHistoryStore.updateClipInHistory(appCtx, updatedClip)
@@ -2227,30 +2343,30 @@ object ClipPipelineController {
                         isBusy = false,
                         overallProgress = 1f,
                         jobHistory = newHistory,
-                        phaseMessage = if (res.success) "Klip ${safeEdited.index} güncellendi ✓" else "Klip ${safeEdited.index} hatası: ${res.errorMessage}",
+                        phaseMessage = if (res.success) "Klip ${verifiedEdited.index} güncellendi ✓" else "Klip ${verifiedEdited.index} hatası: ${res.errorMessage}",
                         toastMessage = if (!res.success && hasPriorWorkingMp4) "Yeniden işleme başarısız oldu; önceki çalışan MP4 korundu." else s.toastMessage,
-                        clips = s.clips.map { if (it.id == safeEdited.id) updatedClip else it }
+                        clips = s.clips.map { if (it.id == verifiedEdited.id) updatedClip else it }
                     )
                 }
-                ClipProcessingService.stop(appCtx, if (res.success) "Klip ${safeEdited.index} hazır ✓" else null)
+                ClipProcessingService.stop(appCtx, if (res.success) "Klip ${verifiedEdited.index} hazır ✓" else null)
                 withContext(Dispatchers.Main) { onDone(res.success) }
             } catch (e: Exception) {
                 ClipProcessingService.stop(appCtx, null)
-                val hasPriorWorkingMp4 = safeEdited.outputFile?.exists() == true && (safeEdited.outputFile?.length() ?: 0L) > 1024L
+                val hasPriorWorkingMp4 = verifiedEdited.outputFile?.exists() == true && (verifiedEdited.outputFile?.length() ?: 0L) > 1024L
                 val restoredClip = if (hasPriorWorkingMp4) {
-                    safeEdited.copy(
+                    verifiedEdited.copy(
                         status = ClipStatus.READY,
                         progress = 1f,
                         errorMessage = "Yeniden işleme başarısız (önceki MP4 korundu): ${e.message}"
                     )
                 } else {
-                    safeEdited.copy(status = ClipStatus.FAILED, errorMessage = e.message)
+                    verifiedEdited.copy(status = ClipStatus.FAILED, errorMessage = e.message)
                 }
                 updateIfCurrent(jobSeq) { s ->
                     s.copy(
                         isBusy = false,
                         phaseMessage = "Yeniden işleme hatası: ${e.message}",
-                        clips = s.clips.map { if (it.id == safeEdited.id) restoredClip else it }
+                        clips = s.clips.map { if (it.id == verifiedEdited.id) restoredClip else it }
                     )
                 }
                 withContext(Dispatchers.Main) { onDone(false) }
@@ -2259,6 +2375,151 @@ object ClipPipelineController {
                 cropEngine.close()
             }
         }
+    }
+
+    /**
+     * V4.9 Sidecar Subtitle-Only Save (§03):
+     * Saves updated cues, timing offset, and style immediately for SRT/WebVTT export WITHOUT forcing
+     * a video re-render! Burned-in MP4 pixels only change if the user explicitly triggers re-export.
+     */
+    fun saveClipSubtitlesOnly(
+        context: Context,
+        edited: ClipCandidate,
+        onDone: (ClipCandidate) -> Unit = {}
+    ) {
+        val appCtx = context.applicationContext
+        val sanitizedCues = SubtitleParser.enforceNonOverlapping(edited.subtitles, maxEndMs = edited.durationMs)
+        val hash = com.ravnex.clip.subtitle.SubtitleProvenanceEngine.buildSubtitleContentHash(sanitizedCues)
+        val updated = edited.copy(
+            subtitles = sanitizedCues,
+            subtitleProvenanceHash = hash,
+            subtitleProvenanceNote = if (sanitizedCues.isNotEmpty()) {
+                "SRT/VTT kaydedildi (${sanitizedCues.size} satır · Yakılı MP4 için yeniden render gerekir)"
+            } else null
+        )
+        scope.launch {
+            val newHistory = JobHistoryStore.updateClipInHistory(appCtx, updated)
+            _state.update { s ->
+                s.copy(
+                    clips = s.clips.map { if (it.id == updated.id) updated else it },
+                    jobHistory = newHistory,
+                    toastMessage = "Altyazı değişiklikleri SRT/VTT için kaydedildi ✓ (Videodaki yakılı altyazıyı güncellemek için yeniden render edin)"
+                )
+            }
+            withContext(Dispatchers.Main) { onDone(updated) }
+        }
+    }
+
+    /**
+     * V4.9 Single-Clip Subtitle Regeneration / Re-Transcription (§02e / §03):
+     * Rebuilds ONLY this clip's subtitles WITHOUT re-running highlight selection or crop tracking!
+     *  - When [reTranscribeFromAudio] is `true`: extracts ONLY `[clip.startMs, clip.endMs]` audio and runs
+     *    fresh ASR solely for this clip (bypassing full-video cache).
+     *  - When `false`: cleanly re-slices from the immutable source `rawGlobalSubtitles` (if matching
+     *    `sourceFingerprint`) and re-applies VAD speech-onset alignment + glossary disambiguation.
+     */
+    suspend fun regenerateSubtitlesForClip(
+        context: Context,
+        clip: ClipCandidate,
+        source: VideoMetadata,
+        reTranscribeFromAudio: Boolean,
+        onStatus: (String) -> Unit = {}
+    ): Pair<List<SubtitleCue>, String> = withContext(Dispatchers.IO) {
+        if (clip.sourceFingerprint.isNotBlank() && clip.sourceFingerprint != source.fingerprint) {
+            return@withContext clip.subtitles to "Klip farklı bir kaynak videoya ait; yeniden altyazı üretimi engellendi."
+        }
+        val appCtx = context.applicationContext
+        val cfg = _state.value.config
+        val customGlossary = com.ravnex.clip.subtitle.SubtitleContextDisambiguator.parseCustomGlossary(cfg.customGlossaryText)
+
+        val baseClipCues: List<SubtitleCue>
+        val sourceNote: String
+        if (reTranscribeFromAudio) {
+            val orchestrator = AIOrchestrator(
+                keys = ApiKeyStore(appCtx),
+                qualityProfileOverride = { cfg.aiQualityProfile },
+                onUsageEvent = { recordUsageEvent(it) }
+            )
+            val asrRes = AsrPipeline(orchestrator).transcribeSingleClipRange(
+                sourcePath = source.localFilePath,
+                sourceFingerprint = source.fingerprint,
+                clipStartMs = clip.startMs,
+                clipEndMs = clip.endMs,
+                language = cfg.speechLanguage,
+                workDir = File(appCtx.cacheDir, "asr_chunks"),
+                onProgress = onStatus
+            )
+            if (!asrRes.success || asrRes.cues.isEmpty()) {
+                return@withContext clip.subtitles to (asrRes.errorDetail ?: "Tek klip ASR başarısız oldu.")
+            }
+            baseClipCues = asrRes.cues
+            sourceNote = "Klip sesi yeniden transkribe edildi (${asrRes.modelName ?: "ASR"} · ${baseClipCues.size} satır)"
+        } else {
+            val st = _state.value
+            val immutableRaw = if (st.globalSubtitlesFingerprint == source.fingerprint) {
+                st.rawGlobalSubtitles.ifEmpty { st.globalSubtitles }
+            } else emptyList()
+            if (immutableRaw.isEmpty()) {
+                return@withContext clip.subtitles to "Ham transkript bellekte yok; 'Ses Dosyasından Yeniden Transkribe Et' seçeneğini kullanın."
+            }
+            onStatus("Ham transkriptten klip aralığı yeniden kesiliyor…")
+            baseClipCues = SubtitleParser.sliceForClip(immutableRaw, clip.startMs, clip.endMs)
+            sourceNote = "Ham transkriptten yeniden oluşturuldu (${baseClipCues.size} satır)"
+        }
+
+        // Apply clip-local acoustic onset alignment if audio envelope is cached for this source
+        val audioEnv = cachedAudioAnalysis?.takeIf { it.first == source.fingerprint }?.second
+        var refined = if (audioEnv != null && audioEnv.rmsEnvelope.isNotEmpty() && audioEnv.windowMs > 0) {
+            val startIdx = (clip.startMs / audioEnv.windowMs).toInt().coerceIn(0, audioEnv.rmsEnvelope.lastIndex)
+            val endIdx = (clip.endMs / audioEnv.windowMs).toInt().coerceIn(startIdx, audioEnv.rmsEnvelope.lastIndex)
+            val sliceEnv = audioEnv.rmsEnvelope.copyOfRange(startIdx, (endIdx + 1).coerceAtMost(audioEnv.rmsEnvelope.size))
+            com.ravnex.clip.subtitle.SubtitleTimingEngine.realignEarlyOnsetsWithAudioVad(
+                cues = baseClipCues,
+                rmsEnvelope = sliceEnv,
+                windowMs = audioEnv.windowMs,
+                maxTimelineMs = clip.durationMs,
+                hasAudioSpeechEnergy = audioEnv.hasSpeechEnergy
+            ).cues
+        } else {
+            SubtitleParser.enforceNonOverlapping(baseClipCues, maxEndMs = clip.durationMs)
+        }
+
+        refined = com.ravnex.clip.subtitle.SubtitleContextDisambiguator.disambiguateCues(
+            cues = refined,
+            customGlossary = customGlossary
+        ).first
+
+        val outMode = clip.subtitleStyle.outputMode
+        if ((outMode == com.ravnex.clip.model.SubtitleOutputMode.TARGET_ONLY ||
+                outMode == com.ravnex.clip.model.SubtitleOutputMode.DUAL_BILINGUAL) &&
+            cfg.translateTo != LanguageOption.NONE &&
+            refined.isNotEmpty()
+        ) {
+            onStatus("${cfg.translateTo.labelTr} çevirisi yenileniyor…")
+            val orchestrator = AIOrchestrator(
+                keys = ApiKeyStore(appCtx),
+                qualityProfileOverride = { cfg.aiQualityProfile },
+                onUsageEvent = { recordUsageEvent(it) }
+            )
+            val trOut = translateCuesResilient(
+                cues = refined,
+                targetLang = cfg.translateTo,
+                sourceLang = cfg.speechLanguage,
+                orchestrator = orchestrator,
+                customGlossaryText = cfg.customGlossaryText
+            ) { onStatus(it) }
+            if (trOut.succeeded) {
+                refined = trOut.cues
+            }
+        }
+
+        val finalCues = SubtitleParser.enforceNonOverlapping(refined, maxEndMs = clip.durationMs)
+        DiagnosticLogStore.record(
+            appCtx,
+            "SUB_REGEN",
+            "clip=${clip.id.take(8)} reAsr=$reTranscribeFromAudio cues=${finalCues.size} range=${clip.startMs}..${clip.endMs}"
+        )
+        finalCues to "$sourceNote ✓ (Yakılı MP4'ü güncellemek için 'Uygula ve MP4'ü Yeniden Oluştur' kullanın)"
     }
 
     /** Updates SEO metadata and optionally re-renders the editable cover JPG at a chosen timestamp & headline. */

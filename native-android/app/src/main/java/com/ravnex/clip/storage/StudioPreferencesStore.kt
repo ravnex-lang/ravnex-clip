@@ -139,7 +139,7 @@ object StudioPreferencesStore {
             .put("colorProfile", c.enhancement.colorProfile.id))
         put("generateSeoAndCover", c.generateSeoAndCover)
         put("seoLanguage", c.seoLanguage.code)
-        put("prefsMinorVersion", 8)
+        put("prefsMinorVersion", 9)
         put("allowCloudVideoUpload", c.allowCloudVideoUpload)
         if (c.customGlossaryText.isNotBlank()) put("customGlossaryText", c.customGlossaryText)
         put("clipOrderMode", c.clipOrderMode.id)

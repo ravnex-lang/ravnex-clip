@@ -130,6 +130,65 @@ object AudioExtractor {
     }
 
     /**
+     * V4.9 Single-clip audio extractor for targeted per-clip subtitle regeneration / re-transcription (§02e / §03).
+     * Extracts ONLY `[startMs, endMs]` into a compact M4A chunk anchored strictly at `actualAudioOriginMs`
+     * so single-clip ASR NEVER wastes quota re-transcribing the entire source video!
+     */
+    fun extractSingleRangeAudioForAsr(
+        sourcePath: String,
+        outDir: File,
+        startMs: Long,
+        endMs: Long
+    ): AudioChunk? {
+        val safeStart = startMs.coerceAtLeast(0L)
+        val safeEnd = endMs.coerceAtLeast(safeStart + 500L)
+        outDir.mkdirs()
+        val extractor = MediaExtractor()
+        var audioTrack = -1
+        var audioFormat: MediaFormat? = null
+        try {
+            extractor.setDataSource(sourcePath)
+            for (i in 0 until extractor.trackCount) {
+                val fmt = extractor.getTrackFormat(i)
+                if (fmt.getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true) {
+                    audioTrack = i
+                    audioFormat = fmt
+                    break
+                }
+            }
+        } finally {
+            runCatching { extractor.release() }
+        }
+        if (audioTrack < 0 || audioFormat == null) return null
+
+        val mime = audioFormat.getString(MediaFormat.KEY_MIME).orEmpty()
+        val isAac = mime.equals(MediaFormat.MIMETYPE_AUDIO_AAC, ignoreCase = true)
+        val chunkFile = File(outDir, "asr_clip_${System.currentTimeMillis()}_${safeStart}_${safeEnd}.m4a")
+        var originMs = safeStart
+        val ok = if (isAac) {
+            val firstAbsUs = copyAacSegmentToM4a(sourcePath, audioTrack, safeStart * 1000L, safeEnd * 1000L, chunkFile)
+            if (firstAbsUs >= 0L) {
+                originMs = (firstAbsUs / 1000L).coerceAtLeast(safeStart)
+                true
+            } else false
+        } else {
+            transcodeSegmentToAacM4a(sourcePath, audioTrack, safeStart * 1000L, safeEnd * 1000L, chunkFile, 48_000)
+        }
+        if (!ok || !chunkFile.exists() || chunkFile.length() <= 512L) {
+            runCatching { chunkFile.delete() }
+            return null
+        }
+        if (chunkFile.length() > 18_000_000L) {
+            val compact = File(outDir, "asr_clip_compact_${System.currentTimeMillis()}.m4a")
+            if (transcodeSegmentToAacM4a(sourcePath, audioTrack, safeStart * 1000L, safeEnd * 1000L, compact, 48_000)) {
+                runCatching { chunkFile.delete() }
+                return AudioChunk(compact, safeStart, safeEnd - safeStart, actualAudioOriginMs = safeStart)
+            }
+        }
+        return AudioChunk(chunkFile, safeStart, safeEnd - safeStart, actualAudioOriginMs = originMs)
+    }
+
+    /**
      * Copies raw AAC frames in `[startUs, endUs]` into an M4A starting at PTS 0, returning the exact
      * source-timeline microsecond timestamp of the first written audio sample (or `-1L` on failure)
      * so Whisper/Gemini ASR timestamps anchor 1:1 to the source video even with non-zero audio PTS starts!

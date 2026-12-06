@@ -269,10 +269,15 @@ object JobHistoryStore {
         if (!c.seriesId.isNullOrBlank()) put("seriesId", c.seriesId)
         if (!c.customPartLabel.isNullOrBlank()) put("customPartLabel", c.customPartLabel)
         put("burnPartBadgeOnVideo", c.burnPartBadgeOnVideo)
+        if (c.subtitleProvenanceHash.isNotBlank()) put("subtitleProvenanceHash", c.subtitleProvenanceHash)
+        if (c.subtitleTimingOffsetMs != 0L) put("subtitleTimingOffsetMs", c.subtitleTimingOffsetMs)
+        if (!c.subtitleProvenanceNote.isNullOrBlank()) put("subtitleProvenanceNote", c.subtitleProvenanceNote)
         put("subtitles", JSONArray().apply {
             c.subtitles.forEach { q ->
                 put(JSONObject()
                     .put("id", q.id)
+                    .put("oid", q.originCueId.ifBlank { q.id })
+                    .put("sfp", q.sourceFingerprint)
                     .put("s", q.startMs)
                     .put("e", q.endMs)
                     .put("t", q.text)
@@ -361,15 +366,18 @@ object JobHistoryStore {
                     words += SubtitleWord(wo.optString("t"), wo.optLong("s"), wo.optLong("e"))
                 }
             }
+            val cid = q.optString("id").ifBlank { java.util.UUID.randomUUID().toString() }
             SubtitleCue(
-                id = q.optString("id").ifBlank { java.util.UUID.randomUUID().toString() },
+                id = cid,
                 startMs = q.optLong("s"),
                 endMs = q.optLong("e"),
                 text = q.optString("t"),
                 translatedText = q.optString("tr").ifBlank { null },
                 speakerLabel = q.optString("sp").ifBlank { null },
                 words = words,
-                hasRealWordTimestamps = q.optBoolean("rw", words.isNotEmpty())
+                hasRealWordTimestamps = q.optBoolean("rw", words.isNotEmpty()),
+                sourceFingerprint = q.optString("sfp", ""),
+                originCueId = q.optString("oid", cid).ifBlank { cid }
             )
         }
 
@@ -483,7 +491,10 @@ object JobHistoryStore {
             partNumber = if (o.has("partNumber") && !o.isNull("partNumber")) o.optInt("partNumber").takeIf { it > 0 } else null,
             seriesId = o.optString("seriesId", "").ifBlank { null },
             customPartLabel = o.optString("customPartLabel", "").ifBlank { null },
-            burnPartBadgeOnVideo = o.optBoolean("burnPartBadgeOnVideo", false)
+            burnPartBadgeOnVideo = o.optBoolean("burnPartBadgeOnVideo", false),
+            subtitleProvenanceHash = o.optString("subtitleProvenanceHash", ""),
+            subtitleTimingOffsetMs = o.optLong("subtitleTimingOffsetMs", 0L).coerceIn(-2000L, 2000L),
+            subtitleProvenanceNote = o.optString("subtitleProvenanceNote", "").ifBlank { null }
         )
     }
 

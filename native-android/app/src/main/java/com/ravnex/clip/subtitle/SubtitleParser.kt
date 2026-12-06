@@ -480,7 +480,8 @@ object SubtitleParser {
                     endMs = relEnd,
                     text = syncedText,
                     translatedText = syncedTranslation,
-                    words = relWords
+                    words = relWords,
+                    originCueId = cue.originCueId.ifBlank { cue.id }
                 )
             )
         }

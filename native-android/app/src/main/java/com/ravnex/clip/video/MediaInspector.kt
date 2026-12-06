@@ -56,13 +56,18 @@ object MediaInspector {
             runCatching { retriever.release() }
         }
 
+        var firstVideoPtsUs = 0L
+        var firstAudioPtsUs = 0L
         val extractor = MediaExtractor()
         try {
             extractor.setDataSource(file.absolutePath)
+            var videoTrackIdx = -1
+            var audioTrackIdx = -1
             for (i in 0 until extractor.trackCount) {
                 val fmt = extractor.getTrackFormat(i)
                 val mime = fmt.getString(MediaFormat.KEY_MIME).orEmpty()
-                if (mime.startsWith("video/")) {
+                if (mime.startsWith("video/") && videoTrackIdx < 0) {
+                    videoTrackIdx = i
                     if (codedW == 0 && fmt.containsKey(MediaFormat.KEY_WIDTH)) codedW = fmt.getInteger(MediaFormat.KEY_WIDTH)
                     if (codedH == 0 && fmt.containsKey(MediaFormat.KEY_HEIGHT)) codedH = fmt.getInteger(MediaFormat.KEY_HEIGHT)
                     if (fmt.containsKey(MediaFormat.KEY_ROTATION)) rotation = fmt.getInteger(MediaFormat.KEY_ROTATION)
@@ -74,11 +79,28 @@ object MediaInspector {
                             .getOrElse { runCatching { fmt.getInteger(MediaFormat.KEY_FRAME_RATE).toFloat() }.getOrDefault(0f) }
                         if (f > 1f) fps = f
                     }
-                } else if (mime.startsWith("audio/")) {
+                } else if (mime.startsWith("audio/") && audioTrackIdx < 0) {
+                    audioTrackIdx = i
                     hasAudio = true
                     audioMime = mime
                     if (fmt.containsKey(MediaFormat.KEY_SAMPLE_RATE)) audioSampleRate = fmt.getInteger(MediaFormat.KEY_SAMPLE_RATE)
                     if (fmt.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) audioChannels = fmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+                }
+            }
+            if (videoTrackIdx >= 0) {
+                runCatching {
+                    extractor.selectTrack(videoTrackIdx)
+                    val pts = extractor.sampleTime
+                    if (pts > 0L) firstVideoPtsUs = pts
+                    extractor.unselectTrack(videoTrackIdx)
+                }
+            }
+            if (audioTrackIdx >= 0) {
+                runCatching {
+                    extractor.selectTrack(audioTrackIdx)
+                    val pts = extractor.sampleTime
+                    if (pts > 0L) firstAudioPtsUs = pts
+                    extractor.unselectTrack(audioTrackIdx)
                 }
             }
         } finally {
@@ -87,6 +109,8 @@ object MediaInspector {
 
         require(codedW > 0 && codedH > 0) { "Geçerli video akışı bulunamadı." }
         require(durationMs >= 1000L) { "Video süresi çok kısa (< 1 saniye)." }
+
+        val contentHash = com.ravnex.clip.subtitle.SubtitleProvenanceEngine.computeFileSampleHash(file)
 
         return VideoMetadata(
             uri = uri,
@@ -102,7 +126,10 @@ object MediaInspector {
             audioSampleRate = audioSampleRate,
             audioChannels = audioChannels,
             bitrateBps = bitrateBps,
-            fileSizeBytes = file.length()
+            fileSizeBytes = file.length(),
+            contentHash = contentHash,
+            firstVideoPtsUs = firstVideoPtsUs,
+            firstAudioPtsUs = firstAudioPtsUs
         )
     }
 

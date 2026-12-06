@@ -802,12 +802,20 @@ class AIOrchestrator(
         val totalBatches = batches.size
         val startedMs = System.currentTimeMillis()
         val deadlineMs = if (maxTotalBudgetMs > 0L) startedMs + maxTotalBudgetMs else Long.MAX_VALUE
-        val safeKey = cacheKey?.replace(Regex("[^a-zA-Z0-9._-]"), "_")?.take(48)
-        val cpDir = if (checkpointDir != null && !safeKey.isNullOrBlank()) {
-            File(checkpointDir, "polish_v45_$safeKey").apply { mkdirs() }
+        val providerSig = resolveCacheSignatureForAsr("polish")
+        val cpDir = if (checkpointDir != null && !cacheKey.isNullOrBlank()) {
+            val dirName = com.ravnex.clip.subtitle.SubtitleProvenanceEngine.buildPolishCacheDirName(
+                sourceFingerprint = cacheKey,
+                cues = cues,
+                language = "tr",
+                providerSig = providerSig,
+                customGlossaryText = customGlossaryText,
+                ocrTerms = ocrTerms
+            )
+            File(checkpointDir, dirName).apply { mkdirs() }
         } else null
 
-        val polishedMap = ConcurrentHashMap<Int, String>()
+        val polishedById = ConcurrentHashMap<String, String>()
         val completedBatches = AtomicInteger(0)
         val completedCues = AtomicInteger(0)
         val cachedBatches = AtomicInteger(0)
@@ -816,12 +824,15 @@ class AIOrchestrator(
         val lastActiveModel = AtomicReference<String?>(null)
         val budgetOrErrorNote = AtomicReference<String?>(null)
 
-        val pendingBatches = mutableListOf<Pair<Int, IntRange>>()
+        val pendingBatches = mutableListOf<Triple<Int, IntRange, String>>()
         for ((bIdx, range) in batches.withIndex()) {
-            val cpFile = cpDir?.let { File(it, "batch_${bIdx}_${range.first}_${range.last}.json") }
-            val loaded = cpFile?.let { loadPolishBatchCheckpoint(it, range) }
+            val batchCues = cues.subList(range.first, range.last + 1)
+            val batchFp = com.ravnex.clip.subtitle.SubtitleProvenanceEngine.buildBatchContentFingerprint(batchCues)
+            val batchIds = batchCues.map { it.id }.toSet()
+            val cpFile = cpDir?.let { File(it, "batch_v49_${bIdx}_${batchFp.take(16)}.json") }
+            val loaded = cpFile?.let { loadPolishBatchCheckpoint(it, batchFp, batchIds) }
             if (loaded != null) {
-                polishedMap.putAll(loaded)
+                polishedById.putAll(loaded)
                 cachedBatches.incrementAndGet()
                 succeededBatches.incrementAndGet()
                 val doneB = completedBatches.incrementAndGet()
@@ -837,11 +848,11 @@ class AIOrchestrator(
                     )
                 )
             } else {
-                pendingBatches += bIdx to range
+                pendingBatches += Triple(bIdx, range, batchFp)
             }
         }
 
-        fun runOneBatch(bIdx: Int, range: IntRange) {
+        fun runOneBatch(bIdx: Int, range: IntRange, batchFp: String) {
             if (isCancelled()) return
             if (System.currentTimeMillis() >= deadlineMs) {
                 budgetOrErrorNote.compareAndSet(
@@ -850,20 +861,27 @@ class AIOrchestrator(
                 )
                 return
             }
+            val batchCues = cues.subList(range.first, range.last + 1)
+            val batchIds = batchCues.map { it.id }.toSet()
             val payloadArr = JSONArray()
             for (idx in range) {
-                payloadArr.put(JSONObject().put("i", idx).put("t", cues[idx].text))
+                payloadArr.put(
+                    JSONObject()
+                        .put("id", cues[idx].id)
+                        .put("t", cues[idx].text)
+                )
             }
             val contextBlock = if (glossaryNote.isNotBlank()) {
                 "\n- Bağlama göre terim seçimi yap (ör. VPN/gizlilik bağlamında \"Tor\", asla \"Thor\").\n- $glossaryNote"
             } else ""
+            val sampleId = batchCues.firstOrNull()?.id ?: "c_0"
             val prompt = """
                 Aşağıdaki Türkçe video altyazı satırlarında YALNIZCA açık yazım, Türkçe harf (ç, ğ, ı, İ, ö, ş, ü), özel isim ve noktalama hatalarını düzelt.
                 KESİN KURALLAR:
                 - Konuşulmayan yeni kelime veya cümle KESİNLİKLE ekleme; anlamı veya dili değiştirme.
-                - Satır sırasını ve "i" indekslerini birebir koru.{{RAVNEX_CTX}}
+                - Her satırın "id" değerini BİREBİR koru; satır sırasını kaydırma, birleştirme veya bölme yapma.{{RAVNEX_CTX}}
                 - YALNIZCA geçerli JSON dizisi döndür:
-                [{"i": 0, "t": "Düzeltilmiş metin"}]
+                [{"id": "$sampleId", "t": "Düzeltilmiş metin"}]
 
                 Girdi:
                 $payloadArr
@@ -876,23 +894,51 @@ class AIOrchestrator(
                 val jsonStr = SubtitleParser.extractJsonArray(res.text)
                 if (jsonStr != null) {
                     val arr = JSONArray(jsonStr)
-                    val batchFixed = LinkedHashMap<Int, String>()
+                    val rawPairs = mutableListOf<Pair<String, String>>()
                     for (k in 0 until arr.length()) {
                         val o = arr.optJSONObject(k) ?: continue
-                        val idx = o.optInt("i", -1)
                         val fixed = o.optString("t", "").trim()
-                        if (idx in range && fixed.isNotEmpty()) {
-                            val orig = cues[idx].text
-                            val origLen = orig.length
-                            if (fixed.length <= (origLen * 1.45 + 12).toInt() && fixed.length >= (origLen * 0.55).toInt()) {
-                                batchFixed[idx] = fixed
+                        if (fixed.isEmpty()) continue
+                        val explicitId = o.optString("id", "").trim()
+                        val resolvedId = when {
+                            explicitId.isNotEmpty() -> explicitId
+                            o.has("i") -> {
+                                val legacyIdx = o.optInt("i", -1)
+                                if (legacyIdx in range) cues[legacyIdx].id else ""
                             }
+                            else -> ""
+                        }
+                        if (resolvedId.isNotEmpty()) {
+                            rawPairs += resolvedId to fixed
                         }
                     }
-                    if (batchFixed.isNotEmpty()) {
-                        polishedMap.putAll(batchFixed)
-                        succeededBatches.incrementAndGet()
-                        cpDir?.let { savePolishBatchCheckpoint(File(it, "batch_${bIdx}_${range.first}_${range.last}.json"), batchFixed) }
+                    val mergeCheck = com.ravnex.clip.subtitle.SubtitleProvenanceEngine.mergePolishByCueId(
+                        baseCues = batchCues,
+                        returnedEntries = rawPairs,
+                        allowedBatchIds = batchIds
+                    )
+                    if (mergeCheck.preservedTimestampsAndIds) {
+                        val batchAccepted = LinkedHashMap<String, String>()
+                        for (j in batchCues.indices) {
+                            val orig = batchCues[j]
+                            val merged = mergeCheck.cues[j]
+                            if (merged.text != orig.text) {
+                                batchAccepted[orig.id] = merged.text
+                            }
+                        }
+                        if (batchAccepted.isNotEmpty()) {
+                            polishedById.putAll(batchAccepted)
+                            succeededBatches.incrementAndGet()
+                            cpDir?.let {
+                                savePolishBatchCheckpoint(
+                                    file = File(it, "batch_v49_${bIdx}_${batchFp.take(16)}.json"),
+                                    batchFingerprint = batchFp,
+                                    map = batchAccepted
+                                )
+                            }
+                        } else if (mergeCheck.unknownIdCount > 0 || mergeCheck.duplicateIdCount > 0) {
+                            Log.w(TAG, "Polish batch $bIdx rejected mismatched IDs: ${mergeCheck.diagnostics}")
+                        }
                     }
                 } else {
                     budgetOrErrorNote.compareAndSet(null, "Bazı imla paketleri JSON döndürmedi — orijinal ASR korundu.")
@@ -922,15 +968,15 @@ class AIOrchestrator(
         if (pendingBatches.isNotEmpty()) {
             val workerCount = maxConcurrency.coerceIn(1, 2).coerceAtMost(pendingBatches.size)
             if (workerCount == 1) {
-                for ((bIdx, range) in pendingBatches) {
+                for ((bIdx, range, batchFp) in pendingBatches) {
                     checkNotCancelled()
-                    runOneBatch(bIdx, range)
+                    runOneBatch(bIdx, range, batchFp)
                 }
             } else {
                 val pool = Executors.newFixedThreadPool(workerCount)
                 try {
-                    val futures = pendingBatches.map { (bIdx, range) ->
-                        pool.submit { runOneBatch(bIdx, range) }
+                    val futures = pendingBatches.map { (bIdx, range, batchFp) ->
+                        pool.submit { runOneBatch(bIdx, range, batchFp) }
                     }
                     for (f in futures) {
                         checkNotCancelled()
@@ -945,20 +991,12 @@ class AIOrchestrator(
             }
         }
 
-        val updated = cues.mapIndexed { idx, c ->
-            val fixed = polishedMap[idx]
-            if (fixed.isNullOrBlank() || fixed == c.text) c else {
-                val fixedTokens = fixed.split(Regex("\\s+")).filter { it.isNotBlank() }
-                val updatedWords = if (c.words.size == fixedTokens.size) {
-                    c.words.mapIndexed { wi, w -> w.copy(text = fixedTokens[wi]) }
-                } else {
-                    c.words
-                }
-                c.copy(text = fixed, words = updatedWords)
-            }
-        }
+        val finalMerge = com.ravnex.clip.subtitle.SubtitleProvenanceEngine.mergePolishByCueId(
+            baseCues = cues,
+            returnedEntries = polishedById.entries.map { it.key to it.value }
+        )
         return SubtitlePolishOutcome(
-            cues = updated,
+            cues = finalMerge.cues,
             result = lastRes.get(),
             polishedBatchCount = succeededBatches.get(),
             totalBatchCount = totalBatches,
@@ -967,7 +1005,7 @@ class AIOrchestrator(
         )
     }
 
-    /** Translates subtitle cues dynamically in batches preserving exact cue indices, timestamps, and proper nouns (all 12 languages!). */
+    /** Translates subtitle cues dynamically in batches preserving exact cue IDs, timestamps, and proper nouns (all 12 languages!). */
     fun translateSubtitles(
         cues: List<SubtitleCue>,
         targetLanguage: LanguageOption,
@@ -990,7 +1028,7 @@ class AIOrchestrator(
 
         val batches = buildDynamicCueBatches(cues, maxCuesPerBatch = 90, maxCharsPerBatch = 5_200)
         val startedMs = System.currentTimeMillis()
-        val translatedMap = LinkedHashMap<Int, String>()
+        val translatedById = LinkedHashMap<String, String>()
         var lastRes: AIResult? = null
         var completedCues = 0
 
@@ -1006,17 +1044,24 @@ class AIOrchestrator(
 
         batches.forEachIndexed { bIdx, range ->
             checkNotCancelled()
+            val batchCues = cues.subList(range.first, range.last + 1)
+            val batchIds = batchCues.map { it.id }.toSet()
             val payloadArr = JSONArray()
             for (idx in range) {
-                payloadArr.put(JSONObject().put("i", idx).put("t", cues[idx].text))
+                payloadArr.put(
+                    JSONObject()
+                        .put("id", cues[idx].id)
+                        .put("t", cues[idx].text)
+                )
             }
+            val sampleId = batchCues.firstOrNull()?.id ?: "c_0"
             val prompt = """
                 Aşağıdaki video altyazı satırlarını doğal, akıcı, kısa ve doğru noktalama ile ${targetLanguage.labelTr} (${targetLanguage.code}) diline çevir.
                 $dialectNote
                 $properNounNote
-                Satır sırasını ve "i" indekslerini kesinlikle koru; satır ekleme veya birleştirme yapma; konuşulmayan yeni kelime uydurma.
+                Her satırın "id" değerini KESİNLİKLE birebir koru; satır ekleme, silme, birleştirme veya kaydırma yapma; konuşulmayan yeni kelime uydurma.
                 YALNIZCA geçerli JSON dizisi döndür:
-                [{"i": 0, "tr": "Çeviri metni"}]
+                [{"id": "$sampleId", "tr": "Çeviri metni"}]
 
                 Girdi:
                 $payloadArr
@@ -1027,11 +1072,33 @@ class AIOrchestrator(
             val jsonStr = SubtitleParser.extractJsonArray(result.text)
                 ?: throw IllegalStateException("AI çeviri yanıtı JSON biçiminde değildi.")
             val arr = JSONArray(jsonStr)
+            val rawPairs = mutableListOf<Pair<String, String>>()
             for (k in 0 until arr.length()) {
                 val o = arr.optJSONObject(k) ?: continue
-                val idx = o.optInt("i", -1)
                 val tr = o.optString("tr", o.optString("text", "")).trim()
-                if (idx in range && tr.isNotEmpty()) translatedMap[idx] = tr
+                if (tr.isEmpty()) continue
+                val explicitId = o.optString("id", "").trim()
+                val resolvedId = when {
+                    explicitId.isNotEmpty() -> explicitId
+                    o.has("i") -> {
+                        val legacyIdx = o.optInt("i", -1)
+                        if (legacyIdx in range) cues[legacyIdx].id else ""
+                    }
+                    else -> ""
+                }
+                if (resolvedId.isNotEmpty()) {
+                    rawPairs += resolvedId to tr
+                }
+            }
+            val batchMerge = com.ravnex.clip.subtitle.SubtitleProvenanceEngine.mergeTranslationByCueId(
+                baseCues = batchCues,
+                returnedEntries = rawPairs,
+                allowedBatchIds = batchIds
+            )
+            if (batchMerge.preservedTimestampsAndIds) {
+                for (c in batchMerge.cues) {
+                    c.translatedText?.takeIf { it.isNotBlank() }?.let { translatedById[c.id] = it }
+                }
             }
             completedCues += (range.last - range.first + 1)
             onBatchProgress(
@@ -1045,10 +1112,11 @@ class AIOrchestrator(
                 )
             )
         }
-        val updated = cues.mapIndexed { idx, c ->
-            c.copy(translatedText = translatedMap[idx] ?: c.translatedText)
-        }
-        return updated to lastRes!!
+        val finalMerge = com.ravnex.clip.subtitle.SubtitleProvenanceEngine.mergeTranslationByCueId(
+            baseCues = cues,
+            returnedEntries = translatedById.entries.map { it.key to it.value }
+        )
+        return finalMerge.cues to lastRes!!
     }
 
     /** Packs cues dynamically by both count and character budget to cut total HTTP calls by 60–85%. */
@@ -1077,34 +1145,14 @@ class AIOrchestrator(
         return batches
     }
 
-    private fun savePolishBatchCheckpoint(file: File, map: Map<Int, String>) {
-        runCatching {
-            val obj = JSONObject()
-            map.forEach { (k, v) -> obj.put(k.toString(), v) }
-            val tmp = File(file.parentFile, "${file.name}.tmp")
-            tmp.writeText(obj.toString(), Charsets.UTF_8)
-            if (!tmp.renameTo(file)) {
-                file.writeText(obj.toString(), Charsets.UTF_8)
-                tmp.delete()
-            }
-        }
-    }
+    internal fun savePolishBatchCheckpoint(file: File, batchFingerprint: String, map: Map<String, String>) =
+        savePolishBatchCheckpointStatic(file, batchFingerprint, map)
 
-    private fun loadPolishBatchCheckpoint(file: File, expectedRange: IntRange): Map<Int, String>? {
-        if (!file.exists() || file.length() < 2L) return null
-        return runCatching {
-            val obj = JSONObject(file.readText(Charsets.UTF_8))
-            val out = LinkedHashMap<Int, String>()
-            val keys = obj.keys()
-            while (keys.hasNext()) {
-                val k = keys.next()
-                val idx = k.toIntOrNull() ?: continue
-                val text = obj.optString(k, "").trim()
-                if (idx in expectedRange && text.isNotEmpty()) out[idx] = text
-            }
-            out.takeIf { it.isNotEmpty() }
-        }.getOrNull()
-    }
+    internal fun loadPolishBatchCheckpoint(
+        file: File,
+        expectedBatchFingerprint: String,
+        expectedCueIds: Set<String>
+    ): Map<String, String>? = loadPolishBatchCheckpointStatic(file, expectedBatchFingerprint, expectedCueIds)
 
     private fun callWhisper(
         provider: Provider,
@@ -1522,6 +1570,51 @@ class AIOrchestrator(
 
     companion object {
         private const val TAG = "AIOrchestrator"
+
+        internal fun savePolishBatchCheckpointStatic(file: File, batchFingerprint: String, map: Map<String, String>) {
+            runCatching {
+                val entriesObj = JSONObject()
+                map.forEach { (k, v) -> entriesObj.put(k, v) }
+                val root = JSONObject()
+                    .put("schemaVersion", com.ravnex.clip.subtitle.SubtitleProvenanceEngine.CACHE_SCHEMA_VERSION)
+                    .put("batchFingerprint", batchFingerprint)
+                    .put("entries", entriesObj)
+                val tmp = File(file.parentFile, "${file.name}.tmp")
+                tmp.writeText(root.toString(), Charsets.UTF_8)
+                if (!tmp.renameTo(file)) {
+                    file.writeText(root.toString(), Charsets.UTF_8)
+                    tmp.delete()
+                }
+            }
+        }
+
+        internal fun loadPolishBatchCheckpointStatic(
+            file: File,
+            expectedBatchFingerprint: String,
+            expectedCueIds: Set<String>
+        ): Map<String, String>? {
+            if (!file.exists() || file.length() < 10L) return null
+            return runCatching {
+                val root = JSONObject(file.readText(Charsets.UTF_8))
+                if (root.optInt("schemaVersion", -1) != com.ravnex.clip.subtitle.SubtitleProvenanceEngine.CACHE_SCHEMA_VERSION) {
+                    return null
+                }
+                if (root.optString("batchFingerprint", "") != expectedBatchFingerprint) {
+                    return null
+                }
+                val entriesObj = root.optJSONObject("entries") ?: return null
+                val out = LinkedHashMap<String, String>()
+                val keys = entriesObj.keys()
+                while (keys.hasNext()) {
+                    val cueId = keys.next()
+                    val text = entriesObj.optString(cueId, "").trim()
+                    if (cueId in expectedCueIds && text.isNotEmpty()) {
+                        out[cueId] = text
+                    }
+                }
+                out.takeIf { it.isNotEmpty() }
+            }.getOrNull()
+        }
         private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
 
         /** Generates a tiny valid 0.6s 16kHz 16-bit mono WAV (~19 KB) for real live ASR endpoint probing. */

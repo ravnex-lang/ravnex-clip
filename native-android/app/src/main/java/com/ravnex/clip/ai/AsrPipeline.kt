@@ -40,6 +40,105 @@ class AsrPipeline(private val orchestrator: AIOrchestrator) {
         private const val CHUNK_DURATION_MS = 6 * 60_000L // 6 min -> ~2.2 MB @ 48kbps mono (well under Groq 25MB cap)
         private const val CHUNK_OVERLAP_MS = 4_000L       // 4 sec seam overlap prevents mid-word boundary cuts
         private const val MAX_RETRIES_PER_CHUNK = 2
+
+        internal fun saveChunkCheckpointStatic(
+            file: File,
+            sourceFingerprint: String,
+            chunkOffsetMs: Long,
+            chunkDurationMs: Long,
+            actualAudioOriginMs: Long,
+            cues: List<SubtitleCue>,
+            language: String,
+            provider: String,
+            model: String
+        ) {
+            val arr = JSONArray()
+            for (c in cues) {
+                val wArr = JSONArray()
+                for (w in c.words) {
+                    wArr.put(JSONObject().put("t", w.text).put("s", w.startMs).put("e", w.endMs))
+                }
+                arr.put(
+                    JSONObject()
+                        .put("id", c.id)
+                        .put("oid", c.originCueId.ifBlank { c.id })
+                        .put("sfp", c.sourceFingerprint.ifBlank { sourceFingerprint })
+                        .put("s", c.startMs)
+                        .put("e", c.endMs)
+                        .put("t", c.text)
+                        .put("sp", c.speakerLabel ?: "")
+                        .put("rw", c.hasRealWordTimestamps)
+                        .put("w", wArr)
+                )
+            }
+            val cuesHash = com.ravnex.clip.subtitle.SubtitleProvenanceEngine.buildBatchContentFingerprint(cues)
+            val root = JSONObject()
+                .put("schemaVersion", com.ravnex.clip.subtitle.SubtitleProvenanceEngine.CACHE_SCHEMA_VERSION)
+                .put("sourceFingerprint", sourceFingerprint)
+                .put("chunkOffsetMs", chunkOffsetMs)
+                .put("chunkDurationMs", chunkDurationMs)
+                .put("actualAudioOriginMs", actualAudioOriginMs)
+                .put("cuesHash", cuesHash)
+                .put("lang", language)
+                .put("provider", provider)
+                .put("model", model)
+                .put("cues", arr)
+            val tmp = File(file.parentFile, "${file.name}.tmp")
+            tmp.writeText(root.toString(), Charsets.UTF_8)
+            if (!tmp.renameTo(file)) {
+                file.writeText(root.toString(), Charsets.UTF_8)
+                tmp.delete()
+            }
+        }
+
+        internal fun loadChunkCheckpointStatic(
+            file: File,
+            expectedSourceFingerprint: String,
+            expectedChunkOffsetMs: Long,
+            expectedChunkDurationMs: Long,
+            expectedAudioOriginMs: Long
+        ): Triple<List<SubtitleCue>, String, Pair<String, String>>? {
+            if (!file.exists() || file.length() < 10L) return null
+            return runCatching {
+                val root = JSONObject(file.readText(Charsets.UTF_8))
+                val schema = root.optInt("schemaVersion", -1)
+                if (schema != com.ravnex.clip.subtitle.SubtitleProvenanceEngine.CACHE_SCHEMA_VERSION) return null
+                if (root.optString("sourceFingerprint", "") != expectedSourceFingerprint) return null
+                if (root.optLong("chunkOffsetMs", -1L) != expectedChunkOffsetMs) return null
+                if (root.optLong("chunkDurationMs", -1L) != expectedChunkDurationMs) return null
+                if (kotlin.math.abs(root.optLong("actualAudioOriginMs", -1L) - expectedAudioOriginMs) > 250L) return null
+
+                val arr = root.getJSONArray("cues")
+                val cues = mutableListOf<SubtitleCue>()
+                for (i in 0 until arr.length()) {
+                    val o = arr.getJSONObject(i)
+                    val wArr = o.optJSONArray("w")
+                    val words = mutableListOf<SubtitleWord>()
+                    if (wArr != null) {
+                        for (k in 0 until wArr.length()) {
+                            val wo = wArr.getJSONObject(k)
+                            words += SubtitleWord(wo.getString("t"), wo.getLong("s"), wo.getLong("e"))
+                        }
+                    }
+                    val cid = o.optString("id", "").ifBlank { java.util.UUID.randomUUID().toString() }
+                    cues += SubtitleCue(
+                        id = cid,
+                        startMs = o.getLong("s"),
+                        endMs = o.getLong("e"),
+                        text = o.getString("t"),
+                        speakerLabel = o.optString("sp", "").ifBlank { null },
+                        words = words,
+                        hasRealWordTimestamps = o.optBoolean("rw", words.isNotEmpty()),
+                        sourceFingerprint = o.optString("sfp", expectedSourceFingerprint).ifBlank { expectedSourceFingerprint },
+                        originCueId = o.optString("oid", cid).ifBlank { cid }
+                    )
+                }
+                val expectedHash = root.optString("cuesHash", "")
+                val actualHash = com.ravnex.clip.subtitle.SubtitleProvenanceEngine.buildBatchContentFingerprint(cues)
+                if (expectedHash.isNotBlank() && expectedHash != actualHash) return null
+                Triple(cues, root.optString("lang", "tr"), root.optString("provider", "") to root.optString("model", ""))
+            }.getOrNull()
+        }
     }
 
     fun transcribeWithCheckpoints(
@@ -63,11 +162,13 @@ class AsrPipeline(private val orchestrator: AIOrchestrator) {
             )
         }
 
-        val safeFingerprint = sourceFingerprint.replace(Regex("[^a-zA-Z0-9._-]"), "_").take(56)
         val cacheSig = orchestrator.resolveCacheSignatureForAsr(language)
-            .replace(Regex("[^a-zA-Z0-9._-]"), "_")
-            .take(40)
-        val fpDir = File(checkpointDir, "v45_${safeFingerprint}_${cacheSig}").apply { mkdirs() }
+        val cacheDirName = com.ravnex.clip.subtitle.SubtitleProvenanceEngine.buildAsrCacheDirName(
+            sourceFingerprint = sourceFingerprint,
+            language = language,
+            providerSig = cacheSig
+        )
+        val fpDir = File(checkpointDir, cacheDirName).apply { mkdirs() }
         val audioDir = File(fpDir, "audio").apply { mkdirs() }
         val startedMs = System.currentTimeMillis()
 
@@ -105,8 +206,14 @@ class AsrPipeline(private val orchestrator: AIOrchestrator) {
                 if (orchestrator.isCancelled()) {
                     throw java.util.concurrent.CancellationException("ASR kullanıcı tarafından iptal edildi.")
                 }
-                val cacheFile = File(fpDir, "chunk_${idx}_${chunk.offsetMs}.json")
-                val cached = loadChunkCheckpoint(cacheFile)
+                val cacheFile = File(fpDir, "chunk_v49_${idx}_${chunk.offsetMs}_${chunk.durationMs}.json")
+                val cached = loadChunkCheckpoint(
+                    file = cacheFile,
+                    expectedSourceFingerprint = sourceFingerprint,
+                    expectedChunkOffsetMs = chunk.offsetMs,
+                    expectedChunkDurationMs = chunk.durationMs,
+                    expectedAudioOriginMs = chunk.actualAudioOriginMs
+                )
                 if (cached != null) {
                     allCues += cached.first
                     detectedLang = cached.second.ifBlank { detectedLang }
@@ -134,11 +241,26 @@ class AsrPipeline(private val orchestrator: AIOrchestrator) {
                             (idx + 0.3f) / chunks.size
                         )
                         val res = orchestrator.transcribeSingleChunk(chunk, language)
-                        allCues += res.cues
+                        val taggedCues = com.ravnex.clip.subtitle.SubtitleProvenanceEngine.assignStableCueIds(
+                            cues = res.cues,
+                            sourceFingerprint = sourceFingerprint,
+                            chunkIndex = idx
+                        )
+                        allCues += taggedCues
                         detectedLang = res.detectedLanguage
                         lastProvider = res.provider.displayName
                         lastModel = res.model
-                        saveChunkCheckpoint(cacheFile, res.cues, detectedLang, lastProvider.orEmpty(), lastModel.orEmpty())
+                        saveChunkCheckpoint(
+                            file = cacheFile,
+                            sourceFingerprint = sourceFingerprint,
+                            chunkOffsetMs = chunk.offsetMs,
+                            chunkDurationMs = chunk.durationMs,
+                            actualAudioOriginMs = chunk.actualAudioOriginMs,
+                            cues = taggedCues,
+                            language = detectedLang,
+                            provider = lastProvider.orEmpty(),
+                            model = lastModel.orEmpty()
+                        )
                         succeeded++
                         chunkOk = true
                         onProgress(
@@ -168,7 +290,11 @@ class AsrPipeline(private val orchestrator: AIOrchestrator) {
 
         // Deduplicate 4s chunk-boundary overlaps, then filter Whisper silent-interval hallucinations
         val deduped = SubtitleParser.deduplicateOverlapCues(allCues)
-        val cleaned = SubtitleParser.filterHallucinations(deduped)
+        val cleaned = com.ravnex.clip.subtitle.SubtitleProvenanceEngine.assignStableCueIds(
+            cues = SubtitleParser.filterHallucinations(deduped),
+            sourceFingerprint = sourceFingerprint,
+            chunkIndex = 0
+        )
         val hasRealWords = cleaned.any { it.hasRealWordTimestamps && it.words.isNotEmpty() }
 
         if (cleaned.isEmpty()) {
@@ -209,70 +335,112 @@ class AsrPipeline(private val orchestrator: AIOrchestrator) {
         )
     }
 
+    /**
+     * V4.9 Single-clip targeted ASR re-transcription (§02e / §03):
+     * Extracts ONLY `[clipStartMs, clipEndMs]` audio and transcribes solely that clip (NEVER re-runs full video ASR!).
+     * Returns clip-relative sanitized cues tagged with [sourceFingerprint] & deterministic cue IDs.
+     */
+    fun transcribeSingleClipRange(
+        sourcePath: String,
+        sourceFingerprint: String,
+        clipStartMs: Long,
+        clipEndMs: Long,
+        language: String,
+        workDir: File,
+        onProgress: (String) -> Unit = {}
+    ): AsrRunResult {
+        if (!orchestrator.hasAnyProviderFor(Task.TRANSCRIPTION)) {
+            return AsrRunResult(
+                success = false,
+                cues = emptyList(),
+                providerName = null,
+                modelName = null,
+                detectedLanguage = language,
+                succeededChunks = 0,
+                totalChunks = 0,
+                errorDetail = "Etkin ASR sağlayıcısı yok (Hesaplar'dan Groq veya Gemini API anahtarı ekleyin)."
+            )
+        }
+        onProgress("Yalnızca bu klibin sesi çıkarılıyor…")
+        val tmpAudioDir = File(workDir, "single_clip_asr").apply { mkdirs() }
+        val chunk = AudioExtractor.extractSingleRangeAudioForAsr(
+            sourcePath = sourcePath,
+            outDir = tmpAudioDir,
+            startMs = clipStartMs,
+            endMs = clipEndMs
+        ) ?: return AsrRunResult(
+            success = false,
+            cues = emptyList(),
+            providerName = null,
+            modelName = null,
+            detectedLanguage = language,
+            succeededChunks = 0,
+            totalChunks = 0,
+            errorDetail = "Klip aralığından ses çıkarılamadı."
+        )
+
+        return try {
+            onProgress("Klip sesi yeniden yazıya dökülüyor…")
+            val res = orchestrator.transcribeSingleChunk(chunk, language)
+            val taggedAbs = com.ravnex.clip.subtitle.SubtitleProvenanceEngine.assignStableCueIds(
+                cues = SubtitleParser.filterHallucinations(res.cues),
+                sourceFingerprint = sourceFingerprint,
+                chunkIndex = 99
+            )
+            val sliced = SubtitleParser.sliceForClip(taggedAbs, clipStartMs, clipEndMs)
+            AsrRunResult(
+                success = sliced.isNotEmpty(),
+                cues = sliced,
+                providerName = res.provider.displayName,
+                modelName = res.model,
+                detectedLanguage = res.detectedLanguage,
+                succeededChunks = 1,
+                totalChunks = 1,
+                hasRealWordTimestamps = sliced.any { it.hasRealWordTimestamps && it.words.isNotEmpty() },
+                errorDetail = if (sliced.isEmpty()) "Bu klip aralığında konuşma metni algılanamadı." else null
+            )
+        } catch (e: Exception) {
+            AsrRunResult(
+                success = false,
+                cues = emptyList(),
+                providerName = null,
+                modelName = null,
+                detectedLanguage = language,
+                succeededChunks = 0,
+                totalChunks = 1,
+                errorDetail = ModelCatalogParser.redactSecrets(e.message ?: e.javaClass.simpleName)
+            )
+        } finally {
+            runCatching { chunk.file.delete() }
+        }
+    }
+
     private fun formatTime(ms: Long): String {
         val sec = (ms / 1000L).coerceAtLeast(0L)
         return "%d:%02d".format(sec / 60L, sec % 60L)
     }
 
-    private fun saveChunkCheckpoint(
+    internal fun saveChunkCheckpoint(
         file: File,
+        sourceFingerprint: String,
+        chunkOffsetMs: Long,
+        chunkDurationMs: Long,
+        actualAudioOriginMs: Long,
         cues: List<SubtitleCue>,
         language: String,
         provider: String,
         model: String
-    ) {
-        val arr = JSONArray()
-        for (c in cues) {
-            val wArr = JSONArray()
-            for (w in c.words) {
-                wArr.put(JSONObject().put("t", w.text).put("s", w.startMs).put("e", w.endMs))
-            }
-            arr.put(
-                JSONObject()
-                    .put("s", c.startMs)
-                    .put("e", c.endMs)
-                    .put("t", c.text)
-                    .put("sp", c.speakerLabel ?: "")
-                    .put("rw", c.hasRealWordTimestamps)
-                    .put("w", wArr)
-            )
-        }
-        val root = JSONObject()
-            .put("lang", language)
-            .put("provider", provider)
-            .put("model", model)
-            .put("cues", arr)
-        val tmp = File(file.parentFile, "${file.name}.tmp")
-        tmp.writeText(root.toString(), Charsets.UTF_8)
-        tmp.renameTo(file)
-    }
+    ) = saveChunkCheckpointStatic(
+        file, sourceFingerprint, chunkOffsetMs, chunkDurationMs, actualAudioOriginMs, cues, language, provider, model
+    )
 
-    private fun loadChunkCheckpoint(file: File): Triple<List<SubtitleCue>, String, Pair<String, String>>? {
-        if (!file.exists() || file.length() < 10L) return null
-        return runCatching {
-            val root = JSONObject(file.readText(Charsets.UTF_8))
-            val arr = root.getJSONArray("cues")
-            val cues = mutableListOf<SubtitleCue>()
-            for (i in 0 until arr.length()) {
-                val o = arr.getJSONObject(i)
-                val wArr = o.optJSONArray("w")
-                val words = mutableListOf<SubtitleWord>()
-                if (wArr != null) {
-                    for (k in 0 until wArr.length()) {
-                        val wo = wArr.getJSONObject(k)
-                        words += SubtitleWord(wo.getString("t"), wo.getLong("s"), wo.getLong("e"))
-                    }
-                }
-                cues += SubtitleCue(
-                    startMs = o.getLong("s"),
-                    endMs = o.getLong("e"),
-                    text = o.getString("t"),
-                    speakerLabel = o.optString("sp", "").ifBlank { null },
-                    words = words,
-                    hasRealWordTimestamps = o.optBoolean("rw", words.isNotEmpty())
-                )
-            }
-            Triple(cues, root.optString("lang", "tr"), root.optString("provider", "") to root.optString("model", ""))
-        }.getOrNull()
-    }
+    internal fun loadChunkCheckpoint(
+        file: File,
+        expectedSourceFingerprint: String,
+        expectedChunkOffsetMs: Long,
+        expectedChunkDurationMs: Long,
+        expectedAudioOriginMs: Long
+    ): Triple<List<SubtitleCue>, String, Pair<String, String>>? = loadChunkCheckpointStatic(
+        file, expectedSourceFingerprint, expectedChunkOffsetMs, expectedChunkDurationMs, expectedAudioOriginMs
+    )
 }
