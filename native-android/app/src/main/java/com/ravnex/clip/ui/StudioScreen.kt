@@ -1700,11 +1700,25 @@ fun StudioScreen(
                     )
                 }
 
-                // V4.9 Opt-in Personal Transparent Watermark (default OFF — zero automatic app branding!)
+                // V4.9 / V4.9+ Opt-in Personal Transparent Watermark & Brand Studio (default OFF — zero automatic app branding!)
                 Spacer(Modifier.height(10.dp))
                 HorizontalDivider(thickness = 1.dp, color = RavnexColors.Border)
                 Spacer(Modifier.height(8.dp))
                 val wm = cfg.subtitleStyle.personalWatermark
+                var showWatermarkStudio by remember { mutableStateOf(false) }
+                if (showWatermarkStudio) {
+                    WatermarkStudioDialog(
+                        initialStyle = cfg.subtitleStyle,
+                        hasActivePartBadge = cfg.burnPartBadgeOnVideo,
+                        aspectRatio = (cfg.outputAspectRatios.firstOrNull()?.let { it.ratioW.toFloat() / it.ratioH.toFloat() } ?: (9f / 16f)),
+                        onApply = { updatedWm ->
+                            ClipPipelineController.updateConfig {
+                                it.copy(subtitleStyle = it.subtitleStyle.copy(personalWatermark = updatedWm))
+                            }
+                        },
+                        onDismiss = { showWatermarkStudio = false }
+                    )
+                }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -1723,6 +1737,13 @@ fun StudioScreen(
                         },
                         colors = SwitchDefaults.colors(checkedTrackColor = RavnexColors.Accent)
                     )
+                }
+                Spacer(Modifier.height(6.dp))
+                OutlinedButton(
+                    onClick = { showWatermarkStudio = true },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Gelişmiş Filigran & PNG Logo Stüdyosunu Aç (Sürükle-Bırak · 9 Nokta)", fontSize = 11.sp, color = RavnexColors.Purple)
                 }
                 if (wm.enabled) {
                     Spacer(Modifier.height(6.dp))
@@ -1748,15 +1769,15 @@ fun StudioScreen(
                         label = { it.labelTr },
                         onSelect = { corner ->
                             ClipPipelineController.updateConfig {
-                                it.copy(subtitleStyle = it.subtitleStyle.copy(personalWatermark = wm.copy(corner = corner)))
+                                it.copy(subtitleStyle = it.subtitleStyle.copy(personalWatermark = wm.copy(corner = corner, anchor9 = com.ravnex.clip.model.WatermarkAnchor9.fromCorner(corner), useCustomPosition = false)))
                             }
                         }
                     )
                     Spacer(Modifier.height(6.dp))
                     Text("Saydamlık: %${(wm.opacity * 100f).toInt()} (Önerilen %20–%25)", color = RavnexColors.TextSecondary, fontSize = 11.sp)
                     Slider(
-                        value = wm.opacity.coerceIn(0.10f, 0.40f),
-                        valueRange = 0.10f..0.40f,
+                        value = wm.opacity.coerceIn(0f, 1f),
+                        valueRange = 0f..1f,
                         onValueChange = { op ->
                             ClipPipelineController.updateConfig {
                                 it.copy(subtitleStyle = it.subtitleStyle.copy(personalWatermark = wm.copy(opacity = op)))
@@ -1765,8 +1786,8 @@ fun StudioScreen(
                     )
                     Text("Boyut Ölçeği: ${"%.2f".format(wm.sizeScale)}x", color = RavnexColors.TextSecondary, fontSize = 11.sp)
                     Slider(
-                        value = wm.sizeScale.coerceIn(0.75f, 1.40f),
-                        valueRange = 0.75f..1.40f,
+                        value = wm.sizeScale.coerceIn(0.65f, 1.60f),
+                        valueRange = 0.65f..1.60f,
                         onValueChange = { sc ->
                             ClipPipelineController.updateConfig {
                                 it.copy(subtitleStyle = it.subtitleStyle.copy(personalWatermark = wm.copy(sizeScale = sc)))

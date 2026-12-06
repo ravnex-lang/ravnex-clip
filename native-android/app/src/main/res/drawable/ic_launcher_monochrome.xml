@@ -5,11 +5,17 @@
     android:viewportWidth="108"
     android:viewportHeight="108">
 
-    <!-- Clean single-tone monochrome silhouette for Android 13-16 Material You themed icons -->
+    <!-- Clean Material You monochrome silhouette matching V4.9+ foreground geometry -->
     <path
         android:fillColor="#FFFFFFFF"
-        android:pathData="M34,31h22.5c11.2,0 18.0,5.5 18.0,15.2c0,7.0 -4.0,12.0 -10.2,14.1l10.4,16.7h-12.0l-8.9,-15.0h-8.8v15.0h-11.0V31zM45.0,40.4v12.8h10.2c5.0,0 8.0,-2.2 8.0,-6.4c0,-4.2 -3.0,-6.4 -8.0,-6.4H45.0z" />
+        android:pathData="M34.0,29.0h22.0c10.8,0 17.4,5.4 17.4,14.8c0,6.8 -3.9,11.6 -9.8,13.6l10.0,15.6h-11.6l-8.6,-14.0h-8.6v14.0h-10.8V29.0zM44.8,38.2v12.0h9.8c4.8,0 7.7,-2.1 7.7,-6.0c0,-3.9 -2.9,-6.0 -7.7,-6.0H44.8z" />
     <path
         android:fillColor="#FFFFFFFF"
-        android:pathData="M48.8,42.5 L59.4,46.8 L48.8,51.1 Z" />
+        android:pathData="M48.2,40.0 L58.6,44.2 L48.2,48.4 Z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M35.7,76.0h24.6c1.0,0 1.7,0.8 1.7,1.7s-0.8,1.7 -1.7,1.7H35.7c-1.0,0 -1.7,-0.8 -1.7,-1.7S34.7,76.0 35.7,76.0z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M66.5,76.0h5.8c1.0,0 1.7,0.8 1.7,1.7s-0.8,1.7 -1.7,1.7h-5.8c-1.0,0 -1.7,-0.8 -1.7,-1.7S65.5,76.0 66.5,76.0z" />
 </vector>

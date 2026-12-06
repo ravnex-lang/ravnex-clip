@@ -881,9 +881,20 @@ fun ClipEditorDialog(
                 }
             }
 
-            // V4.9 §09: Opt-in Personal Transparent Watermark (default OFF — live WYSIWYG preview above!)
+            // V4.9 / V4.9+ §11: Opt-in Personal Watermark & Brand Studio (default OFF — live WYSIWYG preview above!)
             SectionCard(title = com.ravnex.clip.i18n.appStr(com.ravnex.clip.R.string.personal_watermark_title)) {
                 val wm = subStyle.personalWatermark
+                var showWatermarkStudio by remember { mutableStateOf(false) }
+                if (showWatermarkStudio) {
+                    WatermarkStudioDialog(
+                        initialStyle = subStyle,
+                        hasActivePartBadge = burnPartBadge && !previewBadgeLabel.isNullOrBlank(),
+                        previewBackground = null,
+                        aspectRatio = clip.aspectRatio.ratioW.toFloat() / clip.aspectRatio.ratioH.toFloat().coerceAtLeast(1f),
+                        onApply = { updatedWm -> subStyle = subStyle.copy(personalWatermark = updatedWm) },
+                        onDismiss = { showWatermarkStudio = false }
+                    )
+                }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -897,6 +908,13 @@ fun ClipEditorDialog(
                         checked = wm.enabled,
                         onCheckedChange = { on -> subStyle = subStyle.copy(personalWatermark = wm.copy(enabled = on)) }
                     )
+                }
+                Spacer(Modifier.height(6.dp))
+                OutlinedButton(
+                    onClick = { showWatermarkStudio = true },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Gelişmiş Filigran & PNG Logo Stüdyosu (Sürükle-Bırak)", fontSize = 11.sp, color = RavnexColors.Purple)
                 }
                 if (wm.enabled) {
                     Spacer(Modifier.height(6.dp))
@@ -915,18 +933,18 @@ fun ClipEditorDialog(
                         items = com.ravnex.clip.model.WatermarkCorner.entries,
                         selected = wm.corner,
                         label = { it.labelTr },
-                        onSelect = { corner -> subStyle = subStyle.copy(personalWatermark = wm.copy(corner = corner)) }
+                        onSelect = { corner -> subStyle = subStyle.copy(personalWatermark = wm.copy(corner = corner, anchor9 = com.ravnex.clip.model.WatermarkAnchor9.fromCorner(corner), useCustomPosition = false)) }
                     )
                     Spacer(Modifier.height(6.dp))
                     Text("Saydamlık: %${(wm.opacity * 100f).toInt()} · Boyut: ${"%.2f".format(wm.sizeScale)}x", color = RavnexColors.TextSecondary, fontSize = 11.sp)
                     Slider(
-                        value = wm.opacity.coerceIn(0.10f, 0.40f),
-                        valueRange = 0.10f..0.40f,
+                        value = wm.opacity.coerceIn(0f, 1f),
+                        valueRange = 0f..1f,
                         onValueChange = { op -> subStyle = subStyle.copy(personalWatermark = wm.copy(opacity = op)) }
                     )
                     Slider(
-                        value = wm.sizeScale.coerceIn(0.75f, 1.40f),
-                        valueRange = 0.75f..1.40f,
+                        value = wm.sizeScale.coerceIn(0.65f, 1.60f),
+                        valueRange = 0.65f..1.60f,
                         onValueChange = { sc -> subStyle = subStyle.copy(personalWatermark = wm.copy(sizeScale = sc)) }
                     )
                     ColorSwatchRow("Filigran Rengi", listOf(AndroidColor.WHITE, AndroidColor.rgb(215, 224, 238), AndroidColor.BLACK), wm.colorArgb) {

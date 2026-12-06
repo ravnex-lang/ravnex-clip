@@ -933,8 +933,14 @@ data class PersonalWatermarkConfig(
     val hasValidLogo: Boolean
         get() = logoFilePath.isNotBlank() && java.io.File(logoFilePath).let { it.isFile && it.length() > 32L }
 
+    val hasValidLogoPath: Boolean
+        get() = hasValidLogo
+
     val resolvedAnchor9: WatermarkAnchor9
         get() = anchor9 ?: WatermarkAnchor9.fromCorner(corner)
+
+    val effectiveAnchor9: WatermarkAnchor9
+        get() = resolvedAnchor9
 
     val isEffectivelyActive: Boolean
         get() {

@@ -6,45 +6,38 @@
     android:viewportWidth="108"
     android:viewportHeight="108">
 
-    <!-- Soft dark depth shadow strictly offset behind the monogram -->
+    <!-- Subtle depth shadow strictly inside 66x66 safe zone -->
     <path
-        android:fillAlpha="0.34"
-        android:fillColor="#FF02040A"
-        android:pathData="M35.5,32.5h22.5c11.2,0 18.0,5.5 18.0,15.2c0,7.0 -4.0,12.0 -10.2,14.1l10.4,16.7h-12.0l-8.9,-15.0h-8.8v15.0h-11.0V32.5zM46.5,41.9v12.8h10.2c5.0,0 8.0,-2.2 8.0,-6.4c0,-4.2 -3.0,-6.4 -8.0,-6.4H46.5z" />
+        android:fillAlpha="0.32"
+        android:fillColor="#FF03040A"
+        android:pathData="M35.4,30.6h22.0c10.8,0 17.4,5.4 17.4,14.8c0,6.8 -3.9,11.6 -9.8,13.6l10.0,15.6h-11.6l-8.6,-14.0h-8.6v14.0h-10.8V30.6zM46.2,39.8v12.0h9.8c4.8,0 7.7,-2.1 7.7,-6.0c0,-3.9 -2.9,-6.0 -7.7,-6.0H46.2z" />
 
-    <!-- Bold geometric RAVNEX 'R' monogram (centered inside 66x66 safe circle: x=[34..76], y=[31..77]) -->
-    <path android:pathData="M34,31h22.5c11.2,0 18.0,5.5 18.0,15.2c0,7.0 -4.0,12.0 -10.2,14.1l10.4,16.7h-12.0l-8.9,-15.0h-8.8v15.0h-11.0V31zM45.0,40.4v12.8h10.2c5.0,0 8.0,-2.2 8.0,-6.4c0,-4.2 -3.0,-6.4 -8.0,-6.4H45.0z">
+    <!-- V4.9+ Coral-Red/Pink to Purple bold geometric 'R' monogram (centered inside safe circle x=[34..74], y=[29..73]) -->
+    <path android:pathData="M34.0,29.0h22.0c10.8,0 17.4,5.4 17.4,14.8c0,6.8 -3.9,11.6 -9.8,13.6l10.0,15.6h-11.6l-8.6,-14.0h-8.6v14.0h-10.8V29.0zM44.8,38.2v12.0h9.8c4.8,0 7.7,-2.1 7.7,-6.0c0,-3.9 -2.9,-6.0 -7.7,-6.0H44.8z">
         <aapt:attr name="android:fillColor">
             <gradient
-                android:endX="75"
-                android:endY="77"
+                android:endX="74"
+                android:endY="74"
                 android:startX="34"
-                android:startY="31"
+                android:startY="29"
                 android:type="linear">
-                <item android:color="#FFFFFFFF" android:offset="0.0" />
-                <item android:color="#FF93C5FD" android:offset="0.52" />
-                <item android:color="#FF2563EB" android:offset="1.0" />
+                <item android:color="#FFFF7597" android:offset="0.0" />
+                <item android:color="#FFFF2E63" android:offset="0.48" />
+                <item android:color="#FF8B5CF6" android:offset="1.0" />
             </gradient>
         </aapt:attr>
     </path>
 
-    <!-- Crisp luminous electric cyan Play / Clip triangle nested inside the R counter -->
-    <path android:pathData="M48.8,42.5 L59.4,46.8 L48.8,51.1 Z">
-        <aapt:attr name="android:fillColor">
-            <gradient
-                android:endX="59.4"
-                android:endY="51.1"
-                android:startX="48.8"
-                android:startY="42.5"
-                android:type="linear">
-                <item android:color="#FF00F5FF" android:offset="0.0" />
-                <item android:color="#FF38BDF8" android:offset="1.0" />
-            </gradient>
-        </aapt:attr>
-    </path>
-
-    <!-- Clean flush electric-cyan lower clip bevel along the R diagonal leg (zero overhang) -->
+    <!-- Crisp pure-white Play triangle nested cleanly inside the R counter -->
     <path
-        android:fillColor="#FF00E5FF"
-        android:pathData="M58.4,69.6 L69.8,69.6 L74.7,77.0 L62.7,77.0 Z" />
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M48.2,40.0 L58.6,44.2 L48.2,48.4 Z" />
+
+    <!-- Sleek purple + coral studio timeline accent bar underneath (strictly inside safe circle y=[76..79.4]) -->
+    <path
+        android:fillColor="#FF8B5CF6"
+        android:pathData="M35.7,76.0h24.6c1.0,0 1.7,0.8 1.7,1.7s-0.8,1.7 -1.7,1.7H35.7c-1.0,0 -1.7,-0.8 -1.7,-1.7S34.7,76.0 35.7,76.0z" />
+    <path
+        android:fillColor="#FFFF2E63"
+        android:pathData="M66.5,76.0h5.8c1.0,0 1.7,0.8 1.7,1.7s-0.8,1.7 -1.7,1.7h-5.8c-1.0,0 -1.7,-0.8 -1.7,-1.7S65.5,76.0 66.5,76.0z" />
 </vector>

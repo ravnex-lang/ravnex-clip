@@ -299,22 +299,51 @@ object SubtitleLayoutMath {
 
         val leftPx: Float
         val topPx: Float
-        when (wm.corner) {
-            com.ravnex.clip.model.WatermarkCorner.TOP_LEFT -> {
-                leftPx = marginX
-                topPx = (topMarginY + partBadgeClearancePx).coerceIn(topMarginY, h - boxH - bottomMarginY)
-            }
-            com.ravnex.clip.model.WatermarkCorner.TOP_RIGHT -> {
-                leftPx = (w - marginX - boxW).coerceAtLeast(marginX)
-                topPx = (topMarginY + partBadgeClearancePx).coerceIn(topMarginY, h - boxH - bottomMarginY)
-            }
-            com.ravnex.clip.model.WatermarkCorner.BOTTOM_LEFT -> {
-                leftPx = marginX
-                topPx = (h - bottomMarginY - boxH - partBadgeClearancePx).coerceIn(topMarginY, h - boxH - bottomMarginY)
-            }
-            com.ravnex.clip.model.WatermarkCorner.BOTTOM_RIGHT -> {
-                leftPx = (w - marginX - boxW).coerceAtLeast(marginX)
-                topPx = (h - bottomMarginY - boxH).coerceIn(topMarginY, h - boxH - bottomMarginY)
+        if (wm.useCustomPosition) {
+            // Respect user's explicit drag placement strictly inside safe canvas edges without silently overriding!
+            val cx = wm.customNormX.coerceIn(0.03f, 0.97f) * w
+            val cy = wm.customNormY.coerceIn(0.03f, 0.97f) * h
+            leftPx = (cx - boxW * 0.5f).coerceIn(w * 0.02f, (w - boxW - w * 0.02f).coerceAtLeast(w * 0.02f))
+            topPx = (cy - boxH * 0.5f).coerceIn(h * 0.02f, (h - boxH - h * 0.02f).coerceAtLeast(h * 0.02f))
+        } else {
+            val anchor = wm.effectiveAnchor9
+            when (anchor) {
+                com.ravnex.clip.model.WatermarkAnchor9.TOP_LEFT -> {
+                    leftPx = marginX
+                    topPx = (topMarginY + partBadgeClearancePx).coerceIn(topMarginY, h - boxH - bottomMarginY)
+                }
+                com.ravnex.clip.model.WatermarkAnchor9.TOP_CENTER -> {
+                    leftPx = ((w - boxW) * 0.5f).coerceAtLeast(marginX)
+                    topPx = topMarginY
+                }
+                com.ravnex.clip.model.WatermarkAnchor9.TOP_RIGHT -> {
+                    leftPx = (w - marginX - boxW).coerceAtLeast(marginX)
+                    topPx = (topMarginY + partBadgeClearancePx).coerceIn(topMarginY, h - boxH - bottomMarginY)
+                }
+                com.ravnex.clip.model.WatermarkAnchor9.MIDDLE_LEFT -> {
+                    leftPx = marginX
+                    topPx = ((h - boxH) * 0.5f).coerceIn(topMarginY, h - boxH - bottomMarginY)
+                }
+                com.ravnex.clip.model.WatermarkAnchor9.CENTER -> {
+                    leftPx = ((w - boxW) * 0.5f).coerceAtLeast(marginX)
+                    topPx = ((h - boxH) * 0.5f).coerceIn(topMarginY, h - boxH - bottomMarginY)
+                }
+                com.ravnex.clip.model.WatermarkAnchor9.MIDDLE_RIGHT -> {
+                    leftPx = (w - marginX - boxW).coerceAtLeast(marginX)
+                    topPx = ((h - boxH) * 0.5f).coerceIn(topMarginY, h - boxH - bottomMarginY)
+                }
+                com.ravnex.clip.model.WatermarkAnchor9.BOTTOM_LEFT -> {
+                    leftPx = marginX
+                    topPx = (h - bottomMarginY - boxH - partBadgeClearancePx).coerceIn(topMarginY, h - boxH - bottomMarginY)
+                }
+                com.ravnex.clip.model.WatermarkAnchor9.BOTTOM_CENTER -> {
+                    leftPx = ((w - boxW) * 0.5f).coerceAtLeast(marginX)
+                    topPx = (h - bottomMarginY - boxH).coerceIn(topMarginY, h - boxH - bottomMarginY)
+                }
+                com.ravnex.clip.model.WatermarkAnchor9.BOTTOM_RIGHT -> {
+                    leftPx = (w - marginX - boxW).coerceAtLeast(marginX)
+                    topPx = (h - bottomMarginY - boxH).coerceIn(topMarginY, h - boxH - bottomMarginY)
+                }
             }
         }
 
@@ -323,6 +352,46 @@ object SubtitleLayoutMath {
         val widthN = (boxW / w).coerceIn(0.01f, (0.98f - leftN).coerceAtLeast(0.01f))
         val heightN = (boxH / h).coerceIn(0.01f, (0.98f - topN).coerceAtLeast(0.01f))
         return NormalizedCropRect(leftN, topN, widthN, heightN)
+    }
+
+    /**
+     * Non-destructive UI collision warning helper (§11): flags potential overlap with Subtitle (Alt/Alt 2)
+     * or Part badge WITHOUT silently overwriting the user's manual custom (X, Y) coordinates!
+     */
+    fun detectWatermarkCollisions(
+        wmRect: NormalizedCropRect?,
+        style: SubtitleStyle,
+        hasActivePartBadge: Boolean
+    ): List<String> {
+        if (wmRect == null) return emptyList()
+        val warnings = mutableListOf<String>()
+        val wmCy = wmRect.top + wmRect.height * 0.5f
+        val wmCx = wmRect.left + wmRect.width * 0.5f
+
+        if (style.enabled) {
+            val subY = style.customVerticalY ?: when (style.position) {
+                SubtitlePosition.TOP -> 0.14f
+                SubtitlePosition.MIDDLE -> 0.50f
+                SubtitlePosition.BOTTOM -> 0.78f
+                SubtitlePosition.LOWER_BOTTOM -> 0.84f
+            }
+            if (kotlin.math.abs(wmCy - subY) < 0.085f && wmCx in 0.16f..0.84f) {
+                warnings += "Filigran, altyazı bandı (${style.position.labelTr}) ile çakışabilir."
+            }
+        }
+        if (hasActivePartBadge) {
+            val badgeRect = when (style.partBadgePosition) {
+                PartBadgePosition.TOP_LEFT -> NormalizedCropRect(0.03f, 0.03f, 0.24f, 0.08f)
+                PartBadgePosition.TOP_RIGHT -> NormalizedCropRect(0.73f, 0.03f, 0.24f, 0.08f)
+                PartBadgePosition.BOTTOM_LEFT -> NormalizedCropRect(0.03f, 0.87f, 0.24f, 0.08f)
+            }
+            val ovX = minOf(wmRect.left + wmRect.width, badgeRect.left + badgeRect.width) - maxOf(wmRect.left, badgeRect.left)
+            val ovY = minOf(wmRect.top + wmRect.height, badgeRect.top + badgeRect.height) - maxOf(wmRect.top, badgeRect.top)
+            if (ovX > 0.01f && ovY > 0.01f) {
+                warnings += "Filigran, Part rozeti (${style.partBadgePosition.labelTr}) ile yakın konumda."
+            }
+        }
+        return warnings
     }
 
     /** Suggests a clean corner that does not collide with active Part badge or TOP/BOTTOM subtitles (UI hint only). */
@@ -1082,56 +1151,152 @@ class SubtitleRenderer(var style: SubtitleStyle = SubtitleStyle()) {
         canvas.drawText(clean, left + padX, top + padY - fm.ascent, badgePaint)
     }
 
+    @Volatile
+    private var cachedLogoPath: String = ""
+    @Volatile
+    private var cachedLogoBitmap: Bitmap? = null
+
+    private fun loadCachedLogoBitmap(path: String): Bitmap? {
+        if (path.isBlank()) return null
+        if (path == cachedLogoPath && cachedLogoBitmap != null && cachedLogoBitmap?.isRecycled == false) {
+            return cachedLogoBitmap
+        }
+        val f = java.io.File(path)
+        if (!f.isFile || f.length() < 64L || f.length() > 12L * 1024L * 1024L) return null
+        val decoded = runCatching { android.graphics.BitmapFactory.decodeFile(f.absolutePath) }.getOrNull() ?: return null
+        cachedLogoPath = path
+        cachedLogoBitmap = decoded
+        return decoded
+    }
+
     /**
-     * V4.9 Opt-in Personal Transparent Watermark (§09):
-     * Strictly OFF by default (`enabled == false` or blank text draws ZERO pixels!).
-     * Never burns automatic app/brand logos.
+     * V4.9 / V4.9+ Opt-in Personal Watermark & Brand Studio (§11):
+     * Strictly OFF by default (`enabled == false` or empty text+logo or opacity == 0 draws ZERO pixels!).
+     * Supports TEXT, transparent PNG LOGO, TEXT_AND_LOGO, 9-point + free drag (X, Y), rotation, font, outline,
+     * full 0..100% opacity, time window, and subtle fade-in/out.
      */
-    fun drawPersonalWatermark(canvas: Canvas, hasActivePartBadge: Boolean = false) {
+    fun drawPersonalWatermark(
+        canvas: Canvas,
+        hasActivePartBadge: Boolean = false,
+        clipTimeMs: Long = 0L,
+        clipDurationMs: Long = Long.MAX_VALUE
+    ) {
         val wm = style.personalWatermark
         if (!wm.isEffectivelyActive) return
-        val clean = wm.sanitizedText
-        if (clean.isEmpty()) return
+        val temporalAlpha = wm.temporalAlphaAt(clipTimeMs, clipDurationMs)
+        if (temporalAlpha <= 0.002f) return
         val w = canvas.width.toFloat()
         val h = canvas.height.toFloat()
         if (w <= 0f || h <= 0f) return
 
-        val scale = SubtitleLayoutMath.shortEdgeScale(w, h) * wm.sizeScale.coerceIn(0.75f, 1.40f)
-        val opacityClamped = wm.opacity.coerceIn(
-            com.ravnex.clip.model.PersonalWatermarkConfig.MIN_OPACITY,
-            com.ravnex.clip.model.PersonalWatermarkConfig.MAX_OPACITY
-        )
-        val alphaInt = (opacityClamped * 255f).toInt().coerceIn(25, 105)
+        val wantText = wm.contentType != com.ravnex.clip.model.WatermarkContentType.LOGO && wm.sanitizedText.isNotEmpty()
+        val wantLogo = wm.contentType != com.ravnex.clip.model.WatermarkContentType.TEXT && wm.hasValidLogoPath
+        val logoBmp = if (wantLogo) loadCachedLogoBitmap(wm.logoFilePath) else null
+        val clean = if (wantText) wm.sanitizedText else ""
+        if (clean.isEmpty() && logoBmp == null) return
+
+        val baseScale = SubtitleLayoutMath.shortEdgeScale(w, h)
+        val scale = baseScale * wm.sizeScale.coerceIn(0.65f, 1.60f)
+        val effectiveOpacity = (wm.opacity.coerceIn(0f, 1f) * temporalAlpha).coerceIn(0f, 1f)
+        val alphaInt = (effectiveOpacity * 255f).toInt().coerceIn(0, 255)
+        if (alphaInt <= 0) return
+
         val baseRgb = wm.colorArgb
+        val tf = Typeface.create(wm.fontFamily.androidFamily, wm.fontFamily.styleFlags)
         val wmPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
-            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            typeface = tf
             textSize = 28f * scale
             color = Color.argb(alphaInt, Color.red(baseRgb), Color.green(baseRgb), Color.blue(baseRgb))
             textAlign = Paint.Align.LEFT
             if (wm.shadowEnabled) {
-                val shadowAlpha = (alphaInt * 0.65f).toInt().coerceIn(16, 80)
+                val shadowAlpha = (alphaInt * 0.65f).toInt().coerceIn(8, 160)
                 setShadowLayer(4f * scale, 1.5f * scale, 1.5f * scale, Color.argb(shadowAlpha, 0, 0, 0))
             }
         }
-        val maxTextW = w * 0.72f
-        val measuredW = wmPaint.measureText(clean)
-        if (measuredW > maxTextW && measuredW > 1f) {
-            wmPaint.textSize = (wmPaint.textSize * (maxTextW / measuredW)).coerceAtLeast(14f * SubtitleLayoutMath.shortEdgeScale(w, h))
+        val outlinePaint = if (wm.outlineEnabled) {
+            Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
+                typeface = tf
+                textSize = wmPaint.textSize
+                style = Paint.Style.STROKE
+                strokeWidth = 3.2f * scale
+                strokeJoin = Paint.Join.ROUND
+                color = Color.argb(alphaInt, Color.red(wm.outlineColorArgb), Color.green(wm.outlineColorArgb), Color.blue(wm.outlineColorArgb))
+                textAlign = Paint.Align.LEFT
+            }
+        } else null
+
+        var finalTextW = 0f
+        var textH = 0f
+        var ascent = 0f
+        if (clean.isNotEmpty()) {
+            val maxTextW = w * 0.68f
+            val measuredW = wmPaint.measureText(clean)
+            if (measuredW > maxTextW && measuredW > 1f) {
+                val shrunk = (wmPaint.textSize * (maxTextW / measuredW)).coerceAtLeast(14f * baseScale)
+                wmPaint.textSize = shrunk
+                outlinePaint?.textSize = shrunk
+            }
+            finalTextW = wmPaint.measureText(clean)
+            val fm = wmPaint.fontMetrics
+            textH = fm.descent - fm.ascent
+            ascent = fm.ascent
         }
-        val finalTextW = wmPaint.measureText(clean)
-        val fm = wmPaint.fontMetrics
-        val textH = fm.descent - fm.ascent
+
+        var logoDrawW = 0f
+        var logoDrawH = 0f
+        if (logoBmp != null && logoBmp.width > 0 && logoBmp.height > 0) {
+            val targetH = (56f * baseScale * wm.logoScale.coerceIn(0.5f, 2.0f)).coerceIn(22f, h * 0.16f)
+            val ratio = logoBmp.width.toFloat() / logoBmp.height.toFloat()
+            logoDrawH = targetH
+            logoDrawW = (targetH * ratio).coerceIn(20f, w * 0.34f)
+            if (logoDrawW >= w * 0.34f && ratio > 0.01f) {
+                logoDrawH = logoDrawW / ratio
+            }
+        }
+
+        val gapPx = if (logoDrawW > 0f && finalTextW > 0f) 10f * baseScale else 0f
+        val totalBoxW = (logoDrawW + gapPx + finalTextW).coerceAtLeast(1f)
+        val totalBoxH = maxOf(logoDrawH, textH).coerceAtLeast(1f)
+
         val norm = SubtitleLayoutMath.computePersonalWatermarkRect(
             canvasW = w,
             canvasH = h,
-            textWidthPx = finalTextW,
-            textHeightPx = textH,
+            textWidthPx = totalBoxW,
+            textHeightPx = totalBoxH,
             style = style,
             hasActivePartBadge = hasActivePartBadge
         ) ?: return
+
         val left = norm.left * w
         val top = norm.top * h
-        canvas.drawText(clean, left, top - fm.ascent, wmPaint)
+        val centerX = left + totalBoxW * 0.5f
+        val centerY = top + totalBoxH * 0.5f
+
+        canvas.save()
+        if (kotlin.math.abs(wm.rotationDeg) > 0.2f) {
+            canvas.rotate(wm.rotationDeg.coerceIn(-45f, 45f), centerX, centerY)
+        }
+        var cursorX = left
+        if (logoBmp != null && logoDrawW > 0f && logoDrawH > 0f) {
+            val logoTop = top + (totalBoxH - logoDrawH) * 0.5f
+            val logoPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+                alpha = alphaInt
+            }
+            canvas.drawBitmap(
+                logoBmp,
+                null,
+                RectF(cursorX, logoTop, cursorX + logoDrawW, logoTop + logoDrawH),
+                logoPaint
+            )
+            cursorX += logoDrawW + gapPx
+        }
+        if (clean.isNotEmpty()) {
+            val textTop = top + (totalBoxH - textH) * 0.5f
+            val baseline = textTop - ascent
+            outlinePaint?.let { canvas.drawText(clean, cursorX, baseline, it) }
+            canvas.drawText(clean, cursorX, baseline, wmPaint)
+        }
+        canvas.restore()
     }
 
     /** Returns the exact pixel font size that will be drawn for [cue] on [canvasWidth] × [canvasHeight] (testable!). */
@@ -1180,7 +1345,8 @@ class SubtitleRenderer(var style: SubtitleStyle = SubtitleStyle()) {
         cue: SubtitleCue?,
         clipTimeMs: Long,
         reusableBitmap: Bitmap? = null,
-        partBadgeLabel: String? = null
+        partBadgeLabel: String? = null,
+        clipDurationMs: Long = Long.MAX_VALUE
     ): Bitmap {
         val bmp = if (reusableBitmap != null && reusableBitmap.width == width && reusableBitmap.height == height) {
             reusableBitmap.eraseColor(Color.TRANSPARENT)
@@ -1193,7 +1359,12 @@ class SubtitleRenderer(var style: SubtitleStyle = SubtitleStyle()) {
         val hasBadge = !partBadgeLabel.isNullOrBlank()
         partBadgeLabel?.takeIf { it.isNotBlank() }?.let { drawPartBadge(canvas, it) }
         if (style.personalWatermark.isEffectivelyActive) {
-            drawPersonalWatermark(canvas, hasActivePartBadge = hasBadge)
+            drawPersonalWatermark(
+                canvas = canvas,
+                hasActivePartBadge = hasBadge,
+                clipTimeMs = clipTimeMs,
+                clipDurationMs = clipDurationMs
+            )
         }
         return bmp
     }

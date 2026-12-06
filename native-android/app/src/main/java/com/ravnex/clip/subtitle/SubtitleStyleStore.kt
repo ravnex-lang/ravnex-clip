@@ -179,5 +179,11 @@ class SubtitleStyleStore(context: Context) {
                 personalWatermark = personalWatermark
             )
         }
+
+        fun watermarkToJson(wm: com.ravnex.clip.model.PersonalWatermarkConfig): JSONObject =
+            toJson(SubtitleStyle(personalWatermark = wm)).getJSONObject("personalWatermark")
+
+        fun watermarkFromJson(o: JSONObject): com.ravnex.clip.model.PersonalWatermarkConfig =
+            fromJson(JSONObject().put("personalWatermark", o)).personalWatermark
     }
 }

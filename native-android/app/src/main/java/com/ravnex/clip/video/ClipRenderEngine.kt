@@ -608,7 +608,8 @@ class ClipRenderEngine {
                     cues = preparedCues,
                     clipTimeMs = outTMs,
                     enhancement = req.enhancement,
-                    partBadgeLabel = req.partBadgeLabel
+                    partBadgeLabel = req.partBadgeLabel,
+                    clipDurationMs = (req.endMs - req.startMs).coerceAtLeast(1_000L)
                 )
                 if (gpuFallbackHit) {
                     gpuSafetyFallbackCount++
@@ -1003,7 +1004,8 @@ class ClipRenderEngine {
             cues: List<SubtitleCue>,
             clipTimeMs: Long,
             enhancement: EnhancementConfig,
-            partBadgeLabel: String? = null
+            partBadgeLabel: String? = null,
+            clipDurationMs: Long = Long.MAX_VALUE
         ): Boolean {
             var gpuFallbackHit = false
             GLES20.glViewport(0, 0, outW, outH)
@@ -1292,7 +1294,8 @@ class ClipRenderEngine {
             } else null
             val hasBadge = !partBadgeLabel.isNullOrBlank()
             val wm = subtitleRenderer.style.personalWatermark
-            val hasWatermark = wm.isEffectivelyActive
+            val wmTemporalAlpha = if (wm.isEffectivelyActive) wm.temporalAlphaAt(clipTimeMs, clipDurationMs) else 0f
+            val hasWatermark = wm.isEffectivelyActive && wmTemporalAlpha > 0.002f
             if (activeCue != null || hasBadge || hasWatermark) {
                 val activeWordIdx = if (activeCue != null) {
                     com.ravnex.clip.subtitle.SubtitleLayoutMath.resolveActiveWordIndex(activeCue, subtitleRenderer.style, clipTimeMs)
@@ -1300,7 +1303,10 @@ class ClipRenderEngine {
                 val fadeBucket = if (activeCue != null && subtitleRenderer.style.animation == SubtitleAnimation.SOFT_FADE) {
                     ((clipTimeMs - activeCue.startMs).coerceAtLeast(0L) / 30L).coerceIn(0L, 5L)
                 } else 5L
-                val wmKey = if (hasWatermark) "${wm.sanitizedText}:${wm.corner.id}:${wm.opacity}:${wm.sizeScale}:${wm.colorArgb}:${wm.shadowEnabled}" else ""
+                val wmAlphaBucket = (wmTemporalAlpha * 20f).toInt()
+                val wmKey = if (hasWatermark) {
+                    "${wm.contentType.id}:${wm.sanitizedText}:${wm.logoFilePath}:${wm.effectiveAnchor9.id}:${wm.useCustomPosition}:${"%.2f".format(wm.customNormX)}:${"%.2f".format(wm.customNormY)}:${wm.opacity}:${wm.sizeScale}:${wm.logoScale}:${wm.rotationDeg}:${wm.colorArgb}:${wm.fontFamily.name}:${wm.outlineEnabled}:${wm.shadowEnabled}:$wmAlphaBucket"
+                } else ""
                 val cacheKey = "${activeCue?.id ?: "NONE"}|${activeCue?.text ?: ""}|${activeCue?.translatedText ?: ""}|$activeWordIdx|$fadeBucket|${partBadgeLabel ?: ""}|$wmKey"
                 if (cacheKey != lastSubtitleKey || !hasSubtitleTexture) {
                     subtitleBitmap = subtitleRenderer.renderToBitmap(
@@ -1309,7 +1315,8 @@ class ClipRenderEngine {
                         cue = activeCue,
                         clipTimeMs = clipTimeMs,
                         reusableBitmap = subtitleBitmap,
-                        partBadgeLabel = partBadgeLabel
+                        partBadgeLabel = partBadgeLabel,
+                        clipDurationMs = clipDurationMs
                     )
                     GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
                     GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, subtitleTextureId)

@@ -236,8 +236,24 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                     ) { padding ->
+                        val reducedMotion = remember {
+                            runCatching {
+                                android.provider.Settings.Global.getFloat(
+                                    contentResolver,
+                                    android.provider.Settings.Global.ANIMATOR_DURATION_SCALE,
+                                    1f
+                                ) == 0f
+                            }.getOrDefault(false)
+                        }
                         Box(modifier = Modifier.fillMaxSize().padding(padding)) {
-                            when (activeTab) {
+                            androidx.compose.animation.Crossfade(
+                                targetState = activeTab,
+                                animationSpec = androidx.compose.animation.core.tween(
+                                    durationMillis = if (reducedMotion) 0 else 140
+                                ),
+                                label = "main_tab_crossfade"
+                            ) { tab ->
+                            when (tab) {
                                 0 -> StudioScreen(
                                     state = state,
                                     onPickVideo = {
@@ -269,6 +285,7 @@ class MainActivity : ComponentActivity() {
                                     },
                                     onOpenAccounts = { activeTab = 2 }
                                 )
+                            }
                             }
                         }
                     }

@@ -2571,6 +2571,80 @@ object ClipPipelineController {
         }
     }
 
+    /** V4.9+ §09: Regenerates ONLY the clip's SEO package (up to 5 titles + BrandProfile + QC) with ZERO video re-encode! */
+    fun regenerateClipSeoOnly(
+        context: Context,
+        clip: ClipCandidate,
+        platform: TargetPlatform,
+        brandProfile: com.ravnex.clip.brand.BrandProfile? = null,
+        useLiveYouTubeKeywords: Boolean = false,
+        onDone: (ClipCandidate) -> Unit = {}
+    ) {
+        val appCtx = context.applicationContext
+        scope.launch {
+            val keys = ApiKeyStore(appCtx)
+            val orch = AIOrchestrator(keys, onUsageEvent = { recordUsageEvent(it) })
+            val seoLang = brandProfile?.targetLanguage ?: _state.value.config.seoLanguage
+            val kwRes = if (useLiveYouTubeKeywords) {
+                com.ravnex.clip.seo.YouTubeKeywordResearchAdapter().searchRelatedKeywords(
+                    query = clip.seo?.primaryTitle?.ifBlank { clip.title } ?: clip.title,
+                    oauthAccessToken = keys.getYouTubeAccessToken()
+                )
+            } else null
+            val newSeo = com.ravnex.clip.seo.SeoStudioEngine.regenerateSingleClipSeo(
+                clip = clip,
+                platform = platform,
+                orchestrator = orch,
+                seoLanguage = seoLang,
+                brandProfile = brandProfile,
+                keywordResearch = kwRes
+            )
+            val updated = clip.copy(seo = newSeo)
+            val newHistory = JobHistoryStore.updateClipInHistory(appCtx, updated)
+            _state.update { s ->
+                s.copy(
+                    clips = s.clips.map { if (it.id == clip.id) updated else it },
+                    jobHistory = newHistory
+                )
+            }
+            withContext(Dispatchers.Main) { onDone(updated) }
+        }
+    }
+
+    /** V4.9+ §10: Renders a layered CoverProject to JPG or PNG directly from the clip MP4 (zero video re-encode!). */
+    fun renderLayeredCoverForClip(
+        context: Context,
+        clip: ClipCandidate,
+        project: com.ravnex.clip.cover.CoverProject,
+        updatedSeo: SeoPackage? = null,
+        exportPng: Boolean = false,
+        onDone: (ClipCandidate) -> Unit = {}
+    ) {
+        val appCtx = context.applicationContext
+        scope.launch {
+            var newCover = clip.coverImageFile
+            val mp4 = clip.outputFile
+            if (mp4 != null && mp4.exists()) {
+                val jobId = clip.jobId.ifBlank { "covers" }
+                val coversDir = File(JobHistoryStore.jobDir(appCtx, jobId), "covers").apply { mkdirs() }
+                val ext = if (exportPng) "png" else "jpg"
+                val dest = File(coversDir, "cover_studio_${clip.id.take(8)}_${System.currentTimeMillis()}.$ext")
+                newCover = com.ravnex.clip.cover.CoverDesignEngine.renderCoverProject(mp4, project, dest, exportPng)
+                    ?: clip.coverImageFile
+                File(coversDir, "cover_project_${clip.id.take(8)}.json").writeText(project.toJsonString(), Charsets.UTF_8)
+            }
+            val updated = clip.copy(seo = updatedSeo ?: clip.seo, coverImageFile = newCover)
+            val newHistory = JobHistoryStore.updateClipInHistory(appCtx, updated)
+            _state.update { s ->
+                s.copy(
+                    clips = s.clips.map { if (it.id == clip.id) updated else it },
+                    jobHistory = newHistory
+                )
+            }
+            withContext(Dispatchers.Main) { onDone(updated) }
+        }
+    }
+
     /** Records a saved MediaStore Gallery URI on a clip so external editors & social share reuse it cleanly. */
     fun markClipSavedGalleryUri(context: Context, clipId: String, galleryUri: String) {
         val appCtx = context.applicationContext
