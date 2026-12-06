@@ -99,6 +99,7 @@ fun AccountsScreen(
     val cloudTestResults = remember { mutableStateMapOf<CloudRenderProvider, CloudEngineTestResult>() }
     val testingCloud = remember { mutableStateMapOf<CloudRenderProvider, Boolean>() }
     var ytTokenDraft by remember { mutableStateOf(keyStore.getYouTubeAccessToken().orEmpty()) }
+    var accountsSubTab by remember { mutableIntStateOf(0) } // 0 = AI Hub & Anahtarlar, 1 = Model Merkezi, 2 = Yayın & Editörler
 
     Column(
         modifier = Modifier
@@ -108,6 +109,29 @@ fun AccountsScreen(
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         Text(com.ravnex.clip.i18n.appStr(com.ravnex.clip.R.string.accounts_title), color = RavnexColors.TextPrimary, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+
+        ChoiceChipRow(
+            items = listOf(0, 1, 2),
+            selected = accountsSubTab,
+            label = { tab ->
+                when (tab) {
+                    0 -> "AI Hub & Anahtarlar"
+                    1 -> "Ücretsiz Model Merkezi"
+                    else -> "Yayın & Editörler"
+                }
+            },
+            onSelect = { accountsSubTab = it }
+        )
+
+        if (accountsSubTab == 1) {
+            FreeModelCenterPanel(state = state, keyStore = keyStore)
+        }
+
+        if (accountsSubTab == 0) {
+        AiHubPolicyAndHealthCard(
+            keyStore = keyStore,
+            onPolicyChanged = { uiTick++ }
+        )
 
         // ZERO-COST / SPENDING PROTECTION MASTER CONTROL
         SectionCard(
@@ -536,7 +560,9 @@ fun AccountsScreen(
                 Text(it, color = RavnexColors.Success, fontSize = 12.sp)
             }
         }
+        } // end accountsSubTab == 0
 
+        if (accountsSubTab == 2) {
         // SECTION 3: External Video Editors & Optional Cloud Render Engines (Section 7)
         Spacer(Modifier.height(6.dp))
         Text("HARİCİ VİDEO EDİTÖRLERİ & OPSİYONEL BULUT MOTORLARI", color = RavnexColors.Accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
@@ -675,6 +701,7 @@ fun AccountsScreen(
                 }
             }
         }
+        } // end accountsSubTab == 2
 
         Spacer(Modifier.height(16.dp))
     }

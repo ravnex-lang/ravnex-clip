@@ -44,6 +44,7 @@ class ApiKeyStore(context: Context) {
             .putString("key_${provider.id}", key.trim())
             .putBoolean("oauth_${provider.id}", viaOAuth)
             .apply()
+        ModelHealthRegistry.global.clearProvider(provider)
     }
 
     fun isConnectedViaOAuth(provider: Provider): Boolean =
@@ -55,6 +56,7 @@ class ApiKeyStore(context: Context) {
             .remove("oauth_${provider.id}")
             .remove("model_${provider.id}")
             .apply()
+        ModelHealthRegistry.global.clearProvider(provider)
     }
 
     fun getCustomBaseUrl(): String =
@@ -175,6 +177,39 @@ class ApiKeyStore(context: Context) {
 
     fun setExternalUploadConsent(accepted: Boolean) {
         prefs.edit().putBoolean("v2_external_upload_consent", accepted).apply()
+    }
+
+    // --- V4.9+ RAVNEX AI Hub Policy, Granular Upload Consent Matrix & Model Center Prefs ---
+    fun getAiExecutionPolicy(): com.ravnex.clip.ai.hub.AiExecutionPolicy =
+        com.ravnex.clip.ai.hub.AiExecutionPolicy.fromId(prefs.getString("v49p_ai_exec_policy", com.ravnex.clip.ai.hub.AiExecutionPolicy.HYBRID.id))
+
+    fun setAiExecutionPolicy(policy: com.ravnex.clip.ai.hub.AiExecutionPolicy) {
+        prefs.edit().putString("v49p_ai_exec_policy", policy.id).apply()
+    }
+
+    fun getDataUploadConsent(): com.ravnex.clip.ai.hub.DataUploadConsentMatrix =
+        com.ravnex.clip.ai.hub.DataUploadConsentMatrix(
+            allowCloudAsrAudioUpload = prefs.getBoolean("v49p_consent_asr_audio", true),
+            allowCloudVideoCandidateUpload = prefs.getBoolean("v49p_consent_video_cand", true),
+            allowCloudTextAndSeoUpload = prefs.getBoolean("v49p_consent_text_seo", true),
+            allowExternalCloudRenderUpload = prefs.getBoolean("v2_external_upload_consent", false),
+            allowDesignAndSocialCloudUpload = prefs.getBoolean("v49p_consent_design_social", false)
+        )
+
+    fun setDataUploadConsent(matrix: com.ravnex.clip.ai.hub.DataUploadConsentMatrix) {
+        prefs.edit()
+            .putBoolean("v49p_consent_asr_audio", matrix.allowCloudAsrAudioUpload)
+            .putBoolean("v49p_consent_video_cand", matrix.allowCloudVideoCandidateUpload)
+            .putBoolean("v49p_consent_text_seo", matrix.allowCloudTextAndSeoUpload)
+            .putBoolean("v2_external_upload_consent", matrix.allowExternalCloudRenderUpload)
+            .putBoolean("v49p_consent_design_social", matrix.allowDesignAndSocialCloudUpload)
+            .apply()
+    }
+
+    fun isModelDownloadWifiOnly(): Boolean = prefs.getBoolean("v49p_model_wifi_only", true)
+
+    fun setModelDownloadWifiOnly(wifiOnly: Boolean) {
+        prefs.edit().putBoolean("v49p_model_wifi_only", wifiOnly).apply()
     }
 
     fun isConfigured(provider: Provider): Boolean = when (provider) {

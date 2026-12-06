@@ -177,6 +177,8 @@ class AIOrchestrator(
     private val http: OkHttpClient = ModelCatalog.defaultClient(),
     private val retryBackoffBaseMs: Long = 1_200L,
     private val healthRegistry: ModelHealthRegistry = if (baseUrlOverrides.isNotEmpty()) ModelHealthRegistry() else ModelHealthRegistry.global,
+    private val executionPolicyProvider: () -> com.ravnex.clip.ai.hub.AiExecutionPolicy = { com.ravnex.clip.ai.hub.AiExecutionPolicy.HYBRID },
+    private val uploadConsentProvider: () -> com.ravnex.clip.ai.hub.DataUploadConsentMatrix = { com.ravnex.clip.ai.hub.DataUploadConsentMatrix() },
     private val onStatus: (String) -> Unit = {},
     private val onRetryWait: (String?) -> Unit = {},
     private val onUsageEvent: (AiUsageEvent) -> Unit = {}
@@ -207,6 +209,8 @@ class AIOrchestrator(
         catalog = catalog,
         http = http,
         healthRegistry = healthRegistry,
+        executionPolicyProvider = { keys.getAiExecutionPolicy() },
+        uploadConsentProvider = { keys.getDataUploadConsent() },
         onStatus = onStatus,
         onRetryWait = onRetryWait,
         onUsageEvent = onUsageEvent
@@ -311,6 +315,29 @@ class AIOrchestrator(
         profileOverride: AiQualityProfile? = null
     ): AIResult {
         checkNotCancelled()
+        val policy = executionPolicyProvider()
+        val consent = uploadConsentProvider()
+        if (policy == com.ravnex.clip.ai.hub.AiExecutionPolicy.LOCAL_ONLY) {
+            val msg = "AI Hub 'Sadece Yerel (Çevrimdışı)' modunda — bulut AI isteği yapılmadı ($task)."
+            com.ravnex.clip.ai.hub.AiHubRouter.recordTelemetry(
+                com.ravnex.clip.ai.hub.AiRouteTelemetryRecord(
+                    System.currentTimeMillis(), task, com.ravnex.clip.ai.hub.RouteExecutionMode.LOCAL_ON_DEVICE,
+                    "local", "on-device", false, 0L, "Bulut çıkışı engellendi", msg
+                )
+            )
+            throw AllProvidersFailedException(listOf(msg))
+        }
+        if (!consent.isPermittedFor(task, includesVideoMedia = imagesJpegBase64.isNotEmpty())) {
+            val msg = consent.blockedReasonTr(task, includesVideoMedia = imagesJpegBase64.isNotEmpty())
+            com.ravnex.clip.ai.hub.AiHubRouter.recordTelemetry(
+                com.ravnex.clip.ai.hub.AiRouteTelemetryRecord(
+                    System.currentTimeMillis(), task, com.ravnex.clip.ai.hub.RouteExecutionMode.BLOCKED_BY_POLICY,
+                    "blocked", "-", false, 0L, "İzin kapalı", msg
+                )
+            )
+            throw AllProvidersFailedException(listOf(msg))
+        }
+        val startedAtMs = System.currentTimeMillis()
         val errors = mutableListOf<String>()
         val freeOnly = freeOnlyModeProvider()
         val effectiveProfile = profileOverride ?: qualityProfileProvider()
@@ -377,10 +404,23 @@ class AIOrchestrator(
                     healthRegistry.recordSuccess(p, model, task)
                     onRetryWait(null)
                     val curLabel = "${p.displayName} · $model"
-                    val wasFallback = firstAttemptedModel != null && firstAttemptedModel != curLabel
+                    val wasFallback = firstAttemptedModel != curLabel
                     val statusTag = if (wasFallback) "Yedek AI aktif: $curLabel (önceki: ${firstFailureReason?.take(55) ?: firstAttemptedModel})" else "Aktif AI: $curLabel"
                     onStatus(statusTag)
                     recordUsage(task, p, model, true, if (wasFallback) "OK (fallback: ${effectiveProfile.id})" else "OK (${effectiveProfile.id})")
+                    com.ravnex.clip.ai.hub.AiHubRouter.recordTelemetry(
+                        com.ravnex.clip.ai.hub.AiRouteTelemetryRecord(
+                            timestampMs = System.currentTimeMillis(),
+                            task = task,
+                            mode = if (p.costTier.safeInFreeMode) com.ravnex.clip.ai.hub.RouteExecutionMode.FREE_CLOUD else com.ravnex.clip.ai.hub.RouteExecutionMode.PAID_OPT_IN,
+                            providerId = p.id,
+                            model = model,
+                            success = true,
+                            latencyMs = (System.currentTimeMillis() - startedAtMs).coerceAtLeast(0L),
+                            dataUploadedTr = if (imagesJpegBase64.isNotEmpty()) "Örneklenmiş kare + metin" else "Metin / transkript özeti",
+                            reasonTr = if (wasFallback) "Yedek: ${firstFailureReason ?: effectiveProfile.labelTr}" else "${policy.labelTr} · ${effectiveProfile.labelTr}"
+                        )
+                    )
                     return AIResult(
                         text = text,
                         provider = p,
@@ -678,6 +718,14 @@ class AIOrchestrator(
 
     /** Transcribes a SINGLE audio chunk via permitted ASR providers (Groq Whisper -> Gemini Audio -> OpenAI if paid-allowed). */
     fun transcribeSingleChunk(chunk: AudioChunk, language: String = "auto"): TranscriptionResult {
+        val policy = executionPolicyProvider()
+        val consent = uploadConsentProvider()
+        if (policy == com.ravnex.clip.ai.hub.AiExecutionPolicy.LOCAL_ONLY) {
+            throw AllProvidersFailedException(listOf("AI Hub 'Sadece Yerel (Çevrimdışı)' modunda — bulut ses tanıma (ASR) çağrılmadı."))
+        }
+        if (!consent.isPermittedFor(Task.TRANSCRIPTION)) {
+            throw AllProvidersFailedException(listOf(consent.blockedReasonTr(Task.TRANSCRIPTION)))
+        }
         val errors = mutableListOf<String>()
         val providers = orderedPermittedProviders(Task.TRANSCRIPTION)
 
@@ -1286,6 +1334,13 @@ class AIOrchestrator(
         require(userConsentedCloudVideoUpload) { "Buluta video yükleme izni verilmedi (varsayılan KAPALI)." }
         require(segments.isNotEmpty()) { "Video segmenti yok." }
         checkNotCancelled()
+        if (executionPolicyProvider() == com.ravnex.clip.ai.hub.AiExecutionPolicy.LOCAL_ONLY) {
+            throw AllProvidersFailedException(listOf("AI Hub 'Sadece Yerel (Çevrimdışı)' modunda — bulut video analizi yapılmadı."))
+        }
+        val consent = uploadConsentProvider()
+        if (!consent.isPermittedFor(Task.VISION, includesVideoMedia = true)) {
+            throw AllProvidersFailedException(listOf(consent.blockedReasonTr(Task.VISION, includesVideoMedia = true)))
+        }
         if (!isProviderPermitted(Provider.GEMINI)) {
             throw AllProvidersFailedException(listOf("Gemini Video Input için etkin Gemini anahtarı yok."))
         }
