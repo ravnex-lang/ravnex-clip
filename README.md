@@ -1,3 +1,27 @@
+# RAVNEX Clip V5.0.0 (versionCode 55) — Connected AI Ecosystem (7 Aralık 2026)
+
+Reklamsız, zorunlu filigransız, bilgisayarsız ve tamamen çevrimdışı/hesapsız çalışmaya devam eden bağımsız native Android (`com.ravnex.clip`, POCO X8 Pro / Android 8–16, `arm64-v8a` / `armeabi-v7a` / `x86_64`) AI içerik stüdyosunun **Connected AI Ecosystem** sürümüdür. V1–V4.9.2'nin tüm çalışan motorları (derli MIT `whisper.cpp v1.9.6` JNI, Silero VAD v5.1.2 ONNX, ML Kit GenAI/Selfie Segmentation, Alt 2 kilidi, bağımsız Filigran, 6 Kapak Şablonu, 5 sekmeli arayüz) korunarak **isteğe bağlı ortak RAVNEX hesabı (`ravnex-account-v1`)**, **çevrimdışı-öncelikli güvenli bulut senkronizasyonu (PostgreSQL + sıkı varsayılan-ret RLS + özel depolama)**, **Tüm Bulut Kapalı (Ana Kilit)**, **Türkçe TDK yazım/noktalama motoru**, **gerçek opsiyonel ASR güven skoru**, **`FramingDecisionTrace`** ve **7 platform × ≥5 özgün SEO başlık açısı** eklenmiştir.
+
+> **Dürüst Durum Notu (`INCOMPLETE` — TEST APK Hazır, Fiziksel POCO X8 Pro & Canlı Supabase Kurulum Kabul Testi Bekleniyor):** V5.0.0 (`feature/ravnex-clip-v5-antigravity`, `versionName = 5.0.0`, `versionCode = 55`, `applicationId = com.ravnex.clip`) **201/201 JVM birim testi** (`186` V1–V4.9.2 regresyon + `15` yeni V5 testi), **canlı PostgreSQL 16.15 RLS & Rollback (`9/9 PASS`)**, host FFmpeg 9:16 1080×1920@60fps doğrulaması, `assembleDebug`, `assembleRelease`, `lintVitalRelease`, 3-ABI `libravnex_whisper.so`, `16/16` DEX sembolü ve GitHub `artifacts/v5-antigravity` (`ae0e6d4`) 6-parça sıfırdan klonlama/birleştirme (`7/7 OK`) doğrulamasından geçti. Canlı bir RAVNEX Supabase projesi henüz tedarik edilmemiştir (`NOT_PROVISIONED`); kullanıcı kendi ücretsiz Supabase projesini [MOBILE_SETUP_GUIDE.md](ecosystem/ravnex-account-v1/MOBILE_SETUP_GUIDE.md) ile telefon tarayıcısından bağlayabilir. Fiziksel POCO X8 Pro testi bu Linux VM'de yapılamadığı için açıkça `NOT_TESTED` olarak işaretlenmiştir.
+
+## İndirilebilir V5.0.0 TEST APK (`artifacts/v5-antigravity`, Commit `ae0e6d4`)
+
+> **Not:** Depo özel (`private`) olduğundan GitHub indirme bağlantıları oturum açılmış GitHub hesabı gerektirir.
+
+- **Manifest & Checksumlar:** `https://github.com/ravnex-lang/ravnex-clip/blob/ae0e6d4356492767145ac8543f28a65f4b7c487c/MANIFEST.md`
+- **APK Boyutu:** `215,814,864` bayt (`205.82 MiB`) | **APK SHA-256:** `d65f0e8ed5796d6391447a8a5eef78ac97972d7f689bd2082996735946400a7d`
+- **İmza Sertifikası SHA-256:** `d8bb97d34facaacdc37173fe77c135da2ee86111009ee9f8b42b5c7ed060e876` *(**V4.5.2–V4.9.2 ile birebir aynı sertifika** — POCO X8 Pro'da mevcut kurulumu kaldırmadan doğrudan üzerine kurabilirsiniz!)*
+- **6 Parçalı (≤40 MiB) Değişmez Commit-Sabitli İndirme Bağlantıları (`ae0e6d4356492767145ac8543f28a65f4b7c487c`):**
+  - `part001`: `https://github.com/ravnex-lang/ravnex-clip/raw/ae0e6d4356492767145ac8543f28a65f4b7c487c/RAVNEX-Clip-V5-TEST.apk.part001`
+  - `part002`: `https://github.com/ravnex-lang/ravnex-clip/raw/ae0e6d4356492767145ac8543f28a65f4b7c487c/RAVNEX-Clip-V5-TEST.apk.part002`
+  - `part003`: `https://github.com/ravnex-lang/ravnex-clip/raw/ae0e6d4356492767145ac8543f28a65f4b7c487c/RAVNEX-Clip-V5-TEST.apk.part003`
+  - `part004`: `https://github.com/ravnex-lang/ravnex-clip/raw/ae0e6d4356492767145ac8543f28a65f4b7c487c/RAVNEX-Clip-V5-TEST.apk.part004`
+  - `part005`: `https://github.com/ravnex-lang/ravnex-clip/raw/ae0e6d4356492767145ac8543f28a65f4b7c487c/RAVNEX-Clip-V5-TEST.apk.part005`
+  - `part006`: `https://github.com/ravnex-lang/ravnex-clip/raw/ae0e6d4356492767145ac8543f28a65f4b7c487c/RAVNEX-Clip-V5-TEST.apk.part006`
+  - `SHA256SUMS.txt`: `https://github.com/ravnex-lang/ravnex-clip/raw/ae0e6d4356492767145ac8543f28a65f4b7c487c/SHA256SUMS.txt`
+
+---
+
 # RAVNEX Clip V4.9+ Completion (4.9.2 · versionCode 54) — Autonomous AI Production Studio (6 Aralık 2026)
 
 Reklamsız, zorunlu filigransız, bilgisayar veya zorunlu ücretli abonelik gerektirmeden Android üzerinde (**POCO X8 Pro** / Android 8–16, `arm64-v8a` / `armeabi-v7a` / `x86_64`) çalışan bağımsız Kotlin + Jetpack Compose + OpenGL ES 2.0 + MediaCodec + **derli MIT `whisper.cpp v1.9.6` JNI** yapay zeka içerik üretim stüdyosu. V1–V4.9.1'in tüm çalışan özellikleri korunarak **Alt 2 saha regresyonunun 6 kök nedeni** giderilmiş, **gerçek çevrimdışı `whisper.cpp` JNI + Silero VAD v5.1.2 ONNX + resmi ML Kit GenAI & Selfie Segmentation** derlenip paketlenmiş, **bağımsız Marka ve Filigran Stüdyosu** + **5 sekmeli mobil arayüz** + **YouTube OAuth 2.0 PKCE** + **Performans & Termal Telemetri** tamamlanmıştır.

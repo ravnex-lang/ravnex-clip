@@ -1,5 +1,30 @@
 # CHANGELOG — RAVNEX Clip
 
+## [5.0.0] (V5 Connected AI Ecosystem · versionCode 55) — 2026-12-07 (`feature/ravnex-clip-v5-antigravity`)
+**Connected AI Ecosystem Sürümü (TEST APK — V4.5.2–V4.9.2 ile aynı imza sertifikasıyla yerinde yükseltme uyumlu; fiziksel POCO X8 Pro ve canlı Supabase kurulum onayı bekleniyor)**
+
+### M0–M1: Ortak RAVNEX Ekosistem Temeli, PostgreSQL + Sıkı RLS & Mobil Kurulum (`bbf4aef`)
+- **Backend Seçimi (2026 Doğrulanmış $0 Katman):** Kart gerektirmeyen Supabase Free Plan (500 MB PostgreSQL, 1 GB özel depolama, 5 GB egress, 50k MAU; 2 auth e-posta/saat ve 7 gün hareketsizlik duraklama sınırları açıkça belgelenerek) seçildi.
+- **Sürümlü UP/DOWN SQL & Canlı PostgreSQL 16.15 RLS Doğrulaması:** `ecosystem/ravnex-account-v1/sql/0001` & `0002` (UP/DOWN) ve `verify_rls_security.sql` canlı PostgreSQL 16.15 üzerinde çalıştırıldı (`ALL_9_POSTGRES_RLS_SECURITY_TESTS_PASSED` + `ROLLBACK_MIGRATIONS_PASSED`: anon sıfır erişim, rol yükseltme engeli, `owner_uid` değiştirme engeli, yol kaçışı engeli, V6 `admin_audit_log` sıfır istemci erişimi, idempotent RPC + `CONFLICT` + `TOMBSTONE_CONFLICT`, `ravnex-clip` ↔ `ravnex-edit` uygulama izolasyonu, çapraz hesap izolasyonu).
+- **Ekosistem Sözleşmesi & SDK:** `RAVNEX_ECOSYSTEM_CONTRACT_V1.md`, `MOBILE_SETUP_GUIDE.md` (telefon tarayıcısından kurulum), `config.example.json` ve TypeScript istemci SDK şablonu (`ravnexAccountClient.ts`) eklendi.
+
+### M2: Android RAVNEX Hesabı, Keystore İzolasyonu, Çevrimdışı-Öncelikli Senkronizasyon & Güvenlik (`072b885`)
+- **Modüler Hesap & Şifreli Oturum:** `RavnexEcosystemContracts`, `RavnexKeystoreSessionStore` (`ravnex_account_session_v5`, `ApiKeyStore` ve `LocalAccountStore`'dan tamamen izole; `service_role`/JWT/DB DSN engelleyici; hesap geçişinde önbellek temizliği) ve gerçek HTTPS `SupabaseAuthRepository` (e-posta kayıt/giriş/şifre sıfırlama/OTP, Google PKCE, yenileme, cihaz kaydı/iptali, çoklu uygulama uyarılı hesap silme talebi, yapılandırılmamış durumda dürüst `NOT_PROVISIONED`).
+- **Çevrimdışı-Öncelikli Senkronizasyon Motoru:** `RavnexSyncEngine` (sahip+uygulama kapsamlı kalıcı outbox, idempotent tekrar, ayrık alanlarda 3-yollu otomatik birleştirme, aynı alan çakışmasında kör LWW olmadan `KEEP_LOCAL`/`KEEP_REMOTE`/`KEEP_BOTH`, tombstone diriltme engeli, kota/540 duraklama koruması, ilk bağlantı misafir veri sayım/seçim önizlemesi, cihazlar arası `sourceFingerprint` yeniden bağlama doğrulayıcısı), `SyncPayloadSecurityGuard` (API anahtarı/JWT/video/onaysız ham transkript engeli), `SupabaseCloudStorageRepository` (≤5 MB, MIME, yol kaçışı, SHA-256, imzalı URL) ve Wi-Fi/pil duyarlı `RavnexSyncJobService`.
+- **Ana Bulut Kilidi, ZIP-Bomba Koruması & Manifesto v2:** `allCloudOff` ana kilidi (`ApiKeyStore` + `AiHubRouter` + `RavnexSyncEngine`), `BackupRestoreManager` SHA-256 + ZIP-bomba/zip-slip koruması (`BACKUP_SCHEMA_VERSION = 5` korunarak) ve Clip→Edit Açık Proje Manifestosu v2 (`SCHEMA_VERSION_V2 = 2`).
+
+### M3–M4: Türkçe TDK Altyazı Motoru, Ölçülebilir 10 Koşullu ASR Benchmark, Kadraj İzleme, 5 Açılı SEO & Arayüz (`335b01b`)
+- **Türkçe TDK Yazım & Noktalama:** `TurkishOrthographyEngine` (Unicode Türkçe kelime sınırları ile `varmı/denedinmi` ayırma, `cami/komik/üretimi` yanlış bölünme kalkanı, özel isim kesme işareti, birim/yüzde boşlukları, `SADECE` büyük harf düzeltmesi, varsayılan `FAITHFUL_SPOKEN` vs opsiyonel 1-tık geri alınabilir `CLEAN_EDITED`, yetim ek bırakmayan 1/2/3 satır dengeleme).
+- **Gerçek Opsiyonel ASR Güven Skoru & 10 Koşullu Benchmark:** `SubtitleWord.confidence: Float?` ve `SubtitleCue.confidence: Float?` (yalnız gerçek motor olasılığı varsa doldurulur, yoksa `null`) + `AsrBenchmarkEvaluator` (10 Türkçe koşulda WER/CER/özel isim/noktalama/2s→5s ses başlangıç doğrulaması).
+- **Kadraj & Seçim Sertleştirmesi + SEO:** `FramingDecisionTrace` (`requested → effective → rendered + ROI confidence`), `HighlightSelectionMath` sondan eklemeli Türkçe kök birleştirme iyileştirmesi (`20+25sn` sınırı `max60` vs `max30`), 7 platform × ≥5 özgün doğal SEO başlık açısı (`SeoGenerator`).
+- **Ekosistem Arayüzü & 13 Dil:** `RavnexAccountSyncScreen`, `MainActivity` isteğe bağlı/kapatılabilir ilk açılış hesap penceresi (mevcut 4.9.2 kullanıcılarını kilitlemez) + `ravnexclip://oauth/ravnex` PKCE deep link, `SettingsScreen` & `AccountsScreen` giriş kartları ve 13 dilli `strings_studio.xml` (`35` anahtar; `strings.xml` `74` anahtar korundu).
+
+### Test & Derleme (`335b01b` / `ae0e6d4`)
+- **201/201 JVM birim testi PASS** (`186` mevcut V1–V4.9.2 regresyon + `15` yeni V5 testi), **canlı PostgreSQL 16.15 RLS & Rollback `9/9` PASS**, host FFmpeg 9:16 1080×1920@60fps PASS.
+- `assembleDebug`, `assembleRelease`, `lintVitalRelease`, `aapt2` (`versionCode=55`, `versionName=5.0.0`), `apksigner verify` (V4.5.2–V4.9.2 ile aynı sertifika `d8bb97d3...`), 3-ABI `libravnex_whisper.so`, `16/16` DEX sembolü ve GitHub `artifacts/v5-antigravity` (`ae0e6d4`) `7/7 OK` sıfırdan klonlama/birleştirme doğrulaması PASS.
+
+---
+
 ## [4.9.2] (V4.9+ Completion · versionCode 54) — 2026-12-06 (`feature/ravnex-clip-v4.9-plus-completion-antigravity`)
 **Autonomous AI Production Studio Tamamlama Sürümü (TEST APK — V4.5.2–V4.9.1 ile aynı imza sertifikasıyla yerinde yükseltme uyumlu; fiziksel POCO X8 Pro onayı bekleniyor)**
 

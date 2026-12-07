@@ -1,3 +1,23 @@
+# RAVNEX Clip V5.0.0 (versionCode 55) — Connected AI Ecosystem Doğrulama Raporu (7 Aralık 2026)
+
+> **Dürüst Genel Durum: `INCOMPLETE` (TEST APK Hazır — Fiziksel POCO X8 Pro & Canlı Supabase Kullanıcı Kurulumu/Saha Kabul Testi Bekleniyor).**
+> Tüm **201/201 JVM birim testi** (`186` mevcut V1–V4.9.2 regresyon testi sıfır kırılmayla + `15` yeni V5 testi; MockWebServer GoTrue/PostgREST/RPC/Private Storage, `service_role`/secret/video güvenlik duvarı, 3-yollu çakışma birleştirici + açık çakışma çözümü, tombstone diriltme engeli, ZIP-bomba/zip-slip/SHA-256 yedek koruması, Clip→Edit Manifesto v2, Türkçe TDK Unicode yazım/noktalama, 10 koşullu ölçülebilir Türkçe ASR WER/CER/2s→5s başlangıç benchmarkı, 10×3×2 çapraz klip sızıntı matrisi, `maxSec` 20+25sn birleştirme sınırı, `FramingDecisionTrace` ve 7 platform × 5 özgün SEO başlık açısı dahil), **canlı PostgreSQL 16.15** üzerinde `verify_rls_security.sql` (`ALL_9_POSTGRES_RLS_SECURITY_TESTS_PASSED` + `ROLLBACK_MIGRATIONS_PASSED`), host FFmpeg 9:16 1080×1920@60fps (`h264/aac`), `assembleDebug`, `assembleRelease`, `lintVitalRelease`, Android NDK `27.2.12479018` 3-ABI `libravnex_whisper.so`, `aapt2` (`versionCode=55`, `versionName=5.0.0`, `/ravnex`, `RavnexSyncJobService`), `apksigner verify` (V4.5.2–V4.9.2 ile birebir aynı TEST sertifikası `d8bb97d3...`), `16/16` DEX sembol kontrolü ve GitHub `artifacts/v5-antigravity` (`ae0e6d4`) sıfırdan klonlama/birleştirme (`7/7 OK`) **PASS** olmuştur. Bu VM'de fiziksel POCO X8 Pro cihazı, canlı Supabase projesi (`NOT_PROVISIONED`) ve kalıcı ticari `RAVNEX_KEYSTORE_*` sırları bulunmadığı için ilgili alanlar açıkça `NOT_TESTED_ON_PHYSICAL_DEVICE` / `BLOCKED_EXTERNAL` olarak etiketlenmiştir.
+
+## V5.0.0 Dal, Commit ve Kanıt Özeti
+- **Kaynak Dal:** `feature/ravnex-clip-v5-antigravity` (taban: V4.9.2 `8f2b0c88e3e8862cd2fe6e3ac59cd538a04d0d3e`)
+- **APK Kaynak Commit:** `335b01b7f4f4ee3f75d5731cd3ac9f278d58cd50`
+- **Artifact Dalı & Commit:** `artifacts/v5-antigravity` @ `ae0e6d4356492767145ac8543f28a65f4b7c487c`
+- **Kod Commitleri:**
+  1. `bbf4aef` — M0+M1: `versionCode=55`/`versionName=5.0.0`, `.cxx/` gitignore, PostgreSQL 16 UP/DOWN SQL migrasyonları (`0001`/`0002`), sıkı varsayılan-ret RLS + özel depolama + 9'lu canlı PostgreSQL doğrulama (`verify_rls_security.sql`), `config.example.json`, `MOBILE_SETUP_GUIDE.md`, `RAVNEX_ECOSYSTEM_CONTRACT_V1.md`, TypeScript SDK şablonu ve `CAPABILITY_LEDGER_V5.md`.
+  2. `072b885` — M2: `RavnexEcosystemContracts`, `RavnexKeystoreSessionStore` (`ravnex_account_session_v5`), `SupabaseAuthRepository`, `RavnexSyncEngine` (kalıcı outbox, 3-yollu birleştirme, çakışma kaydı, tombstone koruması, misafir göçü, `sourceFingerprint` yeniden bağlama), `SupabaseCloudStorageRepository`, `RavnexSyncJobService`, `allCloudOff` ana kilidi (`ApiKeyStore`/`AiHubRouter`), `BackupRestoreManager` ZIP-bomba/SHA-256 koruması, Clip→Edit Manifesto v2 ve 9 yeni MockWebServer/JVM testi (`195/195 PASS`).
+  3. `335b01b` — M3+M4: `TurkishOrthographyEngine` (Unicode Türkçe sınırlar, `FAITHFUL_SPOKEN`/`CLEAN_EDITED` + 1-tık geri alma, 1/2/3 satır dengeleme, `AsrBenchmarkEvaluator`), opsiyonel gerçek ASR `confidence: Float?` (`ClipModels`/`LocalWhisperEngine`), `FramingDecisionTrace`, sondan eklemeli Türkçe birleştirme iyileştirmesi (`HighlightAnalyzer`), 7 platform × ≥5 doğal SEO başlık açısı (`SeoGenerator`), `RavnexAccountSyncScreen`, `MainActivity` isteğe bağlı ilk açılış hesap penceresi + `/ravnex` PKCE deep link, `AndroidManifest.xml`, 13 dilli `strings_studio.xml` (`strings.xml` 74 anahtar korundu) ve `V5TurkishSubtitleQualityAndAsrTest` (`201/201 PASS`).
+- **APK Doğrulaması:**
+  - `RAVNEX-Clip-V5-TEST.apk`: **`215,814,864 B` (`205.82 MiB`)**, SHA-256: **`d65f0e8ed5796d6391447a8a5eef78ac97972d7f689bd2082996735946400a7d`**
+  - Signer #1 SHA-256: `d8bb97d34facaacdc37173fe77c135da2ee86111009ee9f8b42b5c7ed060e876` (V4.5.2–V4.9.2 ile aynı)
+  - Sıfırdan klonlama (`artifacts/v5-antigravity` @ `ae0e6d4`): **`7/7 OK`** (`6` parça `≤ 40 MiB` + birleştirilmiş APK), `16/16` DEX sembolü, 3-ABI `libravnex_whisper.so`, `assets/models/lr_asd_talkset.onnx`.
+
+---
+
 # RAVNEX Clip V4.9+ Completion (4.9.2 · versionCode 54) — Doğrulama Raporu (6 Aralık 2026)
 
 > **Dürüst Genel Durum: `INCOMPLETE` (TEST APK Hazır — Fiziksel POCO X8 Pro, Canlı GPU Render & Canlı OAuth/API Kabul Testi Bekleniyor).**
