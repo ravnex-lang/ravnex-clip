@@ -26,4 +26,13 @@
     <string name="studio_section_webcam_roi">الكاميرا ومنطقة الاهتمام</string>
     <string name="watermark_independent_note">يعمل بشكل مستقل حتى مع إيقاف الترجمة · افتراضياً متوقف</string>
     <string name="watermark_standalone_cta">تعديل العلامة المائية (معاينة)</string>
+    <string name="v5_account_title">حساب RAVNEX والمزامنة السحابية</string>
+    <string name="v5_account_open_cta">إدارة حساب RAVNEX والمزامنة</string>
+    <string name="v5_all_cloud_off_title">إيقاف جميع العمليات السحابية (مفتاح رئيسي)</string>
+    <string name="v5_server_config_title">إعداد الخادم السحابي (Supabase Free)</string>
+    <string name="v5_auth_card_title">تسجيل الدخول / إنشاء حساب RAVNEX (اختياري)</string>
+    <string name="v5_guest_migration_title">الربط الأول: تم العثور على بيانات ضيف محلية</string>
+    <string name="v5_sync_section_title">مزامنة سحابية محلية أولاً</string>
+    <string name="v5_welcome_account_btn">حساب RAVNEX</string>
+    <string name="v5_welcome_guest_btn">المتابعة بدون حساب</string>
 </resources>

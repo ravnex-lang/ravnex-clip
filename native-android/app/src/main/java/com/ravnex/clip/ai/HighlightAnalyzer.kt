@@ -244,6 +244,10 @@ object HighlightSelectionMath {
         val tokensB = extractContentTokens(cuesB.joinToString(" ") { it.text })
         val sim = jaccard(tokensA, tokensB)
         if (sim >= 0.14f) return true
+        // V5 Turkish agglutinative stem similarity (e.g., "ayarlarını" <-> "ayarlarıyla" share 5-char root "ayarl")
+        val stemsA = tokensA.map { it.take(5) }.toSet()
+        val stemsB = tokensB.map { it.take(5) }.toSet()
+        if (stemsA.size >= 3 && stemsB.size >= 3 && jaccard(stemsA, stemsB) >= 0.14f) return true
 
         val lastAText = cuesA.last().text.trim()
         val firstBText = cuesB.first().text.trim()
@@ -255,7 +259,8 @@ object HighlightSelectionMath {
             .substringBefore(' ')
         val bContinuesThought = firstBWord in setOf(
             "ve", "ama", "fakat", "ancak", "çünkü", "yani", "sonra", "ardından", "ayrıca",
-            "hatta", "üstelik", "böylece", "bu", "o", "işte", "and", "but", "so", "because", "then", "also"
+            "hatta", "üstelik", "böylece", "sonuç", "sonuçta", "özetle", "kısacası", "dolayısıyla",
+            "bu", "o", "işte", "and", "but", "so", "because", "then", "also"
         )
         if ((aEndedMidThought || bContinuesThought) && gapMs <= 2_600L) return true
 

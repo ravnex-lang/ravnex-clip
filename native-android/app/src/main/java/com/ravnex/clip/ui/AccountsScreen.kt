@@ -123,6 +123,33 @@ fun AccountsScreen(
             onSelect = { accountsSubTab = it }
         )
 
+        var showRavnexEcosystemDialog by remember { mutableStateOf(false) }
+        val v5Status = remember(uiTick, oauthRefreshTick, showRavnexEcosystemDialog) {
+            com.ravnex.clip.account.RavnexKeystoreSessionStore(context)
+                .computeBackendStatus(allCloudOff = keyStore.isAllCloudOff())
+        }
+        SectionCard(
+            title = com.ravnex.clip.i18n.appStr(com.ravnex.clip.R.string.v5_account_title),
+            subtitle = "Durum: ${v5Status.labelTr} · İsteğe bağlı ortak RAVNEX hesabı & çevrimdışı-öncelikli senkronizasyon"
+        ) {
+            Button(
+                onClick = { showRavnexEcosystemDialog = true },
+                modifier = Modifier.fillMaxWidth(),
+                colors = ButtonDefaults.buttonColors(containerColor = RavnexColors.Accent)
+            ) {
+                Text(com.ravnex.clip.i18n.appStr(com.ravnex.clip.R.string.v5_account_open_cta), fontSize = 12.sp)
+            }
+        }
+        if (showRavnexEcosystemDialog) {
+            RavnexAccountSyncDialog(
+                onDismiss = {
+                    showRavnexEcosystemDialog = false
+                    uiTick++
+                },
+                oauthRefreshTick = oauthRefreshTick
+            )
+        }
+
         if (accountsSubTab == 1) {
             FreeModelCenterPanel(state = state, keyStore = keyStore)
         }

@@ -26,4 +26,13 @@
     <string name="studio_section_webcam_roi">Webcam &amp; Manueller ROI</string>
     <string name="watermark_independent_note">Funktioniert auch bei deaktivierten Untertiteln · Standard AUS</string>
     <string name="watermark_standalone_cta">Wasserzeichen bearbeiten (Live)</string>
+    <string name="v5_account_title">RAVNEX-Konto &amp; Cloud-Synchronisierung</string>
+    <string name="v5_account_open_cta">RAVNEX-Konto &amp; Synchronisierung verwalten</string>
+    <string name="v5_all_cloud_off_title">Alle Cloud-Funktionen deaktivieren (Hauptschalter)</string>
+    <string name="v5_server_config_title">Cloud-Server-Konfiguration (Supabase Free)</string>
+    <string name="v5_auth_card_title">RAVNEX-Konto anmelden / registrieren (Optional)</string>
+    <string name="v5_guest_migration_title">Erste Verknüpfung: Lokale Gastdaten gefunden</string>
+    <string name="v5_sync_section_title">Offline-First Cloud-Synchronisierung</string>
+    <string name="v5_welcome_account_btn">RAVNEX-Konto</string>
+    <string name="v5_welcome_guest_btn">Ohne Konto fortfahren</string>
 </resources>

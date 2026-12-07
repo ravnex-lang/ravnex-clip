@@ -26,4 +26,13 @@
     <string name="studio_section_webcam_roi">摄像头与手动 ROI</string>
     <string name="watermark_independent_note">即使关闭字幕也可独立使用 · 默认关闭</string>
     <string name="watermark_standalone_cta">编辑水印（实时预览）</string>
+    <string name="v5_account_title">RAVNEX 账号与云端同步</string>
+    <string name="v5_account_open_cta">管理 RAVNEX 账号与同步</string>
+    <string name="v5_all_cloud_off_title">关闭所有云端传输（总开关）</string>
+    <string name="v5_server_config_title">云端服务器配置 (Supabase Free)</string>
+    <string name="v5_auth_card_title">登录 / 注册 RAVNEX 账号（可选）</string>
+    <string name="v5_guest_migration_title">首次关联：发现本地访客数据</string>
+    <string name="v5_sync_section_title">离线优先云端同步</string>
+    <string name="v5_welcome_account_btn">RAVNEX 账号</string>
+    <string name="v5_welcome_guest_btn">不登录继续使用</string>
 </resources>

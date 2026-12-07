@@ -274,6 +274,64 @@ class MainActivity : ComponentActivity() {
                         if (showPublishQueueDialog) {
                             com.ravnex.clip.ui.SocialPublishQueueDialog(onDismiss = { showPublishQueueDialog = false })
                         }
+                        val v5SessionStore = remember { com.ravnex.clip.account.RavnexKeystoreSessionStore(applicationContext) }
+                        var showRavnexAccountModal by remember { mutableStateOf(false) }
+                        var showFirstLaunchAccountChoice by remember {
+                            val isExistingUpgradingUser = state.jobHistory.isNotEmpty()
+                            val alreadyHandled = v5SessionStore.isFirstLaunchAccountPromptDismissed() ||
+                                v5SessionStore.getSession() != null ||
+                                isExistingUpgradingUser
+                            if (isExistingUpgradingUser && !v5SessionStore.isFirstLaunchAccountPromptDismissed()) {
+                                v5SessionStore.setFirstLaunchAccountPromptDismissed(true)
+                            }
+                            mutableStateOf(!alreadyHandled)
+                        }
+                        if (showFirstLaunchAccountChoice) {
+                            AlertDialog(
+                                onDismissRequest = {
+                                    v5SessionStore.setFirstLaunchAccountPromptDismissed(true)
+                                    showFirstLaunchAccountChoice = false
+                                },
+                                containerColor = RavnexColors.Surface,
+                                title = {
+                                    Text(
+                                        com.ravnex.clip.i18n.appStr(R.string.v5_account_title),
+                                        color = RavnexColors.TextPrimary,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                },
+                                text = {
+                                    Text(
+                                        "RAVNEX Clip V5 tamamen çevrimdışı ve hesapsız çalışmaya devam eder. " +
+                                            "İsterseniz kendi ücretsiz Supabase projenizle ortak RAVNEX hesabınızı bağlayıp ayar ve proje metadatanızı senkronize edebilirsiniz.",
+                                        color = RavnexColors.TextSecondary,
+                                        fontSize = 12.sp
+                                    )
+                                },
+                                confirmButton = {
+                                    Button(
+                                        onClick = {
+                                            v5SessionStore.setFirstLaunchAccountPromptDismissed(true)
+                                            showFirstLaunchAccountChoice = false
+                                            showRavnexAccountModal = true
+                                        },
+                                        colors = ButtonDefaults.buttonColors(containerColor = RavnexColors.Accent)
+                                    ) { Text(com.ravnex.clip.i18n.appStr(R.string.v5_welcome_account_btn)) }
+                                },
+                                dismissButton = {
+                                    OutlinedButton(onClick = {
+                                        v5SessionStore.setFirstLaunchAccountPromptDismissed(true)
+                                        showFirstLaunchAccountChoice = false
+                                    }) { Text(com.ravnex.clip.i18n.appStr(R.string.v5_welcome_guest_btn)) }
+                                }
+                            )
+                        }
+                        if (showRavnexAccountModal) {
+                            com.ravnex.clip.ui.RavnexAccountSyncDialog(
+                                onDismiss = { showRavnexAccountModal = false },
+                                oauthRefreshTick = oauthRefreshTick
+                            )
+                        }
                         Box(modifier = Modifier.fillMaxSize().padding(padding)) {
                             androidx.compose.animation.Crossfade(
                                 targetState = activeTab,
@@ -346,7 +404,7 @@ class MainActivity : ComponentActivity() {
                                 horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally
                             ) {
                                 Text("RAVNEX CLIP", color = RavnexColors.TextPrimary, fontSize = 28.sp, fontWeight = FontWeight.Black)
-                                Text("Autonomous Local AI Studio · v${BuildConfig.VERSION_NAME}", color = RavnexColors.Accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                Text("Connected AI Ecosystem · v${BuildConfig.VERSION_NAME}", color = RavnexColors.Accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                             }
                         }
                     }
@@ -371,7 +429,7 @@ class MainActivity : ComponentActivity() {
     private fun handleIncomingIntent(intent: Intent?) {
         if (intent == null) return
 
-        // 1. OAuth 2.0 PKCE callbacks: ravnexclip://oauth/openrouter or ravnexclip://oauth/youtube (strict path + CSRF state check!)
+        // 1. OAuth 2.0 PKCE callbacks: /openrouter, /youtube, /ravnex (strict path + CSRF state verification!)
         val data: Uri? = intent.data
         if (intent.action == Intent.ACTION_VIEW && data?.scheme == "ravnexclip" && data.host == "oauth") {
             when (data.path) {
@@ -399,6 +457,32 @@ class MainActivity : ComponentActivity() {
                         }
                         oauthRefreshTick++
                         ClipPipelineController.postToast(outcome.messageTr)
+                    }
+                }
+                "/ravnex" -> {
+                    activeTab = 2
+                    val code = data.getQueryParameter("code")?.trim().orEmpty()
+                    val returnedState = data.getQueryParameter("state")?.trim().orEmpty()
+                    lifecycleScope.launch {
+                        val store = com.ravnex.clip.account.RavnexKeystoreSessionStore(applicationContext)
+                        val pending = store.consumeOAuthPkce()
+                        if (code.isBlank() || pending == null || pending.second != returnedState) {
+                            ClipPipelineController.postToast("RAVNEX OAuth güvenlik doğrulaması (PKCE/state) başarısız.")
+                            return@launch
+                        }
+                        val repo = com.ravnex.clip.account.SupabaseAuthRepository(
+                            appId = com.ravnex.clip.account.RavnexAppId.CLIP,
+                            sessionStore = store,
+                            isAllCloudOff = { ApiKeyStore(applicationContext).isAllCloudOff() }
+                        )
+                        val res = repo.exchangeOAuthPkceCode(code, pending.first)
+                        oauthRefreshTick++
+                        when (res) {
+                            is com.ravnex.clip.account.AccountOpResult.Success ->
+                                ClipPipelineController.postToast("RAVNEX hesabı Google PKCE ile bağlandı ✓")
+                            else ->
+                                ClipPipelineController.postToast("RAVNEX OAuth girişi tamamlanamadı.")
+                        }
                     }
                 }
                 else -> ClipPipelineController.postToast("Geçersiz veya bilinmeyen OAuth geri dönüş yolu reddedildi.")

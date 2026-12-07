@@ -640,7 +640,9 @@ data class NormalizedCropRect(
 data class SubtitleWord(
     val text: String,
     val startMs: Long,
-    val endMs: Long
+    val endMs: Long,
+    /** V5 Optional real ASR word confidence [0..1]; strictly null when engine supplies no probability (never fabricated). */
+    val confidence: Float? = null
 )
 
 data class SubtitleCue(
@@ -656,7 +658,9 @@ data class SubtitleCue(
     /** V4.9 Source video fingerprint provenance (prevents cross-source subtitle contamination). */
     val sourceFingerprint: String = "",
     /** V4.9 Stable immutable raw ASR cue ID preserved through timing alignment, polish, translation, and slicing. */
-    val originCueId: String = ""
+    val originCueId: String = "",
+    /** V5 Optional real ASR cue confidence [0..1]; strictly null when engine provides no score (never faked). */
+    val confidence: Float? = null
 )
 
 enum class SubtitlePosition(val labelTr: String, val defaultYFraction: Float) {
@@ -1422,6 +1426,27 @@ data class ExportedVideoInfo(
     val ptsMonotonic: Boolean = true
 )
 
+/** V5 Structured framing decision audit trace (§09): requested -> effective -> actual rendered mode + ROI confidence. */
+data class FramingDecisionTrace(
+    val requestedMode: CropMode,
+    val effectiveMode: CropMode,
+    val actualRenderedMode: CropMode,
+    val fallbackReason: String? = null,
+    val roiConfidence: Float? = null,
+    val roiSource: String = "NONE"
+) {
+    fun toSummaryTr(): String = buildString {
+        append("İstenen: ${requestedMode.labelTr} → Etkin: ${effectiveMode.labelTr} → Render: ${actualRenderedMode.labelTr}")
+        val roiTag = when {
+            roiSource == "MANUAL" -> "Manuel ROI (%${((roiConfidence ?: 0.99f) * 100f).toInt()})"
+            roiConfidence != null && roiConfidence > 0f -> "Otomatik ROI (%${(roiConfidence * 100f).toInt()})"
+            else -> "Yok"
+        }
+        append(" · Webcam ROI: $roiTag")
+        fallbackReason?.takeIf { it.isNotBlank() }?.let { append(" · Fallback: ${it.take(60)}") }
+    }
+}
+
 data class ClipCandidate(
     val id: String = UUID.randomUUID().toString(),
     val jobId: String = "",
@@ -1477,7 +1502,9 @@ data class ClipCandidate(
     /** V4.9.2 Tracks which revision was saved to Gallery so a newly re-rendered revision is clearly marked unsaved. */
     val savedGalleryRevision: Int = 0,
     /** V4.9.2 Explicit requested -> effective -> rendered framing & ROI telemetry summary. */
-    val framingTelemetrySummary: String? = null
+    val framingTelemetrySummary: String? = null,
+    /** V5 Structured framing decision audit trace (requested -> effective -> actual rendered + ROI confidence). */
+    val framingDecisionTrace: FramingDecisionTrace? = null
 ) {
     val durationMs: Long get() = (endMs - startMs).coerceAtLeast(0L)
 

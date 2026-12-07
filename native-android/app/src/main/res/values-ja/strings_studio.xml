@@ -26,4 +26,13 @@
     <string name="studio_section_webcam_roi">ウェブカメラと手動ROI</string>
     <string name="watermark_independent_note">字幕オフでも独立して動作 · 初期設定オフ</string>
     <string name="watermark_standalone_cta">透かしを編集 (ライブプレビュー)</string>
+    <string name="v5_account_title">RAVNEXアカウント＆クラウド同期</string>
+    <string name="v5_account_open_cta">RAVNEXアカウントと同期を管理</string>
+    <string name="v5_all_cloud_off_title">すべてのクラウド通信を停止（マスタースイッチ）</string>
+    <string name="v5_server_config_title">クラウドサーバー設定 (Supabase Free)</string>
+    <string name="v5_auth_card_title">RAVNEXアカウント ログイン／登録（任意）</string>
+    <string name="v5_guest_migration_title">初回連携：ローカルのゲストデータが見つかりました</string>
+    <string name="v5_sync_section_title">オフライン優先クラウド同期</string>
+    <string name="v5_welcome_account_btn">RAVNEXアカウント</string>
+    <string name="v5_welcome_guest_btn">アカウントなしで続行</string>
 </resources>

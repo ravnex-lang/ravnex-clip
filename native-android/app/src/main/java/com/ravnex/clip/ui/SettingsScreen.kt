@@ -152,6 +152,25 @@ fun SettingsScreen(
             ) {
                 Text(com.ravnex.clip.i18n.appStr(com.ravnex.clip.R.string.settings_guest_save_name), fontSize = 12.sp, color = RavnexColors.TextPrimary)
             }
+            Spacer(Modifier.height(8.dp))
+            var showRavnexAccountDialog by remember { mutableStateOf(false) }
+            val ravnexStatus = remember(showRavnexAccountDialog) {
+                val st = com.ravnex.clip.account.RavnexKeystoreSessionStore(context)
+                val allOff = com.ravnex.clip.ai.ApiKeyStore(context).isAllCloudOff()
+                st.computeBackendStatus(allCloudOff = allOff)
+            }
+            StatusPill("V5 Bulut: ${ravnexStatus.labelTr}", RavnexColors.Accent)
+            Spacer(Modifier.height(6.dp))
+            Button(
+                onClick = { showRavnexAccountDialog = true },
+                modifier = Modifier.fillMaxWidth(),
+                colors = ButtonDefaults.buttonColors(containerColor = RavnexColors.Accent)
+            ) {
+                Text(com.ravnex.clip.i18n.appStr(com.ravnex.clip.R.string.v5_account_open_cta), fontSize = 12.sp)
+            }
+            if (showRavnexAccountDialog) {
+                RavnexAccountSyncDialog(onDismiss = { showRavnexAccountDialog = false })
+            }
         }
 
         // V4.5 Redacted Local Diagnostics Log

@@ -120,31 +120,61 @@ object LocalWhisperJsonParser {
                         var curWord = StringBuilder()
                         var curStart = -1L
                         var curEnd = -1L
+                        val curTokenProbs = mutableListOf<Float>()
                         for (k in 0 until tokArr.length()) {
                             val tokObj = tokArr.optJSONObject(k) ?: continue
                             val rawTok = tokObj.optString("t", "")
                             if (rawTok.isEmpty()) continue
                             val ws = (tokObj.optLong("s", 0L) + timeOffsetMs).coerceAtLeast(t0)
                             val we = (tokObj.optLong("e", ws + 60L) + timeOffsetMs).coerceAtLeast(ws + 40L)
+                            val tokProb = when {
+                                tokObj.has("p") && !tokObj.isNull("p") -> tokObj.optDouble("p", Double.NaN)
+                                tokObj.has("prob") && !tokObj.isNull("prob") -> tokObj.optDouble("prob", Double.NaN)
+                                else -> Double.NaN
+                            }.takeIf { !it.isNaN() && it in 0.0..1.0 }?.toFloat()
                             val startsNewWord = rawTok.startsWith(" ") || rawTok.startsWith("\n")
                             val piece = rawTok.trim()
                             if (piece.isEmpty()) continue
                             if (startsNewWord && curWord.isNotEmpty()) {
-                                words += SubtitleWord(curWord.toString(), curStart.coerceAtLeast(0L), curEnd.coerceAtLeast(curStart + 40L))
+                                val wordConf = curTokenProbs.takeIf { it.isNotEmpty() }?.average()?.toFloat()
+                                words += SubtitleWord(
+                                    text = curWord.toString(),
+                                    startMs = curStart.coerceAtLeast(0L),
+                                    endMs = curEnd.coerceAtLeast(curStart + 40L),
+                                    confidence = wordConf
+                                )
                                 curWord = StringBuilder(piece)
                                 curStart = ws
                                 curEnd = we
+                                curTokenProbs.clear()
+                                if (tokProb != null) curTokenProbs += tokProb
                             } else {
                                 if (curWord.isEmpty()) curStart = ws
                                 curWord.append(piece)
                                 curEnd = maxOf(curEnd, we)
+                                if (tokProb != null) curTokenProbs += tokProb
                             }
                         }
                         if (curWord.isNotEmpty()) {
-                            words += SubtitleWord(curWord.toString(), curStart.coerceAtLeast(0L), curEnd.coerceAtLeast(curStart + 40L))
+                            val wordConf = curTokenProbs.takeIf { it.isNotEmpty() }?.average()?.toFloat()
+                            words += SubtitleWord(
+                                text = curWord.toString(),
+                                startMs = curStart.coerceAtLeast(0L),
+                                endMs = curEnd.coerceAtLeast(curStart + 40L),
+                                confidence = wordConf
+                            )
                         }
                     }
                     if (words.isNotEmpty()) anyRealWords = true
+                    val segExplicitConf = when {
+                        seg.has("confidence") && !seg.isNull("confidence") -> seg.optDouble("confidence", Double.NaN)
+                            .takeIf { !it.isNaN() && it in 0.0..1.0 }?.toFloat()
+                        seg.has("avgLogProb") && !seg.isNull("avgLogProb") -> seg.optDouble("avgLogProb", Double.NaN)
+                            .takeIf { !it.isNaN() && it <= 0.0 }?.let { kotlin.math.exp(it).toFloat().coerceIn(0f, 1f) }
+                        else -> null
+                    }
+                    val cueConfidence = segExplicitConf
+                        ?: words.mapNotNull { it.confidence }.takeIf { it.isNotEmpty() }?.average()?.toFloat()
                     val cid = "lw_${i}_${UUID.randomUUID().toString().take(8)}"
                     cues += SubtitleCue(
                         id = cid,
@@ -154,7 +184,8 @@ object LocalWhisperJsonParser {
                         words = words,
                         hasRealWordTimestamps = words.isNotEmpty(),
                         sourceFingerprint = sourceFingerprint,
-                        originCueId = cid
+                        originCueId = cid,
+                        confidence = cueConfidence
                     )
                 }
             }

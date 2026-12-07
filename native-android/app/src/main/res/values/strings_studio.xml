@@ -26,4 +26,13 @@
     <string name="studio_section_webcam_roi">Webcam &amp; Manuel ROI</string>
     <string name="watermark_independent_note">Altyazı kapalıyken de bağımsız çalışır · Varsayılan KAPALI · Sürükle-bırak &amp; PNG Logo</string>
     <string name="watermark_standalone_cta">Filigranı Düzenle (Canlı Önizleme)</string>
+    <string name="v5_account_title">RAVNEX Hesabı &amp; Bulut Senkronizasyonu</string>
+    <string name="v5_account_open_cta">RAVNEX Hesabı &amp; Senkronizasyonu Yönet</string>
+    <string name="v5_all_cloud_off_title">Tüm Bulut İşlemlerini Kapat (Ana Kilit)</string>
+    <string name="v5_server_config_title">Bulut Sunucu Yapılandırması (Supabase Free)</string>
+    <string name="v5_auth_card_title">RAVNEX Hesabına Giriş / Kayıt (İsteğe Bağlı)</string>
+    <string name="v5_guest_migration_title">İlk Bağlantı: Misafir Verileri Bulundu</string>
+    <string name="v5_sync_section_title">Çevrimdışı-Öncelikli Bulut Senkronizasyonu</string>
+    <string name="v5_welcome_account_btn">RAVNEX Hesabı</string>
+    <string name="v5_welcome_guest_btn">Hesapsız devam et</string>
 </resources>

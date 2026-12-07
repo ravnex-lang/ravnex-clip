@@ -26,4 +26,13 @@
     <string name="studio_section_webcam_roi">Webcam e ROI manuale</string>
     <string name="watermark_independent_note">Funziona anche con sottotitoli disattivati · Predefinito OFF</string>
     <string name="watermark_standalone_cta">Modifica filigrana (Anteprima)</string>
+    <string name="v5_account_title">Account RAVNEX e Sincronizzazione Cloud</string>
+    <string name="v5_account_open_cta">Gestisci account RAVNEX e sincronizzazione</string>
+    <string name="v5_all_cloud_off_title">Disattiva tutto il cloud (Interruttore principale)</string>
+    <string name="v5_server_config_title">Configurazione server Cloud (Supabase Free)</string>
+    <string name="v5_auth_card_title">Accedi / Registrati a RAVNEX (Facoltativo)</string>
+    <string name="v5_guest_migration_title">Primo collegamento: dati ospite locali trovati</string>
+    <string name="v5_sync_section_title">Sincronizzazione Cloud offline-first</string>
+    <string name="v5_welcome_account_btn">Account RAVNEX</string>
+    <string name="v5_welcome_guest_btn">Continua senza account</string>
 </resources>

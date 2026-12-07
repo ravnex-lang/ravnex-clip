@@ -26,4 +26,13 @@
     <string name="studio_section_webcam_roi">Вебкамера и ROI</string>
     <string name="watermark_independent_note">Работает даже без субтитров · По умолчанию ВЫКЛ</string>
     <string name="watermark_standalone_cta">Настроить водяной знак</string>
+    <string name="v5_account_title">Аккаунт RAVNEX и облачная синхронизация</string>
+    <string name="v5_account_open_cta">Управление аккаунтом RAVNEX и синхронизацией</string>
+    <string name="v5_all_cloud_off_title">Отключить всё облако (Главный выключатель)</string>
+    <string name="v5_server_config_title">Настройка облачного сервера (Supabase Free)</string>
+    <string name="v5_auth_card_title">Вход / Регистрация RAVNEX (Необязательно)</string>
+    <string name="v5_guest_migration_title">Первая привязка: найдены локальные гостевые данные</string>
+    <string name="v5_sync_section_title">Офлайн-приоритетная облачная синхронизация</string>
+    <string name="v5_welcome_account_btn">Аккаунт RAVNEX</string>
+    <string name="v5_welcome_guest_btn">Продолжить без аккаунта</string>
 </resources>

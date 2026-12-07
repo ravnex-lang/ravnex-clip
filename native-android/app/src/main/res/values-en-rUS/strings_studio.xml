@@ -26,4 +26,13 @@
     <string name="studio_section_webcam_roi">Webcam &amp; Manual ROI</string>
     <string name="watermark_independent_note">Works independently even when Subtitles are OFF · Default OFF · Drag &amp; PNG Logo</string>
     <string name="watermark_standalone_cta">Edit Watermark (Live Preview)</string>
+    <string name="v5_account_title">RAVNEX Account &amp; Cloud Sync</string>
+    <string name="v5_account_open_cta">Manage RAVNEX Account &amp; Sync</string>
+    <string name="v5_all_cloud_off_title">Disable All Cloud Traffic (Master Kill Switch)</string>
+    <string name="v5_server_config_title">Cloud Backend Configuration (Supabase Free)</string>
+    <string name="v5_auth_card_title">Sign In / Sign Up to RAVNEX Account (Optional)</string>
+    <string name="v5_guest_migration_title">First Link: Local Guest Data Found</string>
+    <string name="v5_sync_section_title">Offline-First Cloud Sync</string>
+    <string name="v5_welcome_account_btn">RAVNEX Account</string>
+    <string name="v5_welcome_guest_btn">Continue without account</string>
 </resources>

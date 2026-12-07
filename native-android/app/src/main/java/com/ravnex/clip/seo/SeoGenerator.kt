@@ -384,6 +384,7 @@ object SeoGenerator {
 
         val topTopic = tokens.firstOrNull()?.let { TurkishCasing.capitalizeFirst(it, locale) }
         val secondTopic = tokens.getOrNull(1)?.let { TurkishCasing.capitalizeFirst(it, locale) }
+        val durSec = (clip.durationMs / 1000L).coerceAtLeast(1L)
         val altCandidates = mutableListOf<String>()
         if (isEn) {
             // 1. Short punchy angle
@@ -392,13 +393,17 @@ object SeoGenerator {
             altCandidates += "$baseTitle | Key Moment".take(platform.maxTitleChars)
             // 3. Honest curiosity angle
             if (topTopic != null) altCandidates += "Why $topTopic matters here".take(platform.maxTitleChars)
-            else altCandidates += "Quick Take: $baseTitle".take(platform.maxTitleChars)
+            else altCandidates += "What happened in ${durSec}s: $baseTitle".take(platform.maxTitleChars)
             // 4. Event / second-sentence angle
             if (secondSentence != null) altCandidates += TurkishCasing.fixStrayAllCapsCommonWords(secondSentence, locale).take(platform.maxTitleChars)
             else if (topTopic != null && secondTopic != null) altCandidates += "$topTopic & $secondTopic explained".take(platform.maxTitleChars)
-            // 5. Audience / duration angle
-            altCandidates += "${clip.title} (${(clip.durationMs / 1000L)}s ${platform.shortLabel})".take(platform.maxTitleChars)
+            else altCandidates += "Breakdown: $baseTitle".take(platform.maxTitleChars)
+            // 5. Platform / audience angle
+            altCandidates += "${clip.title} (${durSec}s ${platform.shortLabel})".take(platform.maxTitleChars)
+            // 6–7. Grounded extra angles so deduplication never drops below 5 when maxAlternatives = 5
             altCandidates += "Quick Take: $baseTitle".take(platform.maxTitleChars)
+            if (topTopic != null) altCandidates += "$topTopic highlight for ${platform.shortLabel}".take(platform.maxTitleChars)
+            else altCandidates += "Key takeaway (${durSec}s · ${platform.shortLabel})".take(platform.maxTitleChars)
         } else {
             // 1. Kısa vurucu açı
             altCandidates += coverWords.take(platform.maxTitleChars)
@@ -406,13 +411,17 @@ object SeoGenerator {
             altCandidates += "$baseTitle | Öne Çıkan An".take(platform.maxTitleChars)
             // 3. Dürüst merak açısı
             if (topTopic != null) altCandidates += "$topTopic neden önemli? Kısa özet".take(platform.maxTitleChars)
-            else altCandidates += "Kısa Özet: $baseTitle".take(platform.maxTitleChars)
+            else altCandidates += "${durSec} saniyede öne çıkan detay: $baseTitle".take(platform.maxTitleChars)
             // 4. Olay / ikinci cümle açısı
             if (secondSentence != null) altCandidates += TurkishCasing.fixStrayAllCapsCommonWords(secondSentence, locale).take(platform.maxTitleChars)
             else if (topTopic != null && secondTopic != null) altCandidates += "$topTopic ve $secondTopic detayı".take(platform.maxTitleChars)
-            // 5. Hedef kitle / süre açısı
-            altCandidates += "${clip.title} (${(clip.durationMs / 1000L)} sn · ${platform.shortLabel})".take(platform.maxTitleChars)
+            else altCandidates += "Adım adım özet: $baseTitle".take(platform.maxTitleChars)
+            // 5. Hedef kitle / platform / süre açısı
+            altCandidates += "${clip.title} (${durSec} sn · ${platform.shortLabel})".take(platform.maxTitleChars)
+            // 6–7. Ek doğal açılar (başlık eşleşmesi elense bile 5 özgün alternatif korunur)
             altCandidates += "Kısa Özet: $baseTitle".take(platform.maxTitleChars)
+            if (topTopic != null) altCandidates += "${platform.shortLabel} için $topTopic özeti".take(platform.maxTitleChars)
+            else altCandidates += "${platform.shortLabel} öne çıkan kesit (${durSec} sn)".take(platform.maxTitleChars)
         }
         val distinctAlts = altCandidates
             .map { TurkishCasing.fixStrayAllCapsCommonWords(it.trim(), locale) }

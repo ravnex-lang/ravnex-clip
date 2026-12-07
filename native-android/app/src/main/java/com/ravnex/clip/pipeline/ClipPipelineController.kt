@@ -1356,6 +1356,20 @@ object ClipPipelineController {
                             polishOut.skippedReason?.let { skip -> runWarnings += skip }
                         }
 
+                        if (cfg.speechLanguage == "auto" || cfg.speechLanguage == "tr") {
+                            val orthoReport = com.ravnex.clip.subtitle.TurkishOrthographyEngine.applyToCues(
+                                cues = scopedCues,
+                                mode = com.ravnex.clip.subtitle.TurkishSubtitleMode.FAITHFUL_SPOKEN,
+                                customGlossary = customGlossary,
+                                restoreTerminalPunctuation = true
+                            )
+                            if (orthoReport.correctedCueCount > 0) {
+                                scopedCues = orthoReport.cues
+                                cuesModified = true
+                                trInfo = "${trInfo.orEmpty()} · TDK yazım: ${orthoReport.correctedCueCount} satır".trim(' ', '·')
+                            }
+                        }
+
                         val needsTranslation = subOutputMode == com.ravnex.clip.model.SubtitleOutputMode.TARGET_ONLY ||
                             subOutputMode == com.ravnex.clip.model.SubtitleOutputMode.DUAL_BILINGUAL
 
@@ -2014,16 +2028,25 @@ object ClipPipelineController {
                     clip.outputHeight.toFloat()
                 )
                 val clipVisualFp = "${renderSubStyle.visualConfigFingerprint()}|crop:${plan.resolvedMode.name}|part:${clip.burnPartBadgeOnVideo}|w:${clip.outputWidth}x${clip.outputHeight}"
-                val roiTag = when {
-                    cfg.cropSettings.manualWebcamRoi != null && cfg.cropSettings.manualRoiSourceFingerprint == src.fingerprint -> "Manuel ROI (%99)"
-                    _state.value.webcamDetected -> "Otomatik ROI (%${(_state.value.webcamConfidence * 100f).toInt()})"
-                    else -> "Yok"
+                val roiSource = when {
+                    cfg.cropSettings.manualWebcamRoi != null && cfg.cropSettings.manualRoiSourceFingerprint == src.fingerprint -> "MANUAL"
+                    _state.value.webcamDetected -> "AUTO"
+                    else -> "NONE"
                 }
-                val framingSummary = buildString {
-                    append("İstenen: ${clip.cropMode.labelTr} → Etkin: ${effectiveClipMode.labelTr} → Render: ${plan.resolvedMode.labelTr}")
-                    append(" · Webcam ROI: $roiTag")
-                    plan.metrics.fallbackWarningTr?.takeIf { it.isNotBlank() }?.let { append(" · Fallback: ${it.take(60)}") }
+                val roiConf = when (roiSource) {
+                    "MANUAL" -> 0.99f
+                    "AUTO" -> _state.value.webcamConfidence
+                    else -> null
                 }
+                val framingTrace = com.ravnex.clip.model.FramingDecisionTrace(
+                    requestedMode = clip.cropMode,
+                    effectiveMode = effectiveClipMode,
+                    actualRenderedMode = plan.resolvedMode,
+                    fallbackReason = plan.metrics.fallbackWarningTr?.takeIf { it.isNotBlank() },
+                    roiConfidence = roiConf,
+                    roiSource = roiSource
+                )
+                val framingSummary = framingTrace.toSummaryTr()
                 DiagnosticLogStore.record(
                     appCtx,
                     "SUB_POS_TRACE",
@@ -2050,6 +2073,7 @@ object ClipPipelineController {
                     visualConfigFingerprint = clipVisualFp,
                     effectiveSubtitlePositionSummary = effectivePosLabel,
                     framingTelemetrySummary = framingSummary,
+                    framingDecisionTrace = framingTrace,
                     status = ClipStatus.ENCODING,
                     progress = 0.35f
                 )
@@ -2351,8 +2375,25 @@ object ClipPipelineController {
                     verifiedEdited.outputHeight.toFloat()
                 )
                 val editVisualFp = "${editSubStyle.visualConfigFingerprint()}|crop:${plan.resolvedMode.name}|part:${verifiedEdited.burnPartBadgeOnVideo}|w:${verifiedEdited.outputWidth}x${verifiedEdited.outputHeight}"
-                val editFramingSummary = "İstenen: ${verifiedEdited.cropMode.labelTr} → Render: ${plan.resolvedMode.labelTr}" +
-                    (plan.metrics.fallbackWarningTr?.takeIf { it.isNotBlank() }?.let { " · Fallback: ${it.take(60)}" } ?: "")
+                val editRoiSource = when {
+                    cfg.cropSettings.manualWebcamRoi != null && cfg.cropSettings.manualRoiSourceFingerprint == src.fingerprint -> "MANUAL"
+                    _state.value.webcamDetected -> "AUTO"
+                    else -> "NONE"
+                }
+                val editRoiConf = when (editRoiSource) {
+                    "MANUAL" -> 0.99f
+                    "AUTO" -> _state.value.webcamConfidence
+                    else -> null
+                }
+                val editFramingTrace = com.ravnex.clip.model.FramingDecisionTrace(
+                    requestedMode = verifiedEdited.cropMode,
+                    effectiveMode = plan.resolvedMode,
+                    actualRenderedMode = plan.resolvedMode,
+                    fallbackReason = plan.metrics.fallbackWarningTr?.takeIf { it.isNotBlank() },
+                    roiConfidence = editRoiConf,
+                    roiSource = editRoiSource
+                )
+                val editFramingSummary = editFramingTrace.toSummaryTr()
                 DiagnosticLogStore.record(
                     appCtx,
                     "SUB_POS_TRACE",
@@ -2443,6 +2484,7 @@ object ClipPipelineController {
                         effectiveSubtitlePositionSummary = editPosLabel,
                         savedGalleryRevision = 0,
                         framingTelemetrySummary = editFramingSummary,
+                        framingDecisionTrace = editFramingTrace,
                         status = ClipStatus.READY,
                         progress = 1f,
                         errorMessage = null
