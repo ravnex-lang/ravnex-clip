@@ -198,8 +198,19 @@ object AiHubRouter {
         permittedCloudProviders: List<Provider>,
         includesVideoMedia: Boolean = false,
         freeOnlyMode: Boolean = true,
-        healthRegistry: ModelHealthRegistry = ModelHealthRegistry.global
+        healthRegistry: ModelHealthRegistry = ModelHealthRegistry.global,
+        allCloudOff: Boolean = false
     ): AiRouteDecision {
+        if (allCloudOff) {
+            return AiRouteDecision(
+                task = task,
+                policy = AiExecutionPolicy.LOCAL_ONLY,
+                qualityProfile = qualityProfile,
+                mode = RouteExecutionMode.LOCAL_ON_DEVICE,
+                dataUploadedSummaryTr = "Buluta veri gönderilmiyor (Tüm Bulut Kapalı — Ana Kilit)",
+                reasonTr = "V5 Tüm Bulut İşlemleri Kapalı ana kilidi aktif — sıfır bulut AI ve sıfır hesap senkronizasyonu."
+            )
+        }
         if (policy == AiExecutionPolicy.LOCAL_ONLY) {
             return AiRouteDecision(
                 task = task,

@@ -252,9 +252,19 @@ class ApiKeyStore(context: Context) {
         prefs.edit().putBoolean("v2_external_upload_consent", accepted).apply()
     }
 
+    // --- V5 Master All-Cloud-Off Kill Switch (blocks ALL cloud AI & sync independently of LOCAL_ONLY AI policy) ---
+    fun isAllCloudOff(): Boolean = prefs.getBoolean("v5_all_cloud_off", false)
+
+    fun setAllCloudOff(enabled: Boolean) {
+        prefs.edit().putBoolean("v5_all_cloud_off", enabled).apply()
+    }
+
     // --- V4.9+ RAVNEX AI Hub Policy, Granular Upload Consent Matrix & Model Center Prefs ---
-    fun getAiExecutionPolicy(): com.ravnex.clip.ai.hub.AiExecutionPolicy =
+    fun getRawAiExecutionPolicy(): com.ravnex.clip.ai.hub.AiExecutionPolicy =
         com.ravnex.clip.ai.hub.AiExecutionPolicy.fromId(prefs.getString("v49p_ai_exec_policy", com.ravnex.clip.ai.hub.AiExecutionPolicy.HYBRID.id))
+
+    fun getAiExecutionPolicy(): com.ravnex.clip.ai.hub.AiExecutionPolicy =
+        if (isAllCloudOff()) com.ravnex.clip.ai.hub.AiExecutionPolicy.LOCAL_ONLY else getRawAiExecutionPolicy()
 
     fun setAiExecutionPolicy(policy: com.ravnex.clip.ai.hub.AiExecutionPolicy) {
         prefs.edit().putString("v49p_ai_exec_policy", policy.id).apply()

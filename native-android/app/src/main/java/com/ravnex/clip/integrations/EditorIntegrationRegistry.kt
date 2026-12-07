@@ -288,6 +288,97 @@ object RavnexProjectManifestExporter {
             coverImagePath = assets?.optString("coverImagePath", "")?.takeIf { it.isNotBlank() }
         )
     }.getOrNull()
+
+    // --- V5 Clip -> Edit Open Project Manifest v2 (Multi-Clip Ecosystem Contract, Zero Secrets!) ---
+
+    const val SCHEMA_VERSION_V2 = 2
+
+    data class ParsedEcosystemManifestV2(
+        val schemaVersion: Int,
+        val projectId: String,
+        val sourceAppId: String,
+        val targetAppId: String,
+        val sourceDisplayName: String,
+        val sourceFingerprint: String,
+        val clipCount: Int,
+        val clipIds: List<String>,
+        val audioProfile: String?,
+        val watermarkText: String?,
+        val containsSecrets: Boolean
+    )
+
+    fun buildEcosystemManifestV2Json(
+        projectId: String,
+        clips: List<ClipCandidate>,
+        sourceDisplayName: String,
+        sourceFingerprint: String,
+        sourceAppId: String = "ravnex-clip",
+        targetAppId: String = "ravnex-edit",
+        audioProfile: String? = null,
+        watermarkText: String? = null
+    ): String = JSONObject().apply {
+        put("format", "ravnex-ecosystem-project-manifest")
+        put("schemaVersion", SCHEMA_VERSION_V2)
+        put("exportedAtMs", System.currentTimeMillis())
+        put("containsSecrets", false)
+        put("projectId", projectId)
+        put("sourceAppId", sourceAppId)
+        put("targetAppId", targetAppId)
+        put("source", JSONObject().apply {
+            put("displayName", sourceDisplayName)
+            put("sourceFingerprint", sourceFingerprint)
+            put("relinkRequiredOnOtherDevice", true)
+        })
+        if (!audioProfile.isNullOrBlank()) put("audioProfile", audioProfile)
+        if (!watermarkText.isNullOrBlank()) put("watermarkText", watermarkText)
+        put("clips", JSONArray().apply {
+            clips.forEachIndexed { idx, clip ->
+                put(JSONObject().apply {
+                    put("clipId", clip.id)
+                    put("orderIndex", idx)
+                    put("title", clip.title)
+                    put("startMs", clip.startMs)
+                    put("endMs", clip.endMs)
+                    put("durationMs", clip.durationMs)
+                    put("partNumber", clip.partNumber)
+                    clip.resolvedPartLabel?.let { put("partLabel", it) }
+                    clip.seriesId?.let { put("seriesId", it) }
+                    put("aspectRatio", clip.aspectRatio.name)
+                    put("outputWidth", clip.outputWidth)
+                    put("outputHeight", clip.outputHeight)
+                    put("requestedCropMode", clip.cropMode.name)
+                    put("resolvedCropMode", clip.resolvedCropMode.name)
+                    put("subtitleTimingOffsetMs", clip.subtitleTimingOffsetMs)
+                    put("subtitleStyle", SubtitleStyleStore.toJson(clip.subtitleStyle))
+                    put("subtitleCueCount", clip.subtitles.size)
+                    put("keyframeCount", clip.cropTrack.size)
+                })
+            }
+        })
+    }.toString(2)
+
+    fun importEcosystemManifestV2Json(raw: String): ParsedEcosystemManifestV2? = runCatching {
+        val root = JSONObject(raw)
+        if (root.optString("format", "") != "ravnex-ecosystem-project-manifest") return@runCatching null
+        val src = root.optJSONObject("source")
+        val clipsArr = root.optJSONArray("clips") ?: JSONArray()
+        val ids = (0 until clipsArr.length()).mapNotNull { i ->
+            clipsArr.optJSONObject(i)?.optString("clipId", "")?.takeIf { it.isNotBlank() }
+        }
+        ParsedEcosystemManifestV2(
+            schemaVersion = root.optInt("schemaVersion", SCHEMA_VERSION_V2),
+            projectId = root.optString("projectId", ""),
+            sourceAppId = root.optString("sourceAppId", "ravnex-clip"),
+            targetAppId = root.optString("targetAppId", "ravnex-edit"),
+            sourceDisplayName = src?.optString("displayName", "").orEmpty(),
+            sourceFingerprint = src?.optString("sourceFingerprint", "").orEmpty(),
+            clipCount = clipsArr.length(),
+            clipIds = ids,
+            audioProfile = root.optString("audioProfile", "").takeIf { it.isNotBlank() },
+            watermarkText = root.optString("watermarkText", "").takeIf { it.isNotBlank() },
+            containsSecrets = root.optBoolean("containsSecrets", false)
+        )
+    }.getOrNull()
 }
 
 /** L3 Official Cloud Design API Contract Adapters (strictly truthful, ZERO hardcoded keys or fake automation!). */

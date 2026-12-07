@@ -296,4 +296,106 @@ object BackupRestoreManager {
     } catch (_: Throwable) {
         java.util.Base64.getDecoder().decode(str)
     }
+
+    // --- V5 Backup Integrity Hash & ZIP-Bomb / Zip-Slip Safety Guard (preserves schemaVersion == 5) ---
+
+    const val ZIP_MAX_ENTRIES = 64
+    const val ZIP_MAX_UNCOMPRESSED_BYTES = 25L * 1024L * 1024L // 25 MiB cap
+    const val ZIP_MAX_COMPRESSION_RATIO = 100.0
+
+    fun computeBackupSha256(rawJson: String): String {
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(rawJson.toByteArray(Charsets.UTF_8))
+        return digest.joinToString("") { "%02x".format(it) }
+    }
+
+    fun exportSafeZipBackupBundle(backupJson: String, destZip: File): File {
+        destZip.parentFile?.mkdirs()
+        val sha256 = computeBackupSha256(backupJson)
+        val manifest = JSONObject()
+            .put("format", "ravnex-clip-backup-zip")
+            .put("schemaVersion", BACKUP_SCHEMA_VERSION)
+            .put("backupFile", "backup.json")
+            .put("backupSha256", sha256)
+            .put("containsApiKeys", false)
+            .put("createdAtMs", System.currentTimeMillis())
+            .toString(2)
+        java.util.zip.ZipOutputStream(destZip.outputStream().buffered()).use { zos ->
+            zos.putNextEntry(java.util.zip.ZipEntry("manifest.json"))
+            zos.write(manifest.toByteArray(Charsets.UTF_8))
+            zos.closeEntry()
+            zos.putNextEntry(java.util.zip.ZipEntry("backup.json"))
+            zos.write(backupJson.toByteArray(Charsets.UTF_8))
+            zos.closeEntry()
+        }
+        return destZip
+    }
+
+    /**
+     * Safely reads `backup.json` from a ZIP backup bundle with strict ZIP-bomb, zip-slip,
+     * entry count, total byte cap, compression ratio, and SHA-256 manifest verification.
+     */
+    fun readBackupJsonFromZipSafely(
+        zipFile: File,
+        maxEntries: Int = ZIP_MAX_ENTRIES,
+        maxTotalBytes: Long = ZIP_MAX_UNCOMPRESSED_BYTES,
+        maxCompressionRatio: Double = ZIP_MAX_COMPRESSION_RATIO
+    ): String {
+        var entryCount = 0
+        var totalUncompressed = 0L
+        var manifestJson: String? = null
+        var backupJson: String? = null
+        val buffer = ByteArray(8192)
+
+        java.util.zip.ZipInputStream(zipFile.inputStream().buffered()).use { zis ->
+            while (true) {
+                val entry = zis.nextEntry ?: break
+                entryCount++
+                if (entryCount > maxEntries) {
+                    throw SecurityException("ZIP güvenlik engeli: çok fazla arşiv girdisi ($entryCount > $maxEntries).")
+                }
+                val name = entry.name.orEmpty()
+                if (name.contains("..") || name.startsWith("/") || name.startsWith("\\") || name.contains(":")) {
+                    throw SecurityException("ZIP yol kaçışı (zip-slip) engellendi: '$name'.")
+                }
+                if (entry.isDirectory) continue
+
+                val baos = java.io.ByteArrayOutputStream()
+                var entryBytes = 0L
+                while (true) {
+                    val read = zis.read(buffer)
+                    if (read <= 0) break
+                    entryBytes += read
+                    totalUncompressed += read
+                    if (totalUncompressed > maxTotalBytes) {
+                        throw SecurityException(
+                            "ZIP bomba güvenlik engeli: toplam açılan boyut sınırı aşıldı (> ${maxTotalBytes / (1024 * 1024)} MiB)."
+                        )
+                    }
+                    val compSize = entry.compressedSize
+                    if (compSize > 0L && entryBytes > 64 * 1024L && (entryBytes.toDouble() / compSize.toDouble()) > maxCompressionRatio) {
+                        throw SecurityException("ZIP bomba güvenlik engeli: şüpheli sıkıştırma oranı tespit edildi.")
+                    }
+                    baos.write(buffer, 0, read)
+                }
+                when (name) {
+                    "manifest.json" -> manifestJson = baos.toString(Charsets.UTF_8.name())
+                    "backup.json" -> backupJson = baos.toString(Charsets.UTF_8.name())
+                }
+                zis.closeEntry()
+            }
+        }
+        val rawBackup = backupJson ?: throw IllegalArgumentException("ZIP yedeğinde 'backup.json' bulunamadı.")
+        manifestJson?.let { rawManifest ->
+            val mObj = JSONObject(rawManifest)
+            val expectedHash = mObj.optString("backupSha256", "").trim()
+            if (expectedHash.isNotBlank()) {
+                val actualHash = computeBackupSha256(rawBackup)
+                if (!expectedHash.equals(actualHash, ignoreCase = true)) {
+                    throw SecurityException("Yedek bütünlük doğrulaması başarısız (SHA-256 uyuşmazlığı).")
+                }
+            }
+        }
+        return rawBackup
+    }
 }
