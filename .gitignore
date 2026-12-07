@@ -58,6 +58,7 @@ native-android/.gradle/
 native-android/.kotlin/
 native-android/local.properties
 native-android/**/build/
+native-android/**/.cxx/
 
 # Signing keystores & encrypted user vaults (NEVER commit!)
 *.keystore

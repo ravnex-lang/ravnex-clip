@@ -1,0 +1,25 @@
+{
+  "schemaVersion": 1,
+  "provider": "supabase",
+  "projectUrl": "https://YOUR_PROJECT_REF.supabase.co",
+  "publishableKey": "sb_publishable_REPLACE_WITH_YOUR_ANON_OR_PUBLISHABLE_KEY",
+  "storageBucket": "ravnex-private-assets",
+  "oauthRedirectUri": "ravnexclip://oauth/ravnex",
+  "allowedAppIds": [
+    "ravnex-clip",
+    "ravnex-edit",
+    "ravnex-karar",
+    "ravnex-tools",
+    "ravnex-web"
+  ],
+  "securityNotice": "NEVER put service_role keys, database passwords, or Postgres connection strings in this file or in Android APKs. Use ONLY the public HTTPS Project URL and the publishable/anon key protected by strict PostgreSQL Row Level Security (RLS).",
+  "freeTierLimits2026": {
+    "databaseStorageMb": 500,
+    "privateFileStorageMb": 1024,
+    "maxSingleUploadMb": 5,
+    "monthlyEgressGb": 5,
+    "monthlyActiveUsers": 50000,
+    "builtInSmtpEmailsPerHour": 2,
+    "inactivityPauseDays": 7
+  }
+}
