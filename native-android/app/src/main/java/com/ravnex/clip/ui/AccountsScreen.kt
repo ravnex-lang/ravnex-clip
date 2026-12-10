@@ -111,7 +111,7 @@ fun AccountsScreen(
         Text(com.ravnex.clip.i18n.appStr(com.ravnex.clip.R.string.accounts_title), color = RavnexColors.TextPrimary, fontSize = 22.sp, fontWeight = FontWeight.Bold)
 
         ChoiceChipRow(
-            items = listOf(0, 1, 2),
+            items = listOf(0, 1),
             selected = accountsSubTab,
             label = { tab ->
                 when (tab) {
@@ -122,33 +122,6 @@ fun AccountsScreen(
             },
             onSelect = { accountsSubTab = it }
         )
-
-        var showRavnexEcosystemDialog by remember { mutableStateOf(false) }
-        val v5Status = remember(uiTick, oauthRefreshTick, showRavnexEcosystemDialog) {
-            com.ravnex.clip.account.RavnexKeystoreSessionStore(context)
-                .computeBackendStatus(allCloudOff = keyStore.isAllCloudOff())
-        }
-        SectionCard(
-            title = com.ravnex.clip.i18n.appStr(com.ravnex.clip.R.string.v5_account_title),
-            subtitle = "Durum: ${v5Status.labelTr} · İsteğe bağlı ortak RAVNEX hesabı & çevrimdışı-öncelikli senkronizasyon"
-        ) {
-            Button(
-                onClick = { showRavnexEcosystemDialog = true },
-                modifier = Modifier.fillMaxWidth(),
-                colors = ButtonDefaults.buttonColors(containerColor = RavnexColors.Accent)
-            ) {
-                Text(com.ravnex.clip.i18n.appStr(com.ravnex.clip.R.string.v5_account_open_cta), fontSize = 12.sp)
-            }
-        }
-        if (showRavnexEcosystemDialog) {
-            RavnexAccountSyncDialog(
-                onDismiss = {
-                    showRavnexEcosystemDialog = false
-                    uiTick++
-                },
-                oauthRefreshTick = oauthRefreshTick
-            )
-        }
 
         if (accountsSubTab == 1) {
             FreeModelCenterPanel(state = state, keyStore = keyStore)
@@ -227,7 +200,7 @@ fun AccountsScreen(
         // SECTION 1: Direct Programmatic AI Providers
         Text("DOĞRUDAN AI BAĞLANTILARI (4 AŞAMALI GERÇEK TEST)", color = RavnexColors.Accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
 
-        Provider.entries.forEach { provider ->
+        listOf(Provider.GEMINI, Provider.GROQ).forEach { provider ->
             var keyText by remember(provider, oauthRefreshTick) { mutableStateOf(keyStore.get(provider).orEmpty()) }
             var customUrl by remember(provider) {
                 mutableStateOf(if (provider == Provider.CUSTOM_SERVER) keyStore.getCustomBaseUrl() else provider.baseUrl)
@@ -494,273 +467,9 @@ fun AccountsScreen(
             }
         }
 
-        // SECTION 2: Consumer Subscription & Web Accounts
-        Spacer(Modifier.height(6.dp))
-        Text("ABONELİK VE WEB HESAPLARI (MANUEL KÖPRÜ)", color = RavnexColors.Accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-        Text(
-            "Bu servisler tüketici aboneliklerini 3. parti API olarak açmaz — parola veya çerez istenmez, sahte bağlantı gösterilmez. Gerçek zaman damgalı transkripti kopyalayıp JSON klip planını geri yükleyebilirsiniz.",
-            color = RavnexColors.TextSecondary,
-            fontSize = 12.sp
-        )
-
-        SubscriptionService.entries.forEach { service ->
-            val appStatus = remember(service) { GallerySaver.detectInstalledApp(context, service.androidPackages) }
-            val testRes = subResults[service]
-            val busy = testingSubs[service] == true
-
-            SectionCard(title = service.displayName, subtitle = service.honestExplanationTr) {
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    StatusPill(service.statusBadgeTr, RavnexColors.Warning)
-                    if (appStatus.installed) {
-                        StatusPill("Uygulama Yüklü v${appStatus.versionName ?: "?"} ✓", RavnexColors.Success)
-                    }
-                }
-                Spacer(Modifier.height(10.dp))
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Button(
-                        onClick = {
-                            val prompt = buildBridgePromptOrDefault(state)
-                            GallerySaver.openSubscriptionBridge(context, service, prompt, pkceManager)
-                            ClipPipelineController.postToast("Zaman damgalı istem panoya kopyalandı; ${service.displayName} açılıyor…")
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = RavnexColors.Purple)
-                    ) { Text("Transkript İstemi Kopyala & Aç", fontSize = 12.sp) }
-
-                    OutlinedButton(
-                        enabled = !busy,
-                        onClick = {
-                            testingSubs[service] = true
-                            scope.launch {
-                                val res = withContext(Dispatchers.IO) { GallerySaver.testSubscriptionService(context, service) }
-                                subResults[service] = res
-                                testingSubs[service] = false
-                            }
-                        }
-                    ) { Text(if (busy) "Test ediliyor…" else "Erişim Testi", fontSize = 12.sp, color = RavnexColors.TextPrimary) }
-                }
-
-                testRes?.let { r ->
-                    Spacer(Modifier.height(6.dp))
-                    Text(r.message, color = if (r.ok) RavnexColors.Success else RavnexColors.Error, fontSize = 12.sp)
-                }
-            }
-        }
-
-        SectionCard(
-            title = "Abonelik Yanıtını İçe Aktar (JSON Klip Planı)",
-            subtitle = "Google AI Pro / ChatGPT Plus / Claude'dan aldığınız JSON klip planını buraya yapıştırın."
-        ) {
-            OutlinedTextField(
-                value = bridgeJsonPaste,
-                onValueChange = { bridgeJsonPaste = it },
-                label = { Text("[{\"title\":\"...\",\"startSec\":5,\"endSec\":35,\"score\":92,\"reason\":\"...\"}]") },
-                minLines = 3,
-                modifier = Modifier.fillMaxWidth()
-            )
-            Spacer(Modifier.height(8.dp))
-            Button(
-                enabled = bridgeJsonPaste.isNotBlank() && state.source != null && !state.isBusy,
-                onClick = {
-                    val src = state.source ?: return@Button
-                    val parsed = AIOrchestrator.parseHighlightResponse(
-                        bridgeJsonPaste,
-                        src.durationMs,
-                        state.config.minDurationSec,
-                        state.config.maxDurationSec
-                    )
-                    if (parsed.isEmpty()) {
-                        bridgeImportStatus = "Geçerli JSON klip aralığı bulunamadı. Yalnızca JSON dizisi yapıştırın."
-                    } else {
-                        bridgeImportStatus = "${parsed.size} klip planı doğrulandı; işleme başlatılıyor ✓"
-                        ClipPipelineController.generateClips(
-                            context = context,
-                            customProposals = parsed,
-                            customSourceLabel = "Manuel Abonelik Köprüsü"
-                        ) { onNavigateToClips() }
-                    }
-                },
-                modifier = Modifier.fillMaxWidth(),
-                colors = ButtonDefaults.buttonColors(containerColor = RavnexColors.Accent)
-            ) { Text("Abonelik Planıyla Klipleri Oluştur", fontWeight = FontWeight.Bold) }
-            bridgeImportStatus?.let {
-                Spacer(Modifier.height(4.dp))
-                Text(it, color = RavnexColors.Success, fontSize = 12.sp)
-            }
-        }
         } // end accountsSubTab == 0
 
-        if (accountsSubTab == 2) {
-        var showPublishQueue by remember { mutableStateOf(false) }
-        if (showPublishQueue) {
-            SocialPublishQueueDialog(onDismiss = { showPublishQueue = false })
-        }
-        SectionCard(
-            title = "RAVNEX Sosyal · Yayın Kuyruğu, Yetenek Matrisi & Analitik",
-            subtitle = "Onaylı zamanlama kuyruğu, çift paylaşım koruması, 2026 platform resmi API durumu ve yetkili YouTube istatistikleri."
-        ) {
-            Button(
-                onClick = { showPublishQueue = true },
-                modifier = Modifier.fillMaxWidth(),
-                colors = ButtonDefaults.buttonColors(containerColor = RavnexColors.Accent)
-            ) { Text("Yayın Kuyruğu & Analitik Merkezini Aç", fontWeight = FontWeight.Bold) }
-        }
 
-        SectionCard(
-            title = "3. Parti Editör & Tasarım Entegrasyonları (L1 / L2 / L3)",
-            subtitle = "CapCut, Alight Motion, VN, Node Video, Photoshop Express, Canva ve Adobe Express için dürüst entegrasyon düzeyi."
-        ) {
-            com.ravnex.clip.integrations.EditorIntegrationRegistry.allApps.forEach { app ->
-                val inst = remember(app.id) { GallerySaver.detectInstalledApp(context, app.packages) }
-                Text(
-                    "${app.displayName} [${app.level.code}] · ${if (inst.installed) "Yüklü ✓" else "Yüklü değil"}",
-                    color = RavnexColors.TextPrimary,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
-                Text(app.honestStatusTr, color = RavnexColors.TextSecondary, fontSize = 10.sp)
-                Spacer(Modifier.height(5.dp))
-            }
-        }
-
-        // SECTION 3: External Video Editors & Optional Cloud Render Engines (Section 7)
-        Spacer(Modifier.height(6.dp))
-        Text("HARİCİ VİDEO EDİTÖRLERİ & OPSİYONEL BULUT MOTORLARI", color = RavnexColors.Accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-
-        SectionCard(
-            title = "Harici Dosya Paylaşımı / Gizlilik İzni",
-            subtitle = "Yerel RAVNEX GPU motoru videonuzu HİÇBİR sunucuya göndermez. Kendi bulut sunucunuzu veya Shotstack/JSON2Video gibi opsiyonel motorları kullanmak için bu izni açmalısınız."
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text("Harici bulut motoruna video yükleme onayı", color = RavnexColors.TextPrimary, fontSize = 12.sp, modifier = Modifier.weight(1f))
-                Switch(
-                    checked = externalUploadConsent,
-                    onCheckedChange = { on ->
-                        keyStore.setExternalUploadConsent(on)
-                        externalUploadConsent = on
-                        uiTick++
-                    }
-                )
-            }
-        }
-
-        CloudRenderProvider.entries.forEach { cloud ->
-            var urlText by remember(cloud) { mutableStateOf(keyStore.getCloudEndpoint(cloud)) }
-            var keyText by remember(cloud) { mutableStateOf(keyStore.getCloudApiKey(cloud).orEmpty()) }
-            val cRes = cloudTestResults[cloud]
-            val cBusy = testingCloud[cloud] == true
-
-            SectionCard(title = cloud.displayName, subtitle = cloud.pricingDisclosureTr) {
-                OutlinedTextField(
-                    value = urlText,
-                    onValueChange = { urlText = it },
-                    label = { Text("Endpoint URL") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                if (cloud != CloudRenderProvider.SELF_HOSTED_RAVNEX) {
-                    Spacer(Modifier.height(6.dp))
-                    OutlinedTextField(
-                        value = keyText,
-                        onValueChange = { keyText = it },
-                        label = { Text("API Anahtarı") },
-                        singleLine = true,
-                        visualTransformation = PasswordVisualTransformation(),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-                Spacer(Modifier.height(8.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(
-                        onClick = {
-                            keyStore.setCloudEndpoint(cloud, urlText)
-                            keyStore.setCloudApiKey(cloud, keyText)
-                            ClipPipelineController.postToast("${cloud.displayName} ayarları kaydedildi ✓")
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = RavnexColors.Accent)
-                    ) { Text("Kaydet", fontSize = 12.sp) }
-                    OutlinedButton(
-                        enabled = !cBusy,
-                        onClick = {
-                            keyStore.setCloudEndpoint(cloud, urlText)
-                            keyStore.setCloudApiKey(cloud, keyText)
-                            testingCloud[cloud] = true
-                            scope.launch {
-                                val res = withContext(Dispatchers.IO) {
-                                    ExternalIntegrations.testCloudRenderProvider(keyStore, cloud)
-                                }
-                                cloudTestResults[cloud] = res
-                                testingCloud[cloud] = false
-                            }
-                        }
-                    ) { Text(if (cBusy) "Test ediliyor…" else "Bağlantı Testi", fontSize = 12.sp, color = RavnexColors.TextPrimary) }
-                }
-                cRes?.let { r ->
-                    Spacer(Modifier.height(6.dp))
-                    Text(r.messageTr, color = if (r.ok) RavnexColors.Success else RavnexColors.Error, fontSize = 11.sp)
-                }
-            }
-        }
-
-        EditorAppIntegration.entries.forEach { editor ->
-            val appStatus = remember(editor) { GallerySaver.detectInstalledApp(context, editor.packages) }
-            SectionCard(
-                title = editor.displayName,
-                subtitle = "${editor.officialSupportNoteTr}\n${editor.descriptionTr}"
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    StatusPill(
-                        text = if (appStatus.installed) "Cihazda Yüklü (v${appStatus.versionName ?: "?"}) ✓" else "Yüklü Değil",
-                        color = if (appStatus.installed) RavnexColors.Success else RavnexColors.TextSecondary
-                    )
-                    if (!appStatus.installed) {
-                        OutlinedButton(onClick = { ExternalIntegrations.openPlayStoreOrWeb(context, editor) }) {
-                            Text("Play Store / Web", fontSize = 12.sp, color = RavnexColors.Purple)
-                        }
-                    }
-                }
-            }
-        }
-
-        // SECTION 4: Optional YouTube Data API v3 OAuth Access Token (Section 8)
-        SectionCard(
-            title = "YouTube Data API v3 Belirteci (Opsiyonel Doğrudan Yükleme)",
-            subtitle = "Zorunlu değildir — Tek Dokunuş Paylaşım Paketi belirteç olmadan çalışır. Doğrudan API yüklemesi için youtube.upload yetkili OAuth Access Token girebilirsiniz (cihazda şifrelenir)."
-        ) {
-            OutlinedTextField(
-                value = ytTokenDraft,
-                onValueChange = { ytTokenDraft = it },
-                label = { Text("Google OAuth Access Token (youtube.upload)") },
-                singleLine = true,
-                visualTransformation = PasswordVisualTransformation(),
-                modifier = Modifier.fillMaxWidth()
-            )
-            Spacer(Modifier.height(8.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(
-                    onClick = {
-                        keyStore.setYouTubeAccessToken(ytTokenDraft)
-                        ClipPipelineController.postToast("YouTube erişim belirteci kaydedildi ✓")
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = RavnexColors.Purple)
-                ) { Text("Belirteci Kaydet", fontSize = 12.sp) }
-                if (ytTokenDraft.isNotBlank()) {
-                    OutlinedButton(onClick = {
-                        ytTokenDraft = ""
-                        keyStore.setYouTubeAccessToken("")
-                        ClipPipelineController.postToast("YouTube belirteci temizlendi.")
-                    }) { Text("Temizle", fontSize = 12.sp, color = RavnexColors.Error) }
-                }
-            }
-        }
-        } // end accountsSubTab == 2
 
         Spacer(Modifier.height(16.dp))
     }
