@@ -84,15 +84,6 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-            <!-- OAuth 2.0 PKCE callbacks (strict /openrouter, /youtube, /ravnex paths + CSRF state verified in MainActivity) -->
-            <intent-filter>
-                <action android:name="android.intent.action.VIEW" />
-                <category android:name="android.intent.category.DEFAULT" />
-                <category android:name="android.intent.category.BROWSABLE" />
-                <data android:scheme="ravnexclip" android:host="oauth" android:path="/openrouter" />
-                <data android:scheme="ravnexclip" android:host="oauth" android:path="/youtube" />
-                <data android:scheme="ravnexclip" android:host="oauth" android:path="/ravnex" />
-            </intent-filter>
             <!-- Share a gallery video directly into RAVNEX Clip -->
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />
@@ -106,15 +97,9 @@
             android:exported="false"
             android:foregroundServiceType="mediaProcessing|dataSync" />
 
-        <service
-            android:name=".social.ScheduledPublishJobService"
-            android:exported="false"
-            android:permission="android.permission.BIND_JOB_SERVICE" />
 
-        <service
-            android:name=".sync.RavnexSyncJobService"
-            android:exported="false"
-            android:permission="android.permission.BIND_JOB_SERVICE" />
+
+
 
         <provider
             android:name="androidx.core.content.FileProvider"
