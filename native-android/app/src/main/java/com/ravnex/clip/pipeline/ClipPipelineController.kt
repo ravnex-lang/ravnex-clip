@@ -413,6 +413,21 @@ object ClipPipelineController {
         if (isCurrentJob(seq)) _state.update(transform)
     }
 
+    private fun retailConfig(cfg: ExportConfig): ExportConfig {
+        val minSec = cfg.minDurationSec.coerceIn(10, 60)
+        val maxSec = cfg.maxDurationSec.coerceIn(minSec, 60)
+        return cfg.copy(
+            resolution = if (cfg.resolution == com.ravnex.clip.model.ResolutionPreset.HD_720P)
+                cfg.resolution else com.ravnex.clip.model.ResolutionPreset.FHD_1080P,
+            fps = if (cfg.fps == com.ravnex.clip.model.FpsOption.FPS_60)
+                cfg.fps else com.ravnex.clip.model.FpsOption.FPS_30,
+            minDurationSec = minSec,
+            maxDurationSec = maxSec,
+            renderEngine = RenderEngineMode.RAVNEX_LOCAL,
+            autoPublishEnabled = false
+        )
+    }
+
     fun initIfNeeded(context: Context) {
         val appCtx = context.applicationContext
         appContextRef = appCtx
@@ -420,7 +435,7 @@ object ClipPipelineController {
         initialized = true
         val savedCfg = StudioPreferencesStore.load(appCtx)
         val savedProfile = ApiKeyStore(appCtx).getAiQualityProfile()
-        _state.update { s -> s.copy(config = savedCfg.copy(aiQualityProfile = savedProfile)) }
+        _state.update { s -> s.copy(config = retailConfig(savedCfg.copy(aiQualityProfile = savedProfile))) }
         reloadHistory(appCtx)
     }
 
@@ -445,7 +460,7 @@ object ClipPipelineController {
         var persistedNext: ExportConfig? = null
         var activeJobChangedNotice: String? = null
         _state.update { s ->
-            val rawNext = transform(s.config)
+            val rawNext = retailConfig(transform(s.config))
             val next = if (rawNext.outputAspectRatios.isEmpty()) {
                 rawNext.copy(outputAspectRatios = listOf(VideoAspectRatio.VERTICAL_9_16))
             } else rawNext
@@ -779,7 +794,7 @@ object ClipPipelineController {
         lastPendingCustomLabel = customSourceLabel
 
         val appCtx = context.applicationContext
-        val cfg = current.config
+        val cfg = retailConfig(current.config)
         val jobStartedMs = System.currentTimeMillis()
         val jobId = "job_${jobStartedMs}_${UUID.randomUUID().toString().take(6)}"
         val jobDir = JobHistoryStore.jobDir(appCtx, jobId)
@@ -2330,7 +2345,7 @@ object ClipPipelineController {
             } else null
         )
         val appCtx = context.applicationContext
-        val cfg = current.config
+        val cfg = retailConfig(current.config)
         val jobSeq = activeJobSequence.incrementAndGet()
 
         activeJob = scope.launch {
