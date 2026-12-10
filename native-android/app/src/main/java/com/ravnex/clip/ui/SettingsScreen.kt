@@ -233,7 +233,7 @@ fun SettingsScreen(
             }
             Spacer(Modifier.height(10.dp))
 
-            ResolutionPreset.entries.forEach { res ->
+            listOf(ResolutionPreset.HD_720P, ResolutionPreset.FHD_1080P).forEach { res ->
                 Text(
                     "${res.label} (9:16 ${res.width}×${res.height} · 16:9 ${res.resolveDimensions(VideoAspectRatio.LANDSCAPE_16_9).first}×${res.resolveDimensions(VideoAspectRatio.LANDSCAPE_16_9).second})${if (res.optional) " · Opsiyonel" else " · Zorunlu"}",
                     color = RavnexColors.TextPrimary,
