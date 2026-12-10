@@ -1340,13 +1340,13 @@ fun StudioScreen(
                 summaryBadge = qualitySummary,
                 expanded = expandQuality || (studioSearchQuery.isNotBlank() && sectionMatchesSearch(qualityKeywords)),
                 onToggle = { expandQuality = !expandQuality },
-                subtitle = "360p–1080p ve 24/30/45/60 FPS zorunlu temel; 2K/4K/90/120 FPS ve H.265 donanım kontrollü opsiyoneldir.",
+                subtitle = "Yayın sürümü: 720p / 1080p ve 30 / 60 FPS. Kodlayıcı desteği cihaza göre değişir.",
                 reducedMotion = reducedMotion
             ) {
                 Text("Çözünürlük Sınıfı (${primaryRatio.shortLabel} → ${primaryOutW}×${primaryOutH})", color = RavnexColors.TextSecondary, fontSize = 12.sp)
                 Spacer(Modifier.height(6.dp))
                 ChoiceChipRow(
-                    items = ResolutionPreset.entries,
+                    items = listOf(ResolutionPreset.HD_720P, ResolutionPreset.FHD_1080P),
                     selected = cfg.resolution,
                     label = { res ->
                         val (w, h) = res.resolveDimensions(primaryRatio, srcW, srcH, cfg.customWidth, cfg.customHeight)
@@ -1365,7 +1365,7 @@ fun StudioScreen(
                 Text("Kare Hızı (Sabit CFR FPS)", color = RavnexColors.TextSecondary, fontSize = 12.sp)
                 Spacer(Modifier.height(6.dp))
                 ChoiceChipRow(
-                    items = FpsOption.entries,
+                    items = listOf(FpsOption.FPS_30, FpsOption.FPS_60),
                     selected = cfg.fps,
                     label = { f -> "${f.fps} FPS${if (f.optional) "*" else ""}" },
                     onSelect = { f -> ClipPipelineController.updateConfig { it.copy(fps = f) } }
@@ -1464,7 +1464,7 @@ fun StudioScreen(
                 Text("İşleme Motoru (Her Zaman Yerel Yedekli)", color = RavnexColors.TextSecondary, fontSize = 12.sp)
                 Spacer(Modifier.height(6.dp))
                 ChoiceChipRow(
-                    items = RenderEngineMode.entries,
+                    items = listOf(RenderEngineMode.RAVNEX_LOCAL),
                     selected = cfg.renderEngine,
                     label = { it.labelTr },
                     onSelect = { eng -> ClipPipelineController.updateConfig { it.copy(renderEngine = eng) } }
