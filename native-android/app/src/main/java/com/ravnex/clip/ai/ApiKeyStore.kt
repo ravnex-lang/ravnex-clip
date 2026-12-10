@@ -35,11 +35,14 @@ class ApiKeyStore(context: Context) {
         ctx.getSharedPreferences("${FILE_NAME}_fallback", Context.MODE_PRIVATE)
     }
 
+    private fun retailProvider(provider: Provider): Boolean = provider == Provider.GEMINI || provider == Provider.GROQ
+
     // --- V1-compatible API Key Accessors ---
     fun get(provider: Provider): String? =
-        prefs.getString("key_${provider.id}", null)?.trim()?.takeIf { it.isNotEmpty() }
+        if (retailProvider(provider)) prefs.getString("key_${provider.id}", null)?.trim()?.takeIf { it.isNotEmpty() } else null
 
     fun set(provider: Provider, key: String, viaOAuth: Boolean = false) {
+        if (!retailProvider(provider)) return
         prefs.edit()
             .putString("key_${provider.id}", key.trim())
             .putBoolean("oauth_${provider.id}", viaOAuth)
@@ -125,7 +128,7 @@ class ApiKeyStore(context: Context) {
 
     /** Per-provider manual disable switch so user can pause any provider without deleting its key. */
     fun isProviderEnabled(provider: Provider): Boolean =
-        prefs.getBoolean("v2_enabled_${provider.id}", true)
+        retailProvider(provider) && prefs.getBoolean("v2_enabled_${provider.id}", true)
 
     fun setProviderEnabled(provider: Provider, enabled: Boolean) {
         prefs.edit().putBoolean("v2_enabled_${provider.id}", enabled).apply()
@@ -142,6 +145,7 @@ class ApiKeyStore(context: Context) {
 
     /** Returns true ONLY if provider has credentials, is enabled, and satisfies Free-Only spending safety. */
     fun isAllowedToCall(provider: Provider): Boolean {
+        if (!retailProvider(provider)) return false
         if (!isConfigured(provider)) return false
         if (!isProviderEnabled(provider)) return false
         if (isFreeOnlyMode() && !provider.costTier.safeInFreeMode && !isPaidProviderAllowed(provider)) {
@@ -272,9 +276,9 @@ class ApiKeyStore(context: Context) {
 
     fun getDataUploadConsent(): com.ravnex.clip.ai.hub.DataUploadConsentMatrix =
         com.ravnex.clip.ai.hub.DataUploadConsentMatrix(
-            allowCloudAsrAudioUpload = prefs.getBoolean("v49p_consent_asr_audio", true),
-            allowCloudVideoCandidateUpload = prefs.getBoolean("v49p_consent_video_cand", true),
-            allowCloudTextAndSeoUpload = prefs.getBoolean("v49p_consent_text_seo", true),
+            allowCloudAsrAudioUpload = prefs.getBoolean("v49p_consent_asr_audio", false),
+            allowCloudVideoCandidateUpload = prefs.getBoolean("v49p_consent_video_cand", false),
+            allowCloudTextAndSeoUpload = prefs.getBoolean("v49p_consent_text_seo", false),
             allowExternalCloudRenderUpload = prefs.getBoolean("v2_external_upload_consent", false),
             allowDesignAndSocialCloudUpload = prefs.getBoolean("v49p_consent_design_social", false)
         )
@@ -295,10 +299,7 @@ class ApiKeyStore(context: Context) {
         prefs.edit().putBoolean("v49p_model_wifi_only", wifiOnly).apply()
     }
 
-    fun isConfigured(provider: Provider): Boolean = when (provider) {
-        Provider.CUSTOM_SERVER -> getCustomBaseUrl().startsWith("http")
-        else -> get(provider) != null
-    }
+    fun isConfigured(provider: Provider): Boolean = retailProvider(provider) && get(provider) != null
 
     fun configured(): List<Provider> = Provider.entries.filter { isConfigured(it) }
 
