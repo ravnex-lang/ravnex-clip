@@ -41,6 +41,16 @@ jobs:
           fi
           test -n "$SDKMANAGER" && test -x "$SDKMANAGER" || { echo "::error::Android SDK command-line tools not found"; exit 1; }
           "$SDKMANAGER" --sdk_root="$SDK_ROOT" "platforms;android-36" "build-tools;36.0.0" "ndk;27.2.12479018" "cmake;3.22.1"
+      - name: Install FFmpeg required by real-media tests
+        shell: bash
+        run: |
+          set -eu
+          if ! command -v ffmpeg >/dev/null || ! command -v ffprobe >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends ffmpeg
+          fi
+          ffmpeg -version
+          ffprobe -version
       - name: Run tests and build signed universal APK
         working-directory: native-android
         run: bash gradlew :app:testReleaseUnitTest :app:lintVitalRelease :app:assembleRelease -PravnexStrictReleaseSigning=true --no-daemon --stacktrace
