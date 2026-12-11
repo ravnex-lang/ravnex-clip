@@ -2,7 +2,7 @@ name: RAVNEX Clip Shopier - single APK
 on:
   workflow_dispatch:
 permissions:
-  contents: read
+  contents: write
 jobs:
   apk:
     if: github.ref == 'refs/heads/commercial/shopier-edition'
@@ -50,13 +50,14 @@ jobs:
           "$BT/apksigner" verify --verbose --print-certs delivery/RAVNEX-Clip-Yayin-v1.0.0.apk
           "$BT/aapt2" dump badging delivery/RAVNEX-Clip-Yayin-v1.0.0.apk | grep "package: name='com.ravnex.clip.shopier'"
           (cd delivery && sha256sum RAVNEX-Clip-Yayin-v1.0.0.apk > SHA256SUMS.txt)
-      - name: Upload one APK for private device testing (no public publication)
-        uses: actions/upload-artifact@v4
-        with:
-          name: RAVNEX-Clip-Yayin-v1.0.0
-          path: delivery/
-          if-no-files-found: error
-          retention-days: 3
+      - name: Save verified APK as private draft release (no Actions artifact storage)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -eu
+          tag="shopier-v1.0.0-test-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          gh release create "$tag" delivery/RAVNEX-Clip-Yayin-v1.0.0.apk delivery/SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft --title "RAVNEX Clip Yayin v1.0.0 - TEST" --notes "Private device-test candidate. Not approved for sale. Review licenses and physical device tests before publishing."
       - name: Remove signing key
         if: always()
         run: rm -f "$RUNNER_TEMP/ravnex-shopier.jks"
