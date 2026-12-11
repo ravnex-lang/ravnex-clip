@@ -9,10 +9,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
-      RAVNEX_KEYSTORE_BASE64: ${{ secrets.RAVNEX_KEYSTORE_BASE64 }}
-      RAVNEX_KEYSTORE_PASSWORD: ${{ secrets.RAVNEX_KEYSTORE_PASSWORD }}
-      RAVNEX_KEY_ALIAS: ${{ secrets.RAVNEX_KEY_ALIAS }}
-      RAVNEX_KEY_PASSWORD: ${{ secrets.RAVNEX_KEY_PASSWORD }}
+      RAVNEX_KEYSTORE_BASE64: ${{ secrets.RAVNEX_SHOPIER_KEYSTORE_BASE64 }}
+      RAVNEX_KEYSTORE_PASSWORD: ${{ secrets.RAVNEX_SHOPIER_KEYSTORE_PASSWORD }}
+      RAVNEX_KEY_ALIAS: ${{ secrets.RAVNEX_SHOPIER_KEY_ALIAS }}
+      RAVNEX_KEY_PASSWORD: ${{ secrets.RAVNEX_SHOPIER_KEY_PASSWORD }}
     steps:
       - name: Checkout retail branch
         uses: actions/checkout@v4
