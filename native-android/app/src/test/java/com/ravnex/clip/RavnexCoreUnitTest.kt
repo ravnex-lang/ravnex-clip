@@ -3375,7 +3375,11 @@ class RavnexCoreUnitTest {
         assertTrue("Manifest MUST enable supportsRtl=true for Arabic RTL", manifest.contains("supportsRtl=\"true\""))
         assertTrue("Manifest MUST reference @xml/network_security_config", manifest.contains("@xml/network_security_config"))
         assertTrue("Manifest MUST reference @xml/locales_config", manifest.contains("@xml/locales_config"))
-        assertTrue("OAuth intent-filter MUST restrict path to /openrouter", manifest.contains("android:path=\"/openrouter\""))
+        for (path in listOf("/openrouter", "/youtube", "/ravnex")) {
+            assertFalse("Retail edition MUST NOT register removed OAuth callback $path", manifest.contains("android:path=\"$path\""))
+        }
+        assertFalse("Retail edition MUST NOT register social publishing jobs", manifest.contains(".social.ScheduledPublishJobService"))
+        assertFalse("Retail edition MUST NOT register cloud sync jobs", manifest.contains(".sync.RavnexSyncJobService"))
 
         val netSec = java.io.File(mainDir, "res/xml/network_security_config.xml").readText(Charsets.UTF_8)
         assertTrue("Global base-config MUST forbid cleartext traffic", netSec.contains("base-config cleartextTrafficPermitted=\"false\""))
